@@ -74,6 +74,17 @@ test("a redundant direct edge routes above the middle column", () => {
   assert.ok(edges.every((e) => !e.path.includes("NaN")));
 });
 
+test("large groups keep the common blocker and destination near the first row", () => {
+  const siblings = Array.from({ length: 12 }, (_, i) => bead(`job-${i}`, ["start"]));
+  const { groups } = dependencies([...siblings, bead("end", siblings.map((b) => b.id))]);
+  const { edges, points } = diagram(groups[0])!;
+  assert.equal(edges.length, 24);
+  for (const id of ["start", "end"]) {
+    assert.ok(points.find((p) => p.node.id === id)!.y < 2 * nodeHeight);
+  }
+  assert.equal(new Set(edges.filter((e) => e.to === "end").map((e) => e.arrow)).size, 1);
+});
+
 test("work status uses the dispatcher’s signal and never guesses a merge or queue position", () => {
   assert.equal(workStatus().text, "Off board");
   assert.equal(workStatus({ ...bead("x"), place: 2 }).text, "Queued #2");

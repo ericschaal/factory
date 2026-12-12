@@ -79,10 +79,14 @@
   let focusAfterClose: string | undefined;
 
   // A new search shows other beads, so an open bulk-drop confirmation closes.
-  function setSearch(text: string) {
+  async function setSearch(text: string) {
     search = text;
     resetScroll();
     droppingStale = false;
+    if (page && text.trim()) {
+      await tick();
+      boardEl?.querySelector(".hit")?.scrollIntoView?.({ block: "nearest", inline: "nearest" });
+    }
   }
 
   function clearSearch() {

@@ -84,6 +84,14 @@ const rowGap = 20;
 type Point = { x: number; y: number; node: Dependency };
 type Edge = { from: string; to: string; path: string; arrow: string };
 
+// Keep a single stem for a large fan instead of stacking arrowheads and
+// drawing nearly parallel curves all the way to the same card.
+function branch(start: number, sy: number, mid: number, end: number, ey: number) {
+  const radius = Math.min(12, Math.abs(ey - sy) / 2);
+  const dy = Math.sign(ey - sy) * radius;
+  return `M${start} ${sy} H${mid - radius} Q${mid} ${sy} ${mid} ${sy + dy} V${ey - dy} Q${mid} ${ey} ${mid + radius} ${ey} H${end}`;
+}
+
 // A node enters the next column only after every prerequisite has been
 // placed. A cycle has no valid order, so its group uses the explicit list.
 export function diagram(group: Group) {
@@ -115,7 +123,7 @@ export function diagram(group: Group) {
   const stride = nodeWidth + columnGap;
   let bypasses = 0;
   layers.forEach((column, i) => {
-    const top = ((rows - column.length) * (nodeHeight + rowGap)) / 2;
+    const top = Math.min(1, (rows - column.length) / 2) * (nodeHeight + rowGap);
     column.forEach((node, j) => {
       const x = i * stride;
       const y = top + j * (nodeHeight + rowGap);
@@ -131,18 +139,22 @@ export function diagram(group: Group) {
   let lane = 0;
   for (const { node, x, y } of points.values()) {
     let inlet = 0;
-    const incoming = [...node.waits].sort((a, b) => points.get(a)!.y - points.get(b)!.y);
-    for (const from of incoming) {
-      const source = points.get(from)!;
+    const incoming = [...node.waits].map((id) => points.get(id)!).sort((a, b) => a.x - b.x || a.y - b.y);
+    const join = incoming.length > 3 && layers[x / stride].length === 1 && incoming[0].x + stride === x;
+    for (const source of incoming) {
+      const from = source.node.id;
       const start = source.x + nodeWidth;
       const sy = source.y + nodeHeight / 2;
       const end = x - 9;
-      const ey = y + nodeHeight / 2 + (inlet++ - (node.waits.size - 1) / 2) * Math.min(20, 84 / node.waits.size);
+      const offset = join ? 0 : (inlet++ - (node.waits.size - 1) / 2) * Math.min(20, 84 / node.waits.size);
+      const ey = y + nodeHeight / 2 + offset;
       const mid = start + columnGap / 2;
       let path = `M${start} ${sy} C${mid} ${sy} ${mid} ${ey} ${end} ${ey}`;
       if (source.x + stride < x) {
         const top = 2 + lane++ * 10;
         path = `M${start} ${sy} q22 0 22 -22 V${top + 12} q0 -12 12 -12 H${x - 42} q12 0 12 12 V${ey - 18} q0 18 21 18`;
+      } else if (join || (source.node.unlocks.size > 3 && layers[source.x / stride].length === 1)) {
+        path = branch(start, sy, mid, end, ey);
       }
       edges.push({ from, to: node.id, path, arrow: `M${end - 1} ${ey - 4.5} l8 4.5 -8 4.5z` });
     }
