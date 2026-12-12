@@ -33,6 +33,7 @@ func Effort(id string) string {
 // Efforts are the effort levels each provider's command line takes. A
 // provider not listed takes none.
 var Efforts = map[string][]string{
+	"agy":    {"none", "low", "medium", "high", "xhigh", "max"},
 	"claude": {"low", "medium", "high", "xhigh", "max"},
 	"codex":  {"low", "medium", "high", "xhigh", "max"},
 }

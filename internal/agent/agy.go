@@ -62,6 +62,9 @@ func (a *Agy) Args(s Spec, prompt, settings string) []string {
 // between a host and a container run, goes after the model.
 func agyArgs(s Spec, prompt string, where ...string) []string {
 	args := append([]string{"--output-format", "stream-json", "--model", s.Model}, where...)
+	if s.Effort != "" {
+		args = append(args, "--effort", s.Effort)
+	}
 	if s.Resume {
 		args = append(args, "--conversation", s.SessionID)
 	}
@@ -236,10 +239,13 @@ const agyReport = `last(inputs | select(.event == "result")) | .result | select(
 // agyCmd is the command a container run starts, sent prompt: agy with every
 // permission, since the container is the boundary.
 func agyCmd(s Spec, prompt string) []string {
-	cmd := append([]string{"agy"}, agyArgs(s, prompt, "--add-dir", container.RepoDir, "--dangerously-skip-permissions")...)
+	command := func(s Spec, prompt string) []string {
+		return append([]string{"agy"}, agyArgs(s, prompt, "--add-dir", container.RepoDir, "--dangerously-skip-permissions")...)
+	}
+	cmd := command(s, prompt)
 	if reviews(s) {
-		review := []string{"agy", "--output-format", "stream-json", "--model", s.Model, "--add-dir", container.RepoDir, "--dangerously-skip-permissions",
-			"-p=/review-agent Review the changes from commit " + s.Review + " to HEAD (git diff " + s.Review + "...HEAD). Change nothing."}
+		review := command(Spec{Model: s.Model, Effort: s.Effort},
+			"/review-agent Review the changes from commit "+s.Review+" to HEAD (git diff "+s.Review+"...HEAD). Change nothing.")
 		cmd = container.AfterReview(review, agyReport, cmd...)
 	}
 	return cmd

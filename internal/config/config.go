@@ -158,9 +158,9 @@ retro = false
 [models]
 # Each model is pinned as <provider>:<exact model id>; the provider picks the
 # agent backend: claude (Claude Code), agy (Antigravity, for Gemini models)
-# or codex. An "@" after the id sets the reasoning effort for claude and
-# codex, as in "codex:gpt-6.2-sol@high"; without it the provider's default
-# applies. Each key takes one id or a list of them. Every role skips a model
+# or codex. An "@" after the id sets the reasoning effort, as in
+# "codex:gpt-6.2-sol@high". Omit it for the provider's default.
+# Each key takes one id or a list of them. Every role skips a model
 # at its usage limit. implement, implement_advanced and review spread their
 # runs over the list; the review prefers a model that did not write the code.
 # plan runs replans the same way, and factory plan on its first model with an

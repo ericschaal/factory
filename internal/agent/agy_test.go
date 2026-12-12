@@ -40,6 +40,20 @@ func TestAgyArgs(t *testing.T) {
 	}
 }
 
+func TestAgyReviewUsesThePinnedEffort(t *testing.T) {
+	t.Parallel()
+	s := Spec{Model: "gemini-4-neon", Effort: "high", Review: "abc", Container: testContainer(), JSONSchema: "{}"}
+	args := strings.Join(agyCmd(s, "judge"), " ")
+	if strings.Count(args, "--effort high") != 2 || strings.Count(args, "--json-schema") != 1 {
+		t.Fatal("review and verdict should share the effort, only the verdict takes the schema")
+	}
+	s.Resume, s.SessionID = true, "c1"
+	args = strings.Join(agyCmd(s, "repair"), " ")
+	if strings.Count(args, "--effort high") != 1 || !strings.Contains(args, "--conversation c1") {
+		t.Fatal("repair should resume the verdict at its pinned effort")
+	}
+}
+
 func TestAgyPrompt(t *testing.T) {
 	plugin := t.TempDir()
 	dir := filepath.Join(plugin, "skills", "review-pr")
