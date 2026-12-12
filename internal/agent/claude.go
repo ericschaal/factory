@@ -1,6 +1,7 @@
 package agent
 
 import (
+	"cmp"
 	"context"
 	"crypto/rand"
 	"encoding/hex"
@@ -368,11 +369,13 @@ type resultLine struct {
 	} `json:"message"`
 	// APIErrorType is "rate_limit_error" when a usage or rate limit ended
 	// the run; the result text is then only a human line whose wording moves.
-	APIErrorType  string `json:"api_error_type"`
-	RateLimitInfo *struct {
-		Status   string `json:"status"`   // "rejected" when the limit was hit
-		ResetsAt int64  `json:"resetsAt"` // unix seconds
-	} `json:"rate_limit_info"`
+	APIErrorType  string       `json:"api_error_type"`
+	RateLimitInfo *claudeLimit `json:"rate_limit_info"`
+}
+
+type claudeLimit struct {
+	Status   string `json:"status"`
+	ResetsAt int64  `json:"resetsAt"` // unix seconds
 }
 
 type modelUsage struct {
@@ -400,8 +403,8 @@ func addTokens(u *agentrun.Usage, input, output, cacheRead, cacheWrite int64) {
 
 // claudeLog is what parseLog has read of a stream-json log so far.
 type claudeLog struct {
-	last          *resultLine
-	rejectedUntil int64 // reset time of the last rejected rate_limit_event
+	last      *resultLine
+	rateLimit *claudeLimit
 	// Non-JSON lines (stderr): the turn that ended in the last result's, and
 	// those since, from the start of a resumed turn when one has started.
 	before, plain []string
@@ -435,7 +438,7 @@ func parseClaudeLogFrom(in io.Reader, offset int64, r *agentrun.Result, now time
 	err := scanRunLog(in, offset, func(line []byte) { l.line(line, r) }, func() {
 		flushMessages()
 		r.SessionID = ""
-		l.last, l.before, l.plain, l.open, l.rejectedUntil = nil, nil, nil, false, 0
+		l.last, l.before, l.plain, l.open, l.rateLimit = nil, nil, nil, false, nil
 	})
 	flushMessages()
 	// A resumed turn that is still open has no final result of its own.
@@ -498,8 +501,8 @@ func (l *claudeLog) event(rl *resultLine, r *agentrun.Result) {
 		l.unreported[rl.Message.ID] = rl.Message.Usage
 	case rl.Type == "system" && rl.Subtype == "init":
 		l.init(rl, r)
-	case rl.Type == "rate_limit_event" && rl.RateLimitInfo != nil && rl.RateLimitInfo.Status == "rejected":
-		l.rejectedUntil = rl.RateLimitInfo.ResetsAt
+	case rl.Type == "rate_limit_event" && rl.RateLimitInfo != nil:
+		l.rateLimit = rl.RateLimitInfo
 	}
 }
 
@@ -517,7 +520,7 @@ func (l *claudeLog) result(rl *resultLine, r *agentrun.Result) {
 // init starts a turn.
 func (l *claudeLog) init(rl *resultLine, r *agentrun.Result) {
 	// A resumed turn appends to the log: judge it on its own.
-	l.rejectedUntil = 0
+	l.rateLimit = nil
 	// Its stderr starts here: what came after the last result
 	// was the previous turn's.
 	if l.last != nil {
@@ -535,27 +538,29 @@ func (l *claudeLog) init(rl *resultLine, r *agentrun.Result) {
 // limit is the usage or rate limit that ended the last turn, nil if none:
 // final is its result, nil when it has none, and lines are its error lines.
 func (l *claudeLog) limit(final *resultLine, lines []string, now time.Time) *agentrun.LimitError {
-	var limit *agentrun.LimitError
+	// A rejected turn can be interrupted before its final result.
+	rejected := l.rateLimit != nil && l.rateLimit.Status == "rejected"
+	typed := final != nil && final.APIErrorType == "rate_limit_error"
+	var line string
 	for _, c := range lines {
 		if isLimit(c) {
-			limit = &agentrun.LimitError{Line: c, Reset: limitReset(c, now)}
+			line = c
 		}
 	}
-	// The typed fields are the contract; the wording above is a fallback
-	// for stderr and older CLIs.
-	if final == nil || final.APIErrorType != "rate_limit_error" {
-		return limit
+	if !rejected && !typed && line == "" {
+		return nil
 	}
-	reset := time.Time{}
-	if limit != nil {
-		reset = limit.Reset
+	reset := limitReset(line, now)
+	if typed {
+		line = cmp.Or(final.Result, line)
+		if reset.IsZero() {
+			reset = limitReset(line, now)
+		}
 	}
-	if l.rejectedUntil > 0 {
-		reset = time.Unix(l.rejectedUntil, 0)
-	} else if reset.IsZero() {
-		reset = limitReset(final.Result, now)
+	if rejected && l.rateLimit.ResetsAt > 0 {
+		reset = time.Unix(l.rateLimit.ResetsAt, 0)
 	}
-	return &agentrun.LimitError{Line: final.Result, Reset: reset}
+	return &agentrun.LimitError{Line: cmp.Or(line, "Claude rejected the turn at its usage limit"), Reset: reset}
 }
 
 // noConversation reports whether an error line of Claude Code says the

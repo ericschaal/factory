@@ -79,6 +79,38 @@ func TestParseLogUsageLimit(t *testing.T) {
 	}
 }
 
+func TestClaudeLimitBeforeResult(t *testing.T) {
+	t.Parallel()
+	const rejected = `{"type":"rate_limit_event","rate_limit_info":{"status":"rejected","resetsAt":1796225400}}` + "\n"
+	const allowed = `{"type":"rate_limit_event","rate_limit_info":{"status":"allowed","resetsAt":1796225400}}` + "\n"
+	reset := time.Unix(1796225400, 0)
+	for _, tt := range []struct {
+		name, stream string
+		limited      bool
+		reset        time.Time
+	}{
+		{"interrupted", rejected, true, reset},
+		{"rejected without a reset", `{"type":"rate_limit_event","rate_limit_info":{"status":"rejected"}}`, true, time.Time{}},
+		{"generic final error", rejected + `{"type":"result","is_error":true,"result":"unavailable"}`, true, reset},
+		{"allowed", allowed, false, time.Time{}},
+		{"recovered", rejected + allowed, false, time.Time{}},
+		{"resumed", rejected + `{"type":"system","subtype":"init"}`, false, time.Time{}},
+		{"completed", rejected + `{"type":"result","is_error":false,"result":"done"}`, false, time.Time{}},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			var r agentrun.Result
+			parseClaudeLogFrom(strings.NewReader(tt.stream), 0, &r, time.Now())
+			limit := limitOf(r)
+			if (limit != nil) != tt.limited {
+				t.Fatalf("limit = %v, want limited %t", limit, tt.limited)
+			}
+			if limit != nil && (limit.Line == "" || !limit.Reset.Equal(tt.reset)) {
+				t.Errorf("limit = %v, want a reason and reset %v", limit, tt.reset)
+			}
+		})
+	}
+}
+
 // The run is judged on its last turn: stderr cannot turn a turn that
 // succeeded into a limit, nor an earlier turn's limit outlive a resume.
 func TestParseLogLastTurn(t *testing.T) {
