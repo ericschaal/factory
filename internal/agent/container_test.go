@@ -803,13 +803,9 @@ func TestContainerRun(t *testing.T) {
 			t.Fatal(err)
 		}
 		ctr.Inputs = nil
-		res, err := (&Agy{}).Probe(ctx, Spec{Model: "m", Container: ctr})
-		if err != nil {
-			t.Fatal(err)
-		}
-		var limit *agentrun.LimitError
-		if !errors.As(res.Err, &limit) {
-			t.Errorf("result %+v: no usage limit", res)
+		err := (&Agy{}).Probe(ctx, Spec{Model: "m", Container: ctr})
+		if _, ok := errors.AsType[*agentrun.LimitError](err); !ok {
+			t.Errorf("Probe = %v, want a usage limit", err)
 		}
 	})
 

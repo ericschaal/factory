@@ -561,14 +561,12 @@ func (d *Dispatcher) probeLimit(ctx context.Context, scope, model string, probed
 			return
 		}
 	}
-	res, err := b.Probe(ctx, spec)
+	err = b.Probe(ctx, spec)
 	remove()
 	if err != nil {
-		d.logf("limit probe %s: %v", scope, err)
-		return
-	}
-	var limit *agentrun.LimitError
-	if errors.As(res.Err, &limit) {
+		if _, limited := errors.AsType[*agentrun.LimitError](err); !limited {
+			d.logf("limit probe %s: %v", scope, err)
+		}
 		return
 	}
 	lifted := false

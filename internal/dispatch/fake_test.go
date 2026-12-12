@@ -439,7 +439,7 @@ type fakeBackend struct {
 	specs  []agent.Spec
 	runs   []*fakeRun
 	parsed []string // the logs Parse read
-	probe  func(ctx context.Context, model string) (agentrun.Result, error)
+	probe  func(ctx context.Context, model string) error
 	probes []string // the models Probe was asked about
 	// probeDirs are the probes' workspaces, each as the probe saw it: its
 	// folder, which existed then, or "" for none.
@@ -518,7 +518,7 @@ func (f *fakeBackend) Ask(context.Context, string, string, string, string) (stri
 }
 
 // Probe fails unless probe is set: a failed probe leaves every limit alone.
-func (f *fakeBackend) Probe(ctx context.Context, s agent.Spec) (agentrun.Result, error) {
+func (f *fakeBackend) Probe(ctx context.Context, s agent.Spec) error {
 	model := s.Model
 	dir := ""
 	if _, err := os.Stat(filepath.Dir(s.Dir)); s.Dir != "" && err == nil {
@@ -530,7 +530,7 @@ func (f *fakeBackend) Probe(ctx context.Context, s agent.Spec) (agentrun.Result,
 	probe := f.probe
 	f.mu.Unlock()
 	if probe == nil {
-		return agentrun.Result{}, errors.New("no probe")
+		return errors.New("no probe")
 	}
 	return probe(ctx, model)
 }

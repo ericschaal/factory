@@ -323,7 +323,7 @@ func (a *Agy) exited(path string, r *agentrun.Result, s Spec) {
 	if err != nil {
 		return
 	}
-	if limit := UsageLimit(out, s.Model); limit != nil {
+	if limit, ok := errors.AsType[*agentrun.LimitError](agyQuota(out, s.Model)); ok {
 		r.Err = errors.Join(r.Err, limit)
 	}
 }
@@ -447,6 +447,7 @@ func parseAgyLogFrom(in io.Reader, offset int64, r *agentrun.Result) {
 // agyUsage is agy usage --json: each quota group, the models in it, and
 // its buckets (a weekly and a 5-hour share).
 type agyUsage struct {
+	Status  string `json:"status"`
 	Command struct {
 		Data struct {
 			Groups []struct {
@@ -464,25 +465,29 @@ type agyUsage struct {
 	} `json:"command"`
 }
 
-// UsageLimit reads agy usage --json: the limit on model when a quota of its
-// group is used up, nil otherwise. It resets at the latest reset of the
-// used-up quotas, zero if agy does not say. A model no group names has no
-// limit: a failure it cannot tie to a quota counts as a failure.
-func UsageLimit(raw []byte, model string) *agentrun.LimitError {
+// agyQuota distinguishes a known limit, a positive balance for this
+// model and an inconclusive reading. Only the first explains a failed
+// run, and only the second can lift a pause.
+func agyQuota(raw []byte, model string) error {
 	var u agyUsage
-	if json.Unmarshal(raw, &u) != nil {
-		return nil
+	if err := json.Unmarshal(raw, &u); err != nil {
+		return fmt.Errorf("agy usage: %w", err)
+	}
+	if u.Status != "" && u.Status != "SUCCESS" {
+		return fmt.Errorf("agy usage: status %q", u.Status)
 	}
 	var (
+		known  bool
 		reset  time.Time
 		quotas []agentrun.Quota
 		lines  []string
 	)
+	normalize := strings.NewReplacer(" ", "-", ".", "-")
 	for _, g := range u.Command.Data.Groups {
 		_, list, _ := strings.Cut(g.Description, ":")
 		var ids []string
 		for _, name := range strings.Split(list, ",") {
-			if id := strings.NewReplacer(" ", "-", ".", "-").Replace(strings.ToLower(strings.TrimSpace(name))); id != "" {
+			if id := normalize.Replace(strings.ToLower(strings.TrimSpace(name))); id != "" {
 				ids = append(ids, id)
 			}
 		}
@@ -491,6 +496,7 @@ func UsageLimit(raw []byte, model string) *agentrun.LimitError {
 		}
 		used := false
 		for _, b := range g.Buckets {
+			known = true
 			if b.Remaining != nil && *b.Remaining > 0 {
 				continue
 			}
@@ -508,36 +514,35 @@ func UsageLimit(raw []byte, model string) *agentrun.LimitError {
 			quotas = append(quotas, agentrun.Quota{Name: g.Name, Models: ids})
 		}
 	}
-	if len(lines) == 0 {
-		return nil
+	if len(lines) > 0 {
+		return &agentrun.LimitError{Quotas: quotas, Reset: reset, Line: strings.Join(lines, "; ")}
 	}
-	return &agentrun.LimitError{Quotas: quotas, Reset: reset, Line: strings.Join(lines, "; ")}
+	if !known {
+		return fmt.Errorf("agy usage: no quota for %q", model)
+	}
+	return nil
 }
 
 // Probe reads agy's quotas for s.Model; it costs no tokens. It asks agy in
 // a container of s.Container's volume, signed in from the sign-in volume as
 // runs are, not as agy on the host.
-func (a *Agy) Probe(ctx context.Context, s Spec) (agentrun.Result, error) {
+func (a *Agy) Probe(ctx context.Context, s Spec) error {
 	if s.Container == nil {
-		return agentrun.Result{}, errors.New("agy's quota is read in a container, and this probe has none")
+		return errors.New("agy's quota is read in a container, and this probe has none")
 	}
 	ctx, cancel := context.WithTimeout(ctx, 2*time.Minute)
 	defer cancel()
 	if err := s.Container.check(ctx); err != nil {
-		return agentrun.Result{}, err
+		return err
 	}
 	if err := s.Container.seedAgy(ctx); err != nil {
-		return agentrun.Result{}, err
+		return err
 	}
 	out, err := usageIn(ctx, s)
 	if err != nil {
-		return agentrun.Result{}, err
+		return err
 	}
-	var r agentrun.Result
-	if limit := UsageLimit(out, s.Model); limit != nil {
-		r.Err = limit
-	}
-	return r, nil
+	return agyQuota(out, s.Model)
 }
 
 // Ask runs a one-shot prompt under a confined policy with no tools.

@@ -92,7 +92,7 @@ func TestRecoveryKeepsReportedLimit(t *testing.T) {
 func TestProbeLimits(t *testing.T) {
 	now := time.Date(2026, 12, 3, 16, 0, 0, 0, time.UTC)
 	until := now.Add(time.Hour)
-	type probeFunc = func(context.Context, string) (agentrun.Result, error)
+	type probeFunc = func(context.Context, string) error
 	for _, c := range []struct {
 		name      string
 		probe     func(d *Dispatcher) probeFunc // nil: the probe fails
@@ -101,29 +101,29 @@ func TestProbeLimits(t *testing.T) {
 		wantUntil time.Time // zero: lifted
 	}{
 		{"reset early", func(*Dispatcher) probeFunc {
-			return func(context.Context, string) (agentrun.Result, error) { return agentrun.Result{}, nil }
+			return func(context.Context, string) error { return nil }
 		}, LimitCheck, true, time.Time{}},
 		{"still limited", func(*Dispatcher) probeFunc {
-			return func(context.Context, string) (agentrun.Result, error) {
-				return agentrun.Result{Err: &agentrun.LimitError{}}, nil
+			return func(context.Context, string) error {
+				return &agentrun.LimitError{}
 			}
 		}, LimitCheck, true, until},
 		{"probe failed", nil, LimitCheck, true, until},
 		{"probed recently", func(*Dispatcher) probeFunc {
-			return func(context.Context, string) (agentrun.Result, error) { return agentrun.Result{}, nil }
+			return func(context.Context, string) error { return nil }
 		}, time.Minute, false, until},
 		{"limit set during the probe", func(d *Dispatcher) probeFunc {
-			return func(context.Context, string) (agentrun.Result, error) {
+			return func(context.Context, string) error {
 				d.pauseForLimit("claude:claude-opus-5-5", &agentrun.LimitError{Reset: until.Add(time.Hour)})
-				return agentrun.Result{}, nil
+				return nil
 			}
 		}, LimitCheck, true, until.Add(time.Hour)},
 		// The probe's "no limit" predates the run's limit with the same
 		// reset time, which leaves Until as the probe found it.
 		{"limit confirmed during the probe", func(d *Dispatcher) probeFunc {
-			return func(context.Context, string) (agentrun.Result, error) {
+			return func(context.Context, string) error {
 				d.pauseForLimit("claude:claude-opus-5-5", &agentrun.LimitError{Reset: until})
-				return agentrun.Result{}, nil
+				return nil
 			}
 		}, LimitCheck, true, until},
 	} {
@@ -199,13 +199,13 @@ func resumed(t *testing.T, repo string) []string {
 func TestTickGoesOnWhileProbeHangs(t *testing.T) {
 	now := time.Date(2026, 12, 3, 16, 0, 0, 0, time.UTC)
 	started, release := make(chan struct{}, 2), make(chan struct{})
-	fb := &fakeBackend{probe: func(ctx context.Context, _ string) (agentrun.Result, error) {
+	fb := &fakeBackend{probe: func(ctx context.Context, _ string) error {
 		started <- struct{}{}
 		select {
 		case <-release:
-			return agentrun.Result{}, nil
+			return nil
 		case <-ctx.Done():
-			return agentrun.Result{}, ctx.Err()
+			return ctx.Err()
 		}
 	}}
 	repo := t.TempDir()
@@ -287,12 +287,12 @@ func TestShutdownStopsProbes(t *testing.T) {
 	until := now.Add(time.Hour)
 	started := make(chan struct{})
 	ended := false
-	fb := &fakeBackend{probe: func(ctx context.Context, _ string) (agentrun.Result, error) {
+	fb := &fakeBackend{probe: func(ctx context.Context, _ string) error {
 		close(started)
 		<-ctx.Done()
 		time.Sleep(10 * time.Millisecond) // a slow exit: Shutdown waits for it
 		ended = true
-		return agentrun.Result{}, nil
+		return nil
 	}}
 	d := New(&config.Global{}, nil, map[string]agent.Backend{"claude": fb}, nil, nil)
 	d.Control = config.ControlFile(filepath.Join(t.TempDir(), "state.json"))

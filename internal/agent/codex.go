@@ -3,6 +3,7 @@ package agent
 import (
 	"bufio"
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/json"
 	jsonv2 "encoding/json/v2"
@@ -392,25 +393,16 @@ func (c *Codex) Ask(ctx context.Context, dir, model, prompt, schema string) (str
 // confined run. A request the usage limit rejects costs nothing; one it
 // accepts is a single short turn. It runs on the host,
 // signed in as the confined runs are.
-func (c *Codex) Probe(ctx context.Context, s Spec) (agentrun.Result, error) {
+func (c *Codex) Probe(ctx context.Context, s Spec) error {
 	ctx, cancel := context.WithTimeout(ctx, 2*time.Minute)
 	defer cancel()
 	dir, err := os.MkdirTemp("", "factory-probe-")
 	if err != nil {
-		return agentrun.Result{}, err
+		return err
 	}
 	defer os.RemoveAll(dir)
 	r, out, err := c.confinedRun(ctx, Spec{Dir: dir, Model: s.Model, Prompt: "Reply with OK.", Confined: true}, "probe")
-	if _, limited := errors.AsType[*agentrun.LimitError](r.Err); limited {
-		return r, nil
-	}
-	if err != nil || r.IsError {
-		if err == nil {
-			err = errors.New(r.Text)
-		}
-		return r, &sh.Error{Cmd: "codex exec (limit probe)", Err: err, Stderr: string(out)}
-	}
-	return r, nil
+	return checkProbe("codex exec (limit probe)", r, out, err)
 }
 
 // codexEvent is a line of codex exec --json.
@@ -558,11 +550,12 @@ func parseCodexLogFrom(in io.Reader, offset int64, r *agentrun.Result, now time.
 
 	r.Usage = l.used()
 	r.IsError = l.failed != ""
-	r.Text, r.Structured = l.text, nil
-	if l.failed != "" && l.text == "" {
-		r.Text = l.failed
-	}
-	if l.turned && l.failed == "" {
+	r.Text, r.Structured = "", nil
+	switch {
+	case l.failed != "":
+		r.Text = cmp.Or(l.text, l.failed)
+	case l.turned:
+		r.Text = l.text
 		r.Structured = typedResult(l.text)
 	}
 	var errs []error

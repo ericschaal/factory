@@ -1,15 +1,16 @@
 package agent
 
 import (
+	"bytes"
 	"context"
 	"crypto/rand"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"os/exec"
-	"path/filepath"
 	"regexp"
 	"slices"
 	"strconv"
@@ -363,40 +364,21 @@ func (c *Claude) Ask(ctx context.Context, dir, model, prompt, schema string) (st
 // A request the usage limit rejects costs nothing; one it accepts is a single
 // short turn. It runs on the host, signed in as the confined runs are:
 // s.Container is not used.
-func (c *Claude) Probe(ctx context.Context, s Spec) (agentrun.Result, error) {
-	model := s.Model
+func (c *Claude) Probe(ctx context.Context, s Spec) error {
 	ctx, cancel := context.WithTimeout(ctx, time.Minute)
 	defer cancel()
 	dir, err := os.MkdirTemp("", "factory-probe-")
 	if err != nil {
-		return agentrun.Result{}, err
+		return err
 	}
 	defer os.RemoveAll(dir)
-	logPath := filepath.Join(dir, "probe.log")
-	f, err := os.Create(logPath)
-	if err != nil {
-		return agentrun.Result{}, err
-	}
-	cmd := sh.Command(ctx, c.bin(), "-p", "--model", model, "--tools", "", "--strict-mcp-config",
-		"--output-format", "stream-json", "--verbose", "--", "Reply with OK.")
+	cmd := sh.Command(ctx, c.bin(), "-p", "--model", s.Model, "--tools", "", "--strict-mcp-config",
+		"--no-session-persistence", "--output-format", "stream-json", "--verbose", "--", "Reply with OK.")
 	cmd.Dir = dir
-	cmd.Stdout, cmd.Stderr = f, f
-	runErr := cmd.Run()
-	f.Close()
+	out, err := cmd.CombinedOutput()
 	var r agentrun.Result
-	parseLog(logPath, &r, time.Now())
-	var limit *agentrun.LimitError
-	if errors.As(r.Err, &limit) {
-		return r, nil
-	}
-	if runErr != nil || r.IsError {
-		if runErr == nil {
-			runErr = errors.New(r.Text)
-		}
-		b, _ := os.ReadFile(logPath)
-		return r, &sh.Error{Cmd: "claude -p (limit probe)", Err: runErr, Stderr: string(b)}
-	}
-	return r, nil
+	parseClaudeLogFrom(bytes.NewReader(out), 0, &r, time.Now())
+	return checkProbe("claude -p (limit probe)", r, out, err)
 }
 
 // newSessionID is a random UUID, the form Claude Code takes for a session id.
@@ -483,6 +465,10 @@ func parseLog(path string, r *agentrun.Result, now time.Time) {
 		return
 	}
 	defer f.Close()
+	parseClaudeLogFrom(f, offset, r, now)
+}
+
+func parseClaudeLogFrom(in io.Reader, offset int64, r *agentrun.Result, now time.Time) {
 	l := claudeLog{unreported: map[string]messageUsage{}}
 	flushMessages := func() {
 		for _, m := range l.unreported {
@@ -491,7 +477,7 @@ func parseLog(path string, r *agentrun.Result, now time.Time) {
 		}
 		clear(l.unreported)
 	}
-	err = scanRunLog(f, offset, func(line []byte) { l.line(line, r) }, func() {
+	err := scanRunLog(in, offset, func(line []byte) { l.line(line, r) }, func() {
 		flushMessages()
 		r.SessionID = ""
 		l.last, l.before, l.plain, l.open, l.rejectedUntil = nil, nil, nil, false, 0

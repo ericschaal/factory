@@ -4,11 +4,15 @@
 package agent
 
 import (
+	"cmp"
 	"context"
+	"errors"
 	"os/exec"
+	"strings"
 	"time"
 
 	"github.com/ericschaal/factory/internal/agentrun"
+	"github.com/ericschaal/factory/internal/sh"
 )
 
 // Spec is one run to start.
@@ -90,12 +94,10 @@ type Backend interface {
 	// the provider's structured output for it, which the provider checks
 	// against the schema; without, the model's text.
 	Ask(ctx context.Context, dir, model, prompt, schema string) (string, error)
-	// Probe checks, as cheaply as the provider allows, whether s.Model is at
-	// its usage limit: errors.As finds a *agentrun.LimitError in Result.Err when it is. An error means the
-	// check itself failed and says nothing about the limit. When
-	// ProbeContained says so, it asks in s.Container, a volume with no
-	// clone; otherwise on the host.
-	Probe(ctx context.Context, s Spec) (agentrun.Result, error)
+	// Probe returns nil only when the provider confirms s.Model can run.
+	// A *agentrun.LimitError means the limit holds. Any other error means
+	// the probe was inconclusive.
+	Probe(ctx context.Context, s Spec) error
 	// Interactive builds the command for a session the lead talks to in the
 	// terminal, started in s.Dir with s.Env, its skill and prompt. The caller
 	// connects the terminal and runs it. errors.Is finds
@@ -106,6 +108,24 @@ type Backend interface {
 // ProbeContained reports whether provider's Probe asks in a container:
 // agy is signed in only in containers.
 func ProbeContained(provider string) bool { return provider == "agy" }
+
+// A provider can exit successfully without finishing its probe turn.
+func checkProbe(cmd string, r agentrun.Result, out []byte, err error) error {
+	if limit, ok := errors.AsType[*agentrun.LimitError](r.Err); ok {
+		return limit
+	}
+	if err = cmp.Or(err, r.Err); err == nil {
+		switch {
+		case r.IsError:
+			err = errors.New("provider rejected the probe")
+		case strings.TrimSpace(r.Text) == "":
+			err = errors.New("no final response to the probe")
+		default:
+			return nil
+		}
+	}
+	return &sh.Error{Cmd: cmd, Err: err, Stderr: string(out)}
+}
 
 // Backends returns a backend for each provider this build supports, keyed by
 // the provider prefix of a pinned model id (see agentrun.Split). The dispatcher and the

@@ -608,17 +608,17 @@ func TestCodexAskReadsInTheSandbox(t *testing.T) {
 
 func TestCodexProbe(t *testing.T) {
 	c := &Codex{Bin: fakeCodex(t)}
-	r, err := c.Probe(t.Context(), Spec{Model: "gpt-5.5-codex"})
-	if err != nil || limitOf(r) != nil {
-		t.Fatalf("Probe = %+v, %v", r, err)
+	s := Spec{Model: "gpt-5.5-codex"}
+	if err := c.Probe(t.Context(), s); err != nil {
+		t.Fatal(err)
 	}
 	t.Setenv("FAKE_CODEX", "limit.jsonl")
-	r, err = c.Probe(t.Context(), Spec{Model: "gpt-5.5-codex"})
-	if err != nil || limitOf(r) == nil {
-		t.Fatalf("Probe at the limit = %+v, %v", r, err)
+	err := c.Probe(t.Context(), s)
+	if _, ok := errors.AsType[*agentrun.LimitError](err); !ok {
+		t.Fatalf("Probe at the limit = %v", err)
 	}
 	t.Setenv("FAKE_CODEX", "not-found.jsonl")
-	if _, err := c.Probe(t.Context(), Spec{Model: "gpt-5.5-codex"}); err == nil {
+	if err := c.Probe(t.Context(), s); err == nil {
 		t.Fatal("a failed probe reported no error")
 	}
 	if ProbeContained("codex") {
