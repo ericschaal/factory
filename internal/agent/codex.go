@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -727,7 +728,7 @@ func StrictSchema(schema string) (string, error) {
 	if err := json.Unmarshal([]byte(schema), &v); err != nil {
 		return "", fmt.Errorf("result schema: %w", err)
 	}
-	b, err := json.Marshal(strict(v))
+	b, err := jsonv2.Marshal(strict(v), jsonv2.Deterministic(true))
 	if err != nil {
 		return "", err
 	}
@@ -771,21 +772,26 @@ func strict(v any) any {
 			}
 		}
 	}
-	names := make([]string, 0, len(props))
 	for name, sub := range props {
 		sub = strict(sub)
 		if !required[name] {
 			sub = nullable(sub)
 		}
 		props[name] = sub
-		names = append(names, name)
 	}
-	slices.Sort(names)
-	all := make([]any, len(names))
-	for i, n := range names {
-		all[i] = n
+	// Strict output follows property order. If "base_fails" precedes
+	// "kind", starting with {"kind":...} rules out a done result.
+	var names []string
+	kind, _ := props["kind"].(map[string]any)
+	if enum, _ := kind["enum"].([]any); required["kind"] && len(enum) == 1 {
+		delete(props, "kind")
+		s["properties"] = struct {
+			Kind   any            `json:"kind"`
+			Fields map[string]any `json:",embed"`
+		}{kind, props}
+		names = append(names, "kind")
 	}
-	s["required"] = all
+	s["required"] = append(names, slices.Sorted(maps.Keys(props))...)
 	s["additionalProperties"] = false
 	return s
 }

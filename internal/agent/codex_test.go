@@ -468,6 +468,35 @@ func TestStrictSchema(t *testing.T) {
 	}
 }
 
+func TestCodexCanChooseEveryOutcomeByKind(t *testing.T) {
+	got, err := StrictSchema(resultSchemas["implement"])
+	if err != nil {
+		t.Fatal(err)
+	}
+	var doc struct {
+		Properties struct {
+			Outcome struct {
+				AnyOf []struct {
+					Properties json.RawMessage
+					Required   []string
+				}
+			}
+		}
+	}
+	if err := json.Unmarshal([]byte(got), &doc); err != nil {
+		t.Fatal(err)
+	}
+	variants := doc.Properties.Outcome.AnyOf
+	if len(variants) == 0 {
+		t.Fatal("no outcome variants")
+	}
+	for _, v := range variants {
+		if !strings.HasPrefix(string(v.Properties), `{"kind":`) || len(v.Required) == 0 || v.Required[0] != "kind" {
+			t.Errorf("kind must come first in %v", v.Required)
+		}
+	}
+}
+
 // The rewrite of each result schema the dispatcher sends is a valid, strict
 // JSON Schema, which takes a result with null for every optional field.
 func TestStrictResultSchemas(t *testing.T) {
