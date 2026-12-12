@@ -24,8 +24,7 @@ type Exit struct {
 // Outcomes of a finished process.
 const (
 	CheckResult  = "check-result"  // check the job contract before moving the bead
-	Advanced     = "advanced"      // the run met the contract and moved the bead on
-	Escalated    = "escalated"     // the run met the contract and asked the lead
+	ClaimLost    = "claim-lost"    // the run no longer owns the bead
 	Failed       = "failed"        // no outcome: crash or timeout
 	Interrupted  = "interrupted"   // no outcome, not the run's fault: limit or restart
 	ResumeFailed = "resume-failed" // the author's session was gone; start fresh
@@ -77,10 +76,7 @@ func LaunchFailure(err error) string {
 // restart. Repeating that fallback on a fresh start would bypass the cap.
 func Classify(run string, after *beadtype.Bead, e Exit) string {
 	if after.Status != beadtype.StatusInProgress || after.Assignee != run {
-		if after.Has(beadtype.NeedsHuman) && after.Status == beadtype.StatusBlocked {
-			return Escalated
-		}
-		return Advanced
+		return ClaimLost
 	}
 	_, limited := errors.AsType[*agentrun.LimitError](e.Result.Err)
 	switch {

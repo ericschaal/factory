@@ -54,8 +54,8 @@ func TestClassify(t *testing.T) {
 		{"timed out resume", held, Exit{Resumed: true, TimedOut: true, Result: missing}, Failed},
 		{"unreadable log", held, Exit{HasJob: true, Result: agentrun.Result{Err: agentrun.ErrLogRead}}, Interrupted},
 		{"docker failed to run the agent", held, Exit{HasJob: true, Infra: true}, Interrupted},
-		{"already escalated", blocked, Exit{HasJob: true}, Escalated},
-		{"already moved", moved, Exit{HasJob: true, Resumed: true, Result: missing}, Advanced},
+		{"already escalated", blocked, Exit{HasJob: true}, ClaimLost},
+		{"already moved", moved, Exit{HasJob: true, Resumed: true, Result: missing}, ClaimLost},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			if got := Classify("run-2", tc.after, tc.exit); got != tc.want {

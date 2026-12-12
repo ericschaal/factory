@@ -256,12 +256,19 @@ func (d *Dispatcher) cleanupRun(lr *liveRun) {
 	}
 }
 
+func (lr *liveRun) claimLost() {
+	ev := lr.event()
+	ev.Event, ev.Detail = events.RunEnded, "the run no longer holds the claim"
+	_ = lr.repo.Log.Add(ev)
+}
+
 // releaseTo commits the delivery update and record while the run owns the bead.
 // It reports whether the write happened.
 func (d *Dispatcher) releaseTo(ctx context.Context, lr *liveRun, s pipeline.State, u beads.Update, w *runrec.Write) (bool, error) {
-	u.IfAssignee, u.Assignee = beads.Ptr(lr.id), beads.Ptr("")
+	u.IfStatus, u.IfAssignee, u.Assignee = beads.StatusInProgress, beads.Ptr(lr.id), beads.Ptr("")
 	err := d.commit(ctx, lr.repo, lr.bead.ID, lr.id, s, w, u)
 	if errors.Is(err, beads.ErrGuard) {
+		lr.claimLost()
 		return false, nil
 	}
 	return err == nil, err

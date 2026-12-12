@@ -337,20 +337,17 @@ func (j *implementJob) apply(ctx context.Context, d *Dispatcher, lr *liveRun, b 
 	if c, ok := act.(pipeline.Close); ok {
 		return d.closeAfterImplement(ctx, lr, s, c, w)
 	}
-	released, err := d.releaseTo(ctx, lr, s, u, &w)
-	if err != nil {
+	if released, err := d.releaseTo(ctx, lr, s, u, &w); !released {
 		return err
 	}
-	if released {
-		if out.Outcome.Kind == contract.OutcomeAdvanced {
-			_ = r.Log.Add(events.Event{Bead: lr.bead.ID, Title: lr.bead.Title, Run: lr.id, Model: lr.start.Model, Event: events.HandedUp, Detail: oneLine(out.Outcome.Advanced, 300)})
+	if out.Outcome.Kind == contract.OutcomeAdvanced {
+		_ = r.Log.Add(events.Event{Bead: lr.bead.ID, Title: lr.bead.Title, Run: lr.id, Model: lr.start.Model, Event: events.HandedUp, Detail: oneLine(out.Outcome.Advanced, 300)})
+	}
+	if a, ok := act.(pipeline.Reshape); ok {
+		if err := d.removeBeadWorkspace(ctx, r, lr.bead.ID); err != nil {
+			d.logf("%s %s: removing reshaped bead's workspace: %v", r.Name, lr.bead.ID, err)
 		}
-		if a, ok := act.(pipeline.Reshape); ok {
-			if err := d.removeBeadWorkspace(ctx, r, lr.bead.ID); err != nil {
-				d.logf("%s %s: removing reshaped bead's workspace: %v", r.Name, lr.bead.ID, err)
-			}
-			_ = r.Log.Add(events.Event{Bead: lr.bead.ID, Title: lr.bead.Title, Run: lr.id, Model: lr.start.Model, Event: events.BeadReshaped, Detail: oneLine(a.Reason, 300)})
-		}
+		_ = r.Log.Add(events.Event{Bead: lr.bead.ID, Title: lr.bead.Title, Run: lr.id, Model: lr.start.Model, Event: events.BeadReshaped, Detail: oneLine(a.Reason, 300)})
 	}
 	d.ended(ctx, lr, w, "")
 	return nil
@@ -361,10 +358,10 @@ func (d *Dispatcher) closeAfterImplement(ctx context.Context, lr *liveRun, s pip
 	// Guard on the run still holding the claim, keeping the claim until
 	// Close succeeds so a failed close retries on the next tick or after
 	// a restart.
-	u := beads.Update{IfAssignee: beads.Ptr(lr.id), Status: beads.StatusInProgress}
+	u := beads.Update{IfStatus: beads.StatusInProgress, IfAssignee: beads.Ptr(lr.id), Status: beads.StatusInProgress}
 	switch err := d.commit(ctx, r, lr.bead.ID, lr.id, s, &w, u); {
 	case errors.Is(err, beads.ErrGuard):
-		d.ended(ctx, lr, w, "")
+		lr.claimLost()
 		return nil
 	case err != nil:
 		return err

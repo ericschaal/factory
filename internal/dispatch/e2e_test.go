@@ -686,7 +686,7 @@ func TestE2EWritersHaveTheirOwnGuards(t *testing.T) {
 		t.Errorf("tick on a blocked bead: %v", err)
 	}
 	lr := &liveRun{id: "factory-gone", repo: h.r, bead: h.show(id)}
-	h.d.releaseRun(h.ctx, lr, pipeline.State{}, "open", runrec.ModeCrash, "x", nil, false)
+	h.d.finishFailed(h.ctx, lr, pipeline.State{}, pipeline.Exit{}, "stopped")
 	b := h.show(id)
 	if _, ok, _ := pipeline.LoadState(b); ok || len(h.records(id)) != 0 || b.Status != "blocked" {
 		t.Errorf("a refused write left something: %+v %d records", b, len(h.records(id)))

@@ -12,18 +12,23 @@ import (
 	"github.com/ericschaal/factory/internal/agentrun"
 	"github.com/ericschaal/factory/internal/beads"
 	"github.com/ericschaal/factory/internal/config"
+	"github.com/ericschaal/factory/internal/contract"
+	"github.com/ericschaal/factory/internal/events"
 	"github.com/ericschaal/factory/internal/pipeline"
 	"github.com/ericschaal/factory/internal/runrec"
 )
 
 type completionStore struct {
 	beadStore
-	bead *beads.Bead
+	bead      *beads.Bead
+	updateErr error
 }
 
-func (s completionStore) Show(context.Context, string) (*beads.Bead, error)        { return s.bead, nil }
-func (completionStore) Update(context.Context, string, string, beads.Update) error { return nil }
-func (completionStore) Comment(context.Context, string, string, string) error      { return nil }
+func (s completionStore) Show(context.Context, string) (*beads.Bead, error) { return s.bead, nil }
+func (s completionStore) Update(context.Context, string, string, beads.Update) error {
+	return s.updateErr
+}
+func (completionStore) Comment(context.Context, string, string, string) error { return nil }
 
 type completionRun struct {
 	agent.Run
@@ -47,6 +52,45 @@ func (j *completionJob) apply(context.Context, *Dispatcher, *liveRun, *beads.Bea
 	return err
 }
 func (j *completionJob) cleanup(*Dispatcher, *Repo) {}
+
+func TestClaimLostBeforeEscalation(t *testing.T) {
+	t.Parallel()
+	for _, step := range []string{"before read", "crash", "infrastructure", "implement"} {
+		t.Run(step, func(t *testing.T) {
+			b := &beads.Bead{ID: "b-1", Status: beads.StatusInProgress, Assignee: "factory-lost",
+				Labels: []string{beads.StageImplement, pipeline.Refined}}
+			r := NewRepo(t.TempDir(), nil)
+			r.BD = completionStore{bead: b, updateErr: beads.ErrGuard}
+			n := &fakeNotifier{}
+			d := New(&config.Global{}, []*Repo{r}, nil, n, nil)
+			lr := &liveRun{id: b.Assignee, repo: r, bead: b, start: pipeline.Start{Skill: runrec.SkillImplement}}
+			ctx := t.Context()
+			switch step {
+			case "before read":
+				b.Assignee, b.Status = "", beads.StatusBlocked
+				b.Labels = append(b.Labels, beads.NeedsHuman)
+				d.finish(ctx, lr, pipeline.Exit{})
+			case "crash":
+				d.finishFailed(ctx, lr, pipeline.State{Failures: 1}, pipeline.Exit{}, "stopped")
+			case "infrastructure":
+				d.infraInterrupted(ctx, lr, pipeline.State{Infra: pipeline.MaxInfra - 1}, "docker unavailable")
+			case "implement":
+				j := &implementJob{In: contract.ImplementInput{Mode: contract.ModeNew}, out: contract.Implement{
+					Outcome: contract.Outcome{Kind: contract.OutcomeEscalate, Question: &contract.Question{Proposal: "Try again."}},
+				}}
+				if err := j.apply(ctx, d, lr, b, pipeline.State{}); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if len(n.sent) != 0 || r.Log.SeenEvent(b.ID, events.Escalated) || r.Log.SeenEvent(b.ID, events.RunCrashed) {
+				t.Errorf("stale run asked the lead: %s", n.texts())
+			}
+			if !r.Log.SeenEvent(b.ID, events.RunEnded) {
+				t.Error("lost the run's completion event")
+			}
+		})
+	}
+}
 
 func TestApplyRetryOutlivesAgentTimeout(t *testing.T) {
 	now := time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC)
