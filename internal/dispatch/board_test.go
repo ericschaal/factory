@@ -538,7 +538,7 @@ func TestBoardBeadsCallCountWithFakeBD(t *testing.T) {
 		callsLog := filepath.Join(dir, "calls.log")
 		openJSON := filepath.Join(dir, "open.json")
 		closedJSON := filepath.Join(dir, "closed.json")
-		showJSON := filepath.Join(dir, "show.json")
+		extraJSON := filepath.Join(dir, "extra.json")
 
 		var openItems []string
 		for i := 1; i <= readyCount; i++ {
@@ -563,7 +563,7 @@ func TestBoardBeadsCallCountWithFakeBD(t *testing.T) {
 			fmt.Sprintf(`{"id":"b-epic","title":"Closed epic","issue_type":"epic","status":"closed","priority":2,"updated_at":"%s"}`, oldAt),
 			fmt.Sprintf(`{"id":"b-ancient","title":"Old done","issue_type":"task","status":"closed","priority":2,"labels":["goal:old-goal","source:follow-up"],"updated_at":"%s"}`, oldAt),
 		}
-		shown := []string{
+		extras := []string{
 			`{"id":"b-origin","title":"Custom-status origin","status":"custom","metadata":{"factory":{"v":1,"pr":"https://github.com/acme/project/pull/42"}}}`,
 		}
 		for i := 1; i <= closedCount; i++ {
@@ -575,12 +575,12 @@ func TestBoardBeadsCallCountWithFakeBD(t *testing.T) {
 			if i == 1 {
 				description = "Escaped from https://github.com/acme/project/pull/17, merged as abcdef0."
 			}
-			shown = append(shown, fmt.Sprintf(`{"id":"b-done-%d","description":%q}`, i, description))
+			extras = append(extras, fmt.Sprintf(`{"id":"b-done-%d","description":%q}`, i, description))
 		}
 		if err := os.WriteFile(closedJSON, []byte("["+strings.Join(closed, ",")+"]"), 0o644); err != nil {
 			t.Fatal(err)
 		}
-		if err := os.WriteFile(showJSON, []byte("["+strings.Join(shown, ",")+"]"), 0o644); err != nil {
+		if err := os.WriteFile(extraJSON, []byte("["+strings.Join(extras, ",")+"]"), 0o644); err != nil {
 			t.Fatal(err)
 		}
 
@@ -596,13 +596,13 @@ case "$1" in
         echo "unexpected --brief for non-closed list: $*" >&2
         exit 1
         ;;
+      *" --id "*)
+        cat %q
+        ;;
       *)
         cat %q
         ;;
     esac
-    ;;
-  show)
-    cat %q
     ;;
   kv)
     [ "$3" = factory.brief ] || { echo '{"found":false}'; exit 0; }
@@ -613,7 +613,7 @@ case "$1" in
     exit 1
     ;;
 esac
-`, callsLog, closedJSON, openJSON, showJSON)
+`, callsLog, closedJSON, extraJSON, openJSON)
 		if err := os.WriteFile(bin, []byte(script), 0o755); err != nil {
 			t.Fatal(err)
 		}
@@ -668,7 +668,7 @@ esac
 	wantCalls := []string{
 		"list --json -n 0 --status open,in_progress,blocked,deferred",
 		"list --json --brief -n 0 --status closed",
-		"show b-done-1 b-origin --json --readonly",
+		"list --json -n 0 --all --id b-done-1,b-origin",
 		"kv get factory.brief --json",
 		"kv get factory.goal-notyet --json",
 	}
@@ -713,7 +713,7 @@ esac
 		var byID map[string]pipeline.BoardBead
 		callsFive, byID, _ = runRead(t, 5, 5)
 		wantFive := slices.Clone(wantCalls)
-		wantFive[2] = "show b-done-1 b-done-2 b-done-3 b-done-4 b-done-5 b-origin --json --readonly"
+		wantFive[2] = "list --json -n 0 --all --id b-done-1,b-done-2,b-done-3,b-done-4,b-done-5,b-origin"
 		if !slices.Equal(callsFive, wantFive) {
 			t.Errorf("5-ready calls = %q, want %q", callsFive, wantFive)
 		}
@@ -739,19 +739,14 @@ func TestBoardRecoversProvenanceFromFailedBatch(t *testing.T) {
 	bin := filepath.Join(dir, "bd")
 	script := `#!/bin/sh
 case "$*" in
-  "show broken good origin --json --readonly")
-    echo 'Issue broken not found' >&2
-    echo 'Error fetching good: database is locked' >&2
-    echo 'Error fetching origin: database is locked' >&2
-    echo '{"error":"no issues found matching the provided IDs"}'
+  "list --json -n 0 --all --id broken,good,origin")
+    echo 'database is locked' >&2
     exit 1
     ;;
-  "show broken --json --readonly")
-    echo 'Issue broken not found' >&2
-    echo '{"error":"no issues found matching the provided IDs"}'
-    exit 1
+  "list --json -n 0 --all --id broken")
+    echo '[]'
     ;;
-  "show good origin --json --readonly")
+  "list --json -n 0 --all --id good,origin")
     echo '[{"id":"good","description":"Escaped from https://github.com/acme/project/pull/17, merged as abcdef0."},{"id":"origin","title":"Origin"}]'
     ;;
   *) exit 2 ;;
@@ -796,14 +791,7 @@ func TestBoardProvenanceDoesNotRetryMissingIDs(t *testing.T) {
 	calls := filepath.Join(dir, "calls")
 	script := `#!/bin/sh
 printf '%s\n' "$*" >> calls
-shift
-for id in "$@"; do
-  case "$id" in
-    missing-*) echo "Issue $id not found" >&2 ;;
-  esac
-done
-echo '{"error":"no issues found matching the provided IDs"}'
-exit 1
+echo '[]'
 `
 	if err := os.WriteFile(bin, []byte(script), 0o755); err != nil {
 		t.Fatal(err)
@@ -816,7 +804,7 @@ exit 1
 	if err != nil {
 		t.Fatal(err)
 	}
-	if want := "show missing-1 missing-2 missing-3 --json --readonly\n"; string(got) != want {
+	if want := "list --json -n 0 --all --id missing-1,missing-2,missing-3\n"; string(got) != want {
 		t.Errorf("calls = %q, want %q", got, want)
 	}
 }
@@ -836,7 +824,7 @@ case "$*" in
   "list --json --brief -n 0 --status closed")
     echo '[{"id":"origin","title":"Original work","status":"closed","labels":["source:follow-up"],"updated_at":"%s"}]'
     ;;
-  "show origin --json --readonly")
+  "list --json -n 0 --all --id origin")
     echo '[{"id":"origin","title":"Original work","status":"closed","metadata":{"factory":{"v":1,"pr":"%s"}}}]'
     ;;
   "list --parent follow-up --status all --json --brief -n 0")
@@ -868,6 +856,71 @@ esac
 	if detail.From == nil || *detail.From != *card.From || detail.FromPR != pr {
 		t.Errorf("detail origin = (%+v, %q), want the board's origin and PR", detail.From, detail.FromPR)
 	}
+}
+
+func TestE2EBoardFollowUpSource(t *testing.T) {
+	h := newHarness(t, 0, false)
+	h.setBD(h.bd.Client)
+	board := BoardRepo(h.r)
+	origin := h.bead("Original work", "original.txt", "done")
+	id, err := h.bd.File(h.ctx, "eric", beads.Spec{
+		Source:      beadtype.FollowUp,
+		Title:       "A finding",
+		Type:        "bug",
+		Deps:        []string{beadtype.DiscoveredFrom(origin)},
+		Description: "Follow-up from the review of PR #42.",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	setPR := func(url string) {
+		t.Helper()
+		state := pipeline.State{V: pipeline.StateVersion, PR: url}
+		if err := h.bd.Update(h.ctx, origin, "eric", beads.Update{State: state}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	checkSource := func(wantPR string) {
+		t.Helper()
+		cards, err := readBeads(h.ctx, board)
+		if err != nil {
+			t.Fatal(err)
+		}
+		i := slices.IndexFunc(cards, func(b pipeline.BoardBead) bool { return b.ID == id })
+		if i < 0 {
+			t.Fatal("follow-up missing from board")
+		}
+		detail, err := board.Bead(h.ctx, id, &cards[i])
+		if err != nil {
+			t.Fatal(err)
+		}
+		want := pipeline.Ref{ID: origin, Title: "Original work"}
+		for _, b := range []pipeline.BoardBead{cards[i], detail.BoardBead} {
+			if b.From == nil || *b.From != want {
+				t.Errorf("origin = %+v, want %+v", b.From, want)
+			}
+			if b.FromPR != wantPR || b.FromPRNumber != "#42" {
+				t.Errorf("origin PR = %q (%q), want %q (#42)", b.FromPR, b.FromPRNumber, wantPR)
+			}
+			if b.Source != "follow-up" || len(b.WaitsOn) != 0 {
+				t.Errorf("source = %q, waits on %v, want a follow-up without blockers", b.Source, b.WaitsOn)
+			}
+		}
+	}
+
+	const pr = "https://github.com/acme/project/pull/42"
+	setPR(pr)
+	checkSource(pr)
+	run(t, h.repo, "bd", "config", "set", "status.custom", "in_review")
+	run(t, h.repo, "bd", "update", origin, "--status", "in_review")
+	checkSource(pr)
+	setPR("https://github.com/acme/project/pull/43")
+	for _, b := range []string{origin, id} {
+		if err := h.bd.Close(h.ctx, b, "eric", "done"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	checkSource("#42")
 }
 
 func TestBoardParityWithShowFakeBD(t *testing.T) {

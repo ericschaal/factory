@@ -128,8 +128,8 @@ func (b boardRepo) readProvenance(ctx context.Context, ids []string) []beads.Bea
 	if len(ids) == 0 || ctx.Err() != nil {
 		return nil
 	}
-	found, err := b.BD.ShowMany(ctx, ids...)
-	if err == nil || errors.Is(err, beads.ErrNotFound) || len(ids) == 1 {
+	found, err := b.BD.ListByIDs(ctx, ids...)
+	if err == nil || len(ids) == 1 {
 		return found
 	}
 	mid := len(ids) / 2

@@ -152,7 +152,7 @@ func (s *httpBeads) Show(ctx context.Context, id string) (*beads.Bead, error) {
 	return &bead, nil
 }
 
-func (s *httpBeads) ShowMany(ctx context.Context, ids ...string) ([]beads.Bead, error) {
+func (s *httpBeads) ListByIDs(ctx context.Context, ids ...string) ([]beads.Bead, error) {
 	var result struct {
 		Issues []beads.Bead `json:"issues"`
 	}

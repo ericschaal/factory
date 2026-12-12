@@ -248,13 +248,22 @@ func TestShowNotFoundRealBD(t *testing.T) {
 	if want := []Dep{{DependsOn: id, Type: "blocks"}}; !slices.Equal(b.Dependencies, want) {
 		t.Errorf("Show dependencies = %+v, want %+v", b.Dependencies, want)
 	}
-	batch, err := c.ShowMany(t.Context(), id, dep)
-	if err != nil || len(batch) != 2 || batch[0].ID != id || batch[1].ID != dep {
-		t.Fatalf("ShowMany = %+v, %v, want %s and %s", batch, err, id, dep)
+	batch, err := c.ListByIDs(t.Context(), id, "t-nope", dep)
+	if err != nil || len(batch) != 2 {
+		t.Fatalf("ListByIDs = %+v, %v, want %s and %s", batch, err, id, dep)
+	}
+	got, want := []string{batch[0].ID, batch[1].ID}, []string{id, dep}
+	slices.Sort(got)
+	slices.Sort(want)
+	if !slices.Equal(got, want) {
+		t.Fatalf("ListByIDs returned %v, want %v", got, want)
+	}
+	if missing, err := c.ListByIDs(t.Context(), "t-nope"); err != nil || len(missing) != 0 {
+		t.Fatalf("ListByIDs for a missing bead = %+v, %v", missing, err)
 	}
 	lastTouched, err := os.ReadFile(filepath.Join(dir, ".beads", "last-touched"))
 	if err != nil || strings.TrimSpace(string(lastTouched)) != dep {
-		t.Errorf("last-touched after ShowMany = %q, %v, want %s from Show", lastTouched, err, dep)
+		t.Errorf("last-touched after ListByIDs = %q, %v, want %s from Show", lastTouched, err, dep)
 	}
 }
 

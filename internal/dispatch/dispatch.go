@@ -79,10 +79,10 @@ type beadStore interface {
 	KVSet(ctx context.Context, key, value string) error
 	Lint(ctx context.Context, id string) string
 	List(ctx context.Context, status, label string) ([]beads.Bead, error)
+	ListByIDs(ctx context.Context, ids ...string) ([]beads.Bead, error)
 	ListFull(ctx context.Context, status, label string) ([]beads.Bead, error)
 	Ready(ctx context.Context, anyLabel []string) ([]beads.Bead, error)
 	Show(ctx context.Context, id string) (*beads.Bead, error)
-	ShowMany(ctx context.Context, ids ...string) ([]beads.Bead, error)
 	Unblock(ctx context.Context, actor, id, dependsOn string) error
 	Update(ctx context.Context, id, actor string, u beads.Update) error
 }
