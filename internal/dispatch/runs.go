@@ -227,13 +227,10 @@ func (d *Dispatcher) recover(ctx context.Context, r *Repo, inProgress []beads.Be
 			provider, _ := agentrun.Split(model)
 			if be, err := d.providerBackend(provider); err != nil {
 				d.logf("%s %s: cannot read the log of run %s: model %q: %v", r.Name, b.ID, b.Assignee, model, err)
-			} else if res := agent.RecoverResult(be, logPath(r, b.Assignee), d.Now()); killed || res.Killed || res.Structured == nil {
-				e.Result = agentrun.Result{Usage: res.Usage, SessionID: res.SessionID}
-				if errors.Is(res.Err, agentrun.ErrLogRead) {
-					e.Result.Err = res.Err
-				}
 			} else {
-				e = pipeline.Exit{Result: res}
+				res := agent.RecoverResult(be, logPath(r, b.Assignee), d.Now())
+				e.Lost = killed || res.Killed || res.Structured == nil
+				e.Result = res
 			}
 		}
 		d.finish(ctx, lr, e)

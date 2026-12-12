@@ -64,6 +64,29 @@ func TestResumeAfterLimitKeepsLimitExtendedSinceSnapshot(t *testing.T) {
 	}
 }
 
+func TestRecoveryKeepsReportedLimit(t *testing.T) {
+	t.Parallel()
+	b := beads.Bead{ID: "b-1", Status: beads.StatusInProgress, Assignee: "factory-test", Labels: []string{beads.StageImplement}}
+	r := NewRepo(t.TempDir(), nil)
+	r.BD = completionStore{bead: &b}
+	d := New(&config.Global{}, []*Repo{r}, map[string]agent.Backend{"claude": &agent.Claude{}}, nil, nil)
+	d.Control = config.ControlFile(filepath.Join(t.TempDir(), "control.json"))
+	d.SetNow(func() time.Time { return time.Unix(1796314190, 0) })
+	writeFile(t, jobPath(r, b.Assignee), `{"model":"claude:opus","implement":{}}`)
+	writeFile(t, logPath(r, b.Assignee), `{"type":"rate_limit_event","rate_limit_info":{"status":"rejected","resetsAt":1796314200}}
+{"type":"result","is_error":true,"api_error_type":"rate_limit_error","result":"limited"}`)
+	if !d.recover(t.Context(), r, []beads.Bead{b}) {
+		t.Fatal("did not recover the run")
+	}
+	state, err := d.Control.Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := state.Limits["claude"]; got.Model != "claude:opus" || got.Until.Unix() != 1796314200 {
+		t.Errorf("recovered limit = %+v", got)
+	}
+}
+
 // probeLimits lifts a limit early only when a probe says it no longer holds,
 // probes at most every LimitCheck, and leaves a limit set since the probe.
 func TestProbeLimits(t *testing.T) {
