@@ -348,7 +348,8 @@ func TestKillRemovesTheContainer(t *testing.T) {
 	}
 	name := lines[2]
 	r.Kill()
-	if !r.Wait().Killed {
+	result := r.Wait()
+	if !result.Killed {
 		t.Error("the run is not marked killed")
 	}
 	got := readLines(t, calls)
@@ -367,8 +368,8 @@ func TestKillRemovesTheContainer(t *testing.T) {
 		strings.Contains(got[3], "GH_TOKEN") {
 		t.Errorf("docker calls:\n%s", strings.Join(got, "\n"))
 	}
-	if _, err := os.Stat(pidPath); err == nil {
-		t.Error("the pid file outlived the run")
+	if _, err := os.Stat(pidPath); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("pid file after kill: %v, run error: %v, log: %q", err, result.Err, readLines(t, filepath.Join(dir, "run.log")))
 	}
 	env := readLines(t, envFile)
 	if !slices.Contains(env, "CLAUDE_CONFIG_DIR=/work/.claude-config") {
