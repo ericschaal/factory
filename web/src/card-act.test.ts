@@ -45,6 +45,8 @@ test("a card sends its planner answer with the board guard", async (t) => {
   const buttons = Array.from(document.querySelectorAll("button"));
   buttons.find((button) => button.textContent?.includes("Something else"))!.click();
   assert.equal(opened, 1);
+  assert.equal(document.querySelector("textarea"), null);
+  assert.equal(b.checked, true);
   assert.deepEqual(calls, []);
 
   a.click();

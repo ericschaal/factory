@@ -19,7 +19,7 @@ export function cardAct(b: Bead): CardAct {
   if (b.replanning) return { kind: "none" };
   if (b.replanFailed) return { kind: "open", label: "See why" };
   if (b.planQuestion) return { kind: "replan", question: b.planQuestion };
-  if (b.questions) return { kind: "open", label: b.questions === 1 ? "Answer it" : `Answer ${b.questions}` };
+  if (b.questions) return { kind: "open", label: b.questions === 1 ? "Answer question" : `Answer ${b.questions} questions` };
   if (!b.seen) return { kind: "open", label: "Open" };
   if (b.meetsBar && b.toApprove?.length) return { kind: "approve", risks: b.toApprove };
   if (b.canQueue) return { kind: "queue", later: !!b.canLater };
@@ -60,10 +60,8 @@ export function cardMeta(b: Bead): { text: string; urgent: boolean } {
   return { text, urgent: !!b.urgent };
 }
 
-// What the panel's header says of its bead after its repo and id: its kind,
-// urgent when it is, its priority and its size.
 export function headerFacts(b: Bead | Detail): string {
-  return [kind(b.type), b.urgent && "urgent", `P${b.priority}`, b.size && `size ${b.size}`].filter(Boolean).join(" · ");
+  return [kind(b.type), b.urgent && "urgent", `P${b.priority}`, b.size && `size ${b.size}`, b.goal].filter(Boolean).join(" · ");
 }
 
 export function prLabel(url: string): string | undefined {

@@ -37,22 +37,6 @@ export function dependencyText(ref: Ref, beads: BeadLookup | undefined): string 
   return state ? `${title} · ${state}` : title;
 }
 
-export function waitsOnText(refs: Ref[] | undefined, beads: BeadLookup | undefined): { lead: string; more: number } {
-  if (!refs?.length) return { lead: "", more: 0 };
-  return { lead: `Waits on ${dependencyText(refs[0], beads)}`, more: refs.length - 1 };
-}
-
-export function waitSentence(refs: Ref[] | undefined, beads: BeadLookup | undefined): string {
-  if (!refs?.length) return "";
-  const names = refs.map((ref) => {
-    const title = ref.title || ref.id;
-    const state = depState(ref, beads);
-    return state ? `${title} (${state})` : title;
-  });
-  const start = refs.length === 1 ? "1 bead merges" : `${refs.length} beads merge`;
-  return `Starts once ${start}: ${names.join(", ")}`;
-}
-
 // Within a state, what waits on the lead first (an answer, then
 // questions, then a move), then by priority, then by title.
 const urgency: Record<string, number> = { alarm: 0, ask: 1, act: 2 };
@@ -268,23 +252,4 @@ export function chainOf(bead: Pick<Bead, "id" | "title" | "waitsOn" | "unlocks">
   waitsOn.forEach(visit);
   const down = unlocks.filter((r) => !seen.has(r.id)).map(step);
   return { up, self: step(self), down };
-}
-
-export type Folded<T> = { step: T } | { more: T[] };
-
-// A chain longer than max steps keeps its ends and the given step, and folds
-// the rest of the middle into runs.
-export function foldChain<T>(steps: readonly T[], keep: T, max = 8): Folded<T>[] {
-  if (steps.length <= max) return steps.map((step) => ({ step }));
-  const ends = Math.floor((max - 2) / 2);
-  const out: Folded<T>[] = [];
-  let run: T[] = [];
-  steps.forEach((step, i) => {
-    if (i < ends || i >= steps.length - ends || step === keep) {
-      if (run.length) out.push({ more: run });
-      run = [];
-      out.push({ step });
-    } else run.push(step);
-  });
-  return out;
 }

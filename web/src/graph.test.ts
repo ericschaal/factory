@@ -7,7 +7,6 @@ import {
   compareBuilding,
   compareQueued,
   depState,
-  foldChain,
   groupShaping,
   nextToLand,
   orderLater,
@@ -17,8 +16,7 @@ import {
   stageIndex,
   stripCounts,
   waitGroupRelation,
-  waitSentence,
-  waitsOnText,
+  dependencyText,
 } from "./graph.ts";
 
 const bead = (id: string, over: Partial<Bead> = {}): Bead => ({
@@ -63,23 +61,11 @@ test("depState looks up the current board state by id", async (t) => {
   }
 });
 
-test("waitsOnText names the first blocker and counts the rest", () => {
-  assert.deepEqual(waitsOnText(undefined, deps), { lead: "", more: 0 });
-  assert.deepEqual(waitsOnText([], deps), { lead: "", more: 0 });
-  assert.deepEqual(waitsOnText([schema], deps), { lead: "Waits on Schema · in review", more: 0 });
-  assert.deepEqual(waitsOnText([schema, auth, missing], deps), { lead: "Waits on Schema · in review", more: 2 });
-  assert.deepEqual(waitsOnText([missing, schema], deps), { lead: "Waits on API", more: 1 });
-  assert.deepEqual(waitsOnText([{ id: "x", title: "" }], undefined), { lead: "Waits on x", more: 0 });
-});
-
-test("waitSentence describes one or several blockers and omits missing states", () => {
-  assert.equal(waitSentence(undefined, deps), "");
-  assert.equal(waitSentence([], deps), "");
-  assert.equal(waitSentence([schema], deps), "Starts once 1 bead merges: Schema (in review)");
-  assert.equal(
-    waitSentence([schema, auth, missing], deps),
-    "Starts once 3 beads merge: Schema (in review), Auth fix (queued #3), API",
-  );
+test("a group names its blocker with its board state when known", () => {
+  assert.equal(dependencyText(schema, deps), "Schema · in review");
+  assert.equal(dependencyText(auth, deps), "Auth fix · queued #3");
+  assert.equal(dependencyText(missing, deps), "API");
+  assert.equal(dependencyText({ id: "x", title: "" }, undefined), "x");
 });
 
 test("compareBeads puts what needs the lead first, then priority, then title", () => {
@@ -328,23 +314,5 @@ test("chainOf walks a bead's waits upstream and its direct unlocks", async (t) =
 
   await t.test("no waits and no unlocks has no chain", () => {
     assert.equal(chainOf(on("a", []), board(on("a", []))), null);
-  });
-});
-
-test("foldChain folds the middle of a long chain but keeps the given step", async (t) => {
-  const steps = Array.from({ length: 12 }, (_, i) => i);
-  const shown = (f: ReturnType<typeof foldChain<number>>) => f.map((x) => ("step" in x ? x.step : `+${x.more.length}`));
-
-  await t.test("eight steps or fewer show whole", () => {
-    assert.deepEqual(shown(foldChain(steps.slice(0, 8), 4)), [0, 1, 2, 3, 4, 5, 6, 7]);
-  });
-  await t.test("kept step at an end leaves one fold", () => {
-    assert.deepEqual(shown(foldChain(steps, 11)), [0, 1, 2, "+6", 9, 10, 11]);
-  });
-  await t.test("kept step in the middle splits the fold", () => {
-    assert.deepEqual(shown(foldChain(steps, 5)), [0, 1, 2, "+2", 5, "+3", 9, 10, 11]);
-  });
-  await t.test("the folds hold the hidden steps", () => {
-    assert.deepEqual(foldChain(steps, 0)[3], { more: [3, 4, 5, 6, 7, 8] });
   });
 });

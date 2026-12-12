@@ -1,4 +1,5 @@
 <script lang="ts">
+  import Icon from "./Icon.svelte";
   import type { Option } from "./api";
   import { selected, type Own } from "./choices";
   import { markdown } from "./markdown";
@@ -40,7 +41,7 @@
     <label class="option" class:on={current === o.letter}>
       <input type="radio" {name} checked={current === o.letter} onchange={() => (value = o.letter)} />
       <span>
-        <span class="head"><span class="choice">{@html markdown(o.choice, true)}</span>{#if o.letter === pick}<span class="rec">Recommended</span>{/if}</span>
+        <span class="head"><span class="choice">{@html markdown(o.choice, true)}</span>{#if o.letter === pick}<span class="rec"><Icon name="check" size={13} />Recommended</span>{/if}</span>
         <span class="why">{@html markdown(o.consequence, true)}{o.waits ? " It keeps waiting for you." : ""}</span>
       </span>
     </label>
@@ -50,30 +51,27 @@
       <input type="radio" {name} checked={current === "own"} onchange={() => (value = "own")} />
       <span class="choice">Something else</span>
     </label>
-    {#if current === "own"}<textarea rows="3" bind:value={text} placeholder="Say what to do instead"></textarea>{/if}
-  {:else if typeof own === "function"}
-    <button type="button" class="option" onclick={own}><span class="choice">Something else…</span></button>
+    {#if current === "own"}
+      <textarea rows="3" name="{name}-text" aria-label="Your answer" bind:value={text} placeholder="Say what to do instead…"></textarea>
+    {/if}
   {/if}
 </fieldset>
 
 <style>
-  .choices { border: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: var(--space-3); }
-  legend { font-weight: 600; margin-bottom: var(--space-3); padding: 0; }
-  .option { display: flex; align-items: flex-start; gap: var(--space-4); color: var(--ink); border: 1px solid var(--line); border-radius: var(--radius-m); padding: var(--space-4) var(--space-5); cursor: pointer; background: var(--panel); font: inherit; text-align: start; }
-  .option input { margin: var(--space-2) 0 0; accent-color: var(--accent); }
-  .option.on { border-color: var(--accent); }
-  .option:hover { border-color: var(--hover-line); }
-  .option.on:hover { border-color: var(--accent); background: var(--on-hover); }
-  .option:active, .option.on:active { background: var(--press); }
-  .option > span { display: flex; flex-direction: column; }
-  .head { display: flex; align-items: baseline; flex-wrap: wrap; gap: 0 var(--space-4); }
-  .choice { font-weight: 500; }
-  .rec { color: var(--accent); font-size: var(--text-xs); font-weight: 500; }
+  .choices { border: none; margin: 0; padding: 0; min-width: 0; display: flex; flex-direction: column; gap: var(--space-4); }
+  legend { font-weight: 600; margin-bottom: var(--space-5); padding: 0; max-width: 100%; }
+  .option { display: flex; align-items: flex-start; gap: var(--space-5); color: var(--ink); border: 1px solid var(--line); border-radius: var(--radius-m); padding: var(--space-5) var(--space-6); cursor: pointer; background: var(--panel); }
+  .option input { flex: none; width: 16px; height: 16px; margin: var(--space-1) 0 0; accent-color: var(--accent); }
+  .option.on { border-color: var(--accent); background: var(--tint); }
+  .option:not(.on):hover { border-color: var(--hover-line); }
+  .option.on:hover { background: var(--on-hover); }
+  .option:has(:focus-visible) { outline: 2px solid var(--accent); outline-offset: 2px; }
+  .option > span { display: flex; flex-direction: column; min-width: 0; gap: var(--space-1); }
+  .head { display: flex; align-items: baseline; flex-wrap: wrap; gap: 0 var(--space-5); }
+  .choice { font-weight: 600; }
+  .rec { display: inline-flex; align-items: center; gap: var(--space-1); color: var(--accent); font-size: var(--text-xs); font-weight: 550; }
   .why { color: var(--muted); font-size: var(--text-s); }
-  .compact { gap: var(--space-2); }
-  .compact .option { gap: var(--space-3); padding: var(--space-2) var(--space-4); border-radius: var(--radius-s); }
-  .compact .option input { margin: var(--space-1) 0 0; }
-  .compact .why { font-size: var(--text-xs); }
-  textarea { font: inherit; width: 100%; box-sizing: border-box; border: 1px solid var(--line); border-radius: var(--radius-m); padding: var(--space-4) var(--space-5); background: var(--panel); color: var(--ink); resize: vertical; }
-  .option:disabled, fieldset:disabled .option { cursor: default; }
+  .compact .option { padding-block: var(--space-4); }
+  .compact legend { font-weight: 500; }
+  fieldset:disabled .option { cursor: default; }
 </style>

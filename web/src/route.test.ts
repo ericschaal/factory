@@ -22,6 +22,13 @@ test("restores every pipeline stage", () => {
   }
 });
 
+test("keeps the merge view when opening a bead and ignores unknown views", () => {
+  const route: Route = { key: "secret", view: "merge", repo: "r", bead: { repo: "r", id: "b" } };
+  deepStrictEqual(parse(format(route)), route);
+  deepStrictEqual(parse("#key=k&view=invalid&stage=done"), { key: "k", stage: "done" });
+  deepStrictEqual(parse("#key=k&view=merge&stage=done"), { key: "k", view: "merge" });
+});
+
 test("defaults to the overview and all repos", () => {
   for (const hash of [
     "#key=secret",
