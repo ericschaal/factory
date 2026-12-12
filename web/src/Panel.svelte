@@ -5,6 +5,8 @@
   import Confirm from "./Confirm.svelte";
   import Icon from "./Icon.svelte";
   import StageTracker from "./StageTracker.svelte";
+  import MergeChecks from "./MergeChecks.svelte";
+  import { mergeSignal, type MergeInfo } from "./mergeline";
   import { answer, approve, bead, comments, drop, later, queue, replan, takeBack, type Bead, type Detail, type Entry, type LeadAnswer, type Question, type Ref, type Result } from "./api";
   import { headerFacts, intro, prLabel } from "./card";
   import { chainOf, depState, stageTracker, waitSentence, type BeadLookup } from "./graph";
@@ -23,6 +25,7 @@
     onBoard,
     boardRead,
     beads,
+    merge,
     onopen,
     onclose,
     onsaid,
@@ -38,6 +41,7 @@
     // The version of the board's read of the repo that onBoard comes from.
     boardRead: number;
     beads: BeadLookup | undefined;
+    merge?: MergeInfo;
     onopen: (id: string) => void;
     onclose: () => void;
     // Says what a move did.
@@ -135,7 +139,7 @@
   }
 
   const view = $derived(shown(d, onBoard));
-  const tracker = $derived(view.bead?.column === "building" ? stageTracker(view.bead) : null);
+  const tracker = $derived(view.bead?.column === "building" && !view.bead.atMerge ? stageTracker(view.bead) : null);
 
   async function copyId() {
     try {
@@ -419,11 +423,28 @@
       <p class="meta">{headerFacts(view.bead)}</p>
     </hgroup>
     {#if tracker}<StageTracker {tracker} />{/if}
+    {#if view.bead.atMerge}
+      {@const row = merge?.row}
+      <section class="act merge-detail" aria-label="Merge status">
+        <h3>
+          <Icon name="merge" size={18} />
+          {#if row?.place}#{row.place} in line{:else if row}Outside the line{:else}Merge line{/if}
+        </h3>
+        <p>{mergeSignal(merge)}</p>
+        {#if merge?.stale && row}<p class="why">Last reported step · {row.next}</p>{/if}
+        {#if row?.reason}<p class="why">{row.reason}</p>{/if}
+        {#if merge?.held.length && (!row || row.place)}
+          <p class="why">The dispatcher couldn’t check {merge.held.join(", ")}.</p>
+        {/if}
+        {#if row?.waitingFor}{@render refs("Behind", [row.waitingFor])}{/if}
+        {#if row}<MergeChecks {row} />{/if}
+      </section>
+    {/if}
   {/if}
 
   {#if !view.acts && view.bead}
     {@const b = view.bead}
-    {#if b.signal}<p class="status">{b.signal}</p>{/if}
+    {#if b.signal && !b.atMerge}<p class="status">{b.signal}</p>{/if}
     {#if b.risks?.length}
       <p class="lede">It asks to:</p>
       <ul class="risks">
@@ -557,7 +578,7 @@
       </section>
     {:else if d.ready && d.notWhy}
       <p class="status">Ready, but it can't be queued: {d.notWhy}</p>
-    {:else if d.signal}
+    {:else if d.signal && !d.atMerge}
       <p class="status">{d.signal}</p>
     {/if}
 

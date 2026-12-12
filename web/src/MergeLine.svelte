@@ -1,67 +1,134 @@
 <script lang="ts">
-  import { onDestroy } from "svelte";
-  import type { LineSnapshot } from "./api";
-  import { heldText, lineHeader, lineRows, staleText, type Row } from "./mergeline";
+  import Icon from "./Icon.svelte";
+  import MergeChecks from "./MergeChecks.svelte";
+  import { lineHeader, type MergeLineData, type Row } from "./mergeline";
+  import { markKey } from "./pending";
+  import { matches } from "./search";
 
-  let { line, repo = "" }: { line: LineSnapshot; repo?: string } = $props();
+  let { data, search, opened, onopen }: {
+    data: MergeLineData;
+    search: string;
+    opened?: string;
+    onopen: (id: string) => void;
+  } = $props();
 
-  // The clock the staleness is read against.
-  let now = $state(Date.now());
-  const timer = setInterval(() => (now = Date.now()), 30_000);
-  onDestroy(() => clearInterval(timer));
-
-  const rows = $derived(lineRows(line));
-  const stale = $derived(staleText(line, now));
-  const held = $derived(heldText(line));
+  const head = $derived(data.line[0]);
 </script>
 
-{#snippet item(r: Row, place: number)}
-  <li class="row">
-    <span class="top">
-      {#if place}<span class="place">#{place}</span>{/if}
-      <a href={r.url} target="_blank" rel="noreferrer" title={r.title}>{r.pr}</a>
-      <span class="title">{r.title}</span>
-    </span>
-    <span class="chips">
-      {#each r.chips as c, i (i)}<span class="chip tone-{c.tone}">{c.text}</span>{/each}
-    </span>
-    <span class="next">{r.next}</span>
+{#snippet item(row: Row)}
+  {@const current = !!data.byID.get(row.id)?.row}
+  <li class:hit={search.trim() && matches(row, search)} class:selected={row.id === opened}>
+    {#if row.place}
+      <span class="place"><span class="sr">Position </span>{row.place}</span>
+    {:else}
+      <span class="aside-icon"><Icon name="later" size={18} /></span>
+    {/if}
+    <div class="work">
+      <div class="title">
+        <button type="button" data-key={markKey(data.repo, row.id)} aria-expanded={opened === row.id}
+          onclick={() => onopen(row.id)}>{row.title || row.id}</button>
+        <a href={row.url} target="_blank" rel="noreferrer" aria-label="Open pull request {row.pr} on GitHub">
+          {row.pr}<Icon name="external" size={13} />
+        </a>
+      </div>
+      <MergeChecks {row} />
+    </div>
+    <div class="next">
+      {#if !current}
+        <span>From the previous update</span>
+      {:else}
+        <span class={row.tone}>{row.next}</span>
+        {#if row.reason}<span class="reason">{row.reason}</span>{/if}
+        {#if row.waitingFor && head}
+          <button type="button" class="blocker" onclick={() => onopen(head.id)}>{head.title || head.id}<Icon name="right" size={14} /></button>
+        {/if}
+      {/if}
+    </div>
   </li>
 {/snippet}
 
-<section class="mergeline" class:stale aria-label="Merge line{repo ? ` of ${repo}` : ''}">
+<section class="mergeline" id="line-{data.repo}" tabindex="-1" aria-label="Merge line for {data.repo}">
   <header>
-    <h3>Merge line{#if repo} <span class="repo">{repo}</span>{/if}</h3>
-    <span class="meta">{lineHeader(line)}{#if stale} · <span class="seen">{stale}</span>{/if}</span>
+    <h3>
+      <Icon name="repo" size={18} />{data.repo}
+      <span>{data.line.length} in line{data.outside.length ? ` · ${data.outside.length} outside` : ""}</span>
+    </h3>
+    {#if data.snapshot}<span>{lineHeader(data.snapshot)}</span>{/if}
   </header>
-  {#if held}<p class="held">{held}</p>{/if}
-  {#if rows.line.length}
-    <ol>{#each rows.line as r, i (r.id)}{@render item(r, i + 1)}{/each}</ol>
+  {#if data.stale}
+    <p class="notice"><Icon name="later" />{data.stale}. Merge status may have changed.</p>
   {/if}
-  {#if rows.outside.length}
-    <p class="sub">Waiting outside the line</p>
-    <ul>{#each rows.outside as r (r.id)}{@render item(r, 0)}{/each}</ul>
+  {#if data.held.length}
+    <div class="notice held">
+      <Icon name="alarm" />
+      <div>
+        <strong>Merge line on hold</strong>
+        <p>The dispatcher couldn’t check
+          {#each data.held as id, i (id)}{#if i}, {/if}<button type="button" onclick={() => onopen(id)}>{id}</button>{/each}.
+          The whole line waits until it can.</p>
+      </div>
+    </div>
+  {/if}
+  {#if data.line.length}
+    <ol aria-label="Merge order">{#each data.line as row (row.id)}{@render item(row)}{/each}</ol>
+  {/if}
+  {#if data.outside.length}
+    <h4>Outside the line <span>These PRs don’t block the line.</span></h4>
+    <ul>{#each data.outside as row (row.id)}{@render item(row)}{/each}</ul>
+  {/if}
+  {#if data.pending.length}
+    <h4>Awaiting an update <span>The dispatcher hasn’t reported a place for these yet.</span></h4>
+    <ul>
+      {#each data.pending as bead (bead.id)}
+        <li class:hit={search.trim() && matches(bead, search)} class:selected={opened === bead.id}>
+          <span class="aside-icon"><Icon name="later" size={18} /></span>
+          <div class="title">
+            <button type="button" data-key={markKey(data.repo, bead.id)} aria-expanded={opened === bead.id}
+              onclick={() => onopen(bead.id)}>{bead.title || bead.id}</button>
+          </div>
+        </li>
+      {/each}
+    </ul>
   {/if}
 </section>
 
 <style>
-  .mergeline { border: 1px solid var(--line); border-radius: var(--radius-l); background: var(--panel); padding: var(--space-4) var(--space-5); display: flex; flex-direction: column; gap: var(--space-3); }
-  .mergeline.stale { opacity: 0.55; filter: grayscale(1); }
-  .seen { color: var(--ink); font-weight: 600; }
-  header { display: flex; align-items: baseline; justify-content: space-between; gap: var(--space-4); }
-  h3 { margin: 0; font-size: var(--text-s); font-weight: 600; }
-  .repo, .meta, .sub, .place { color: var(--muted); font-size: var(--text-xs); font-weight: 400; }
-  .sub { margin: 0; }
-  .held { margin: 0; color: var(--ask); font-size: var(--text-xs); }
-  ol, ul { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: var(--space-3); }
-  .row { display: flex; flex-direction: column; gap: var(--space-2); }
-  .top { display: flex; align-items: baseline; gap: var(--space-3); min-width: 0; }
-  .top a { color: var(--accent); font-variant-numeric: tabular-nums; flex: none; }
-  .title { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: var(--text-s); }
-  .chips { display: flex; flex-wrap: wrap; gap: var(--space-2); }
-  .chip { font-size: var(--text-xs); border: 1px solid currentColor; border-radius: var(--radius-pill); padding: 0 var(--space-3); }
-  .tone-ok { color: var(--accent); }
-  .tone-ask { color: var(--ask); }
-  .tone-alarm { color: var(--alarm); }
-  .next { font-size: var(--text-xs); color: var(--soft); }
+  .mergeline { background: var(--panel); border: 1px solid var(--line); border-radius: var(--radius-l); box-shadow: var(--shadow-card); overflow-wrap: anywhere; }
+  header, h4 { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2) var(--space-6); padding: var(--space-6) var(--space-8); }
+  header { justify-content: space-between; color: var(--muted); font-size: var(--text-s); }
+  h3, h4, p, ol, ul { margin: 0; }
+  h3 { font-size: var(--text-l); color: var(--ink); font-weight: 650; display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-4); }
+  h3 span { color: var(--muted); font-weight: 400; font-size: var(--text-s); }
+  h3 :global(svg) { color: var(--muted); }
+  h4 { font-size: var(--text-m); font-weight: 600; background: var(--raise); border-top: 1px solid var(--line); }
+  h4 span, .reason { color: var(--muted); font-size: var(--text-s); font-weight: 400; }
+  .notice { display: flex; align-items: baseline; gap: var(--space-4); padding: var(--space-6) var(--space-8); color: var(--ask); background: color-mix(in srgb, currentColor 7%, var(--panel)); }
+  .notice :global(svg) { align-self: flex-start; margin-top: var(--space-1); }
+  .held { color: var(--alarm); }
+  ol, ul { padding: 0; list-style: none; }
+  li { border-top: 1px solid var(--subtle); display: grid; align-items: start; grid-template-columns: 28px minmax(0, 1fr) minmax(0, 33%); gap: var(--space-4) var(--space-7); padding: var(--space-8); }
+  li:last-child { border-end-start-radius: var(--radius-l); border-end-end-radius: var(--radius-l); }
+  li.hit, li.selected { background: var(--tint); }
+  li.selected { box-shadow: var(--shadow-selected); }
+  .place, .aside-icon { width: 28px; height: 28px; display: grid; place-items: center; border-radius: var(--radius-pill); color: var(--muted); font-weight: 600; font-variant-numeric: tabular-nums; }
+  .place { background: var(--subtle); }
+  li:first-child .place { background: var(--accent); color: var(--on-solid); }
+  .work, .next { display: flex; flex-direction: column; align-items: flex-start; gap: var(--space-3); }
+  .title { display: flex; align-items: baseline; gap: var(--space-2) var(--space-5); flex-wrap: wrap; }
+  button, a { cursor: pointer; font: inherit; color: inherit; text-align: start; border: 0; padding: 0; background: none; overflow-wrap: anywhere; text-underline-offset: 3px; }
+  button { font-weight: 600; }
+  .held button { text-decoration: underline; }
+  .title button { letter-spacing: -0.01em; font-size: var(--text-card); }
+  a, .blocker { display: inline-flex; gap: var(--space-2); align-items: center; font-weight: 550; color: var(--accent); font-size: var(--text-s); text-decoration: none; }
+  button:hover, a:hover { color: var(--accent); text-decoration: underline; }
+  .next { color: var(--muted); font-weight: 550; }
+  .next > span:first-child { display: inline-block; border-radius: var(--radius-m); padding: var(--space-1) var(--space-4); font-size: var(--text-s); background: color-mix(in srgb, currentColor 8%, var(--panel)); }
+  .ok { color: var(--accent); }
+  .ask { color: var(--ask); }
+  .alarm { color: var(--alarm); }
+  @container (max-width: 760px) {
+    li { grid-template-columns: 28px minmax(0, 1fr); gap: var(--space-5); padding: var(--space-7) var(--space-6); }
+    .next { grid-column: 2; }
+    header, h4, .notice { padding-inline: var(--space-6); }
+  }
 </style>

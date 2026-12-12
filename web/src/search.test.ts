@@ -17,3 +17,12 @@ test("matches", async (t) => {
     await t.test(name, () => assert.equal(matches(card, text), want));
   }
 });
+
+test("matches the PR number on both cards and line rows", () => {
+  const card = { id: "x", title: "Test" };
+  for (const pr of ["https://github.com/acme/factory/pull/42", "#42"]) {
+    assert.ok(matches({ ...card, pr }, "#42"));
+    assert.ok(matches({ ...card, pr }, "42"));
+    assert.equal(matches({ ...card, pr }, "acme"), false);
+  }
+});

@@ -1,6 +1,6 @@
 // Keep visual development independent of a running dispatcher and its write key.
 import { createServer } from "vite";
-import type { Bead, Detail, Question, View } from "./src/api.ts";
+import type { Bead, Detail, LineRow, Question, View } from "./src/api.ts";
 
 const updated = new Date().toISOString();
 const question: Question = {
@@ -30,8 +30,15 @@ const planning: Question[] = [
 ];
 const bead = (id: string, title: string, column: string, fields: Partial<Bead> = {}): Bead =>
   ({ id, title, column, updated, type: "task", priority: 2, seen: "preview", ...fields });
-const blocker = { id: "factory-b24", title: "Keep the build cache between runs" };
-const blocked = { id: "factory-98p", title: "Report cache hits in the run log" };
+const pull = (id: string, title: string, pr: number, status: Partial<LineRow>): LineRow => ({
+  id, title, pr, approved: true, main: "current", ci: "pass", next: "merge",
+  url: `https://github.com/example/atlas/pull/${pr}`, ...status,
+});
+const first = pull("atlas-121", "Index recently viewed projects", 274, { ci: "running", next: "ci" });
+const second = pull("atlas-148", "Save pinned searches", 275, { main: "behind", next: "behind" });
+const outside = pull("atlas-21a", "Refresh project names after an import", 276, {
+  ci: "mainRed", next: "outside", reason: "The same integration check is failing on main.",
+});
 const view: View = {
   revision: 1, version: 1, settled: true, columns: [],
   repos: [
@@ -51,10 +58,10 @@ const view: View = {
           type: "feature", goal: "observability", signal: "In review", stage: "review", rounds: 1,
           pr: "https://github.com/example/factory/pull/102",
         }),
-        bead(blocker.id, blocker.title, "building", { signal: "Implementing", stage: "build", unlocks: [blocked] }),
+        bead("factory-b24", "Keep the build cache between runs", "building", { signal: "Implementing", stage: "build" }),
         bead("factory-mr4", "Stop duplicate build notifications", "queued", { type: "bug", priority: 1, place: 1 }),
-        bead("factory-x17", "Include run duration in the digest", "queued", { place: 2, goal: "observability" }),
-        bead(blocked.id, blocked.title, "shaping", { waitsOn: [blocker], canQueue: true, shapeFirst: true }),
+        bead("factory-x17", "Include run duration in the digest", "queued", { goal: "observability" }),
+        bead("factory-98p", "Report cache hits in the run log", "shaping", { canQueue: true, shapeFirst: true }),
         bead("factory-1dc", "Group related changes in the changelog", "later", { staleLater: true, signal: "Not now · 2+ weeks" }),
         bead("factory-n21", "Handle interrupted reviews", "done", { type: "bug" }),
       ],
@@ -72,8 +79,35 @@ const view: View = {
         bead("console-g24", "Link commits to pull requests", "done"),
       ],
     },
+    {
+      name: "atlas", read: 1, goals: [], idle: [],
+      line: { v: 1, time: updated, autoMerge: true, mergeQueue: false, line: [first, second], outside: [outside] },
+      beads: [
+        ...[first, second, outside].map((row) => bead(row.id, row.title, "building", {
+          pr: row.url, stage: "merge", atMerge: true, signal: "Merging",
+        })),
+        bead("atlas-181", "Add recents to quick search", "queued"),
+        bead("atlas-189", "Rank projects by last visit", "queued"),
+        bead("atlas-195", "Show a personalized start page", "shaping"),
+      ],
+    },
   ],
 };
+
+function blocks(from: string, to: string) {
+  const all = view.repos.flatMap((r) => r.beads);
+  const a = all.find((b) => b.id === from)!;
+  const b = all.find((b) => b.id === to)!;
+  (a.unlocks ??= []).push({ id: b.id, title: b.title });
+  (b.waitsOn ??= []).push({ id: a.id, title: a.title });
+}
+blocks("factory-k29", "factory-x17");
+blocks("factory-b24", "factory-98p");
+blocks(first.id, "atlas-181");
+blocks(first.id, "atlas-189");
+blocks(second.id, "atlas-181");
+blocks("atlas-181", "atlas-195");
+blocks("atlas-189", "atlas-195");
 
 const server = await createServer({
   plugins: [{
@@ -87,7 +121,10 @@ const server = await createServer({
           return;
         }
         res.setHeader("Content-Type", "application/json");
-        if (pathname === "/board") return res.end(JSON.stringify(view));
+        if (pathname === "/board") {
+          for (const repo of view.repos) if (repo.line) repo.line.time = new Date().toISOString();
+          return res.end(JSON.stringify(view));
+        }
         if (pathname === "/bead/comments") return res.end(JSON.stringify([{ time: updated, what: "Filed" }]));
         if (pathname === "/bead") {
           const repo = view.repos.find((r) => r.name === searchParams.get("repo"));

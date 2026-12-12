@@ -1,102 +1,127 @@
-import type { Bead, LineRow, LineSnapshot } from "./api";
+import type { Bead, LineRow, LineSnapshot, RepoBeads } from "./api";
 
-export type Tone = "ok" | "ask" | "alarm";
-export type Chip = { text: string; tone: Tone };
-export type Row = { id: string; title: string; pr: string; url: string; chips: Chip[]; next: string };
+type Tone = "ok" | "ask" | "alarm";
+type Check = { text: string; tone: Tone };
+export type Row = {
+  id: string;
+  title: string;
+  pr: string;
+  url: string;
+  place?: number;
+  checks: Check[];
+  next: string;
+  reason?: string;
+  waitingFor?: LineRow;
+  tone: Tone;
+};
 
-// A snapshot older than this greys the block: the dispatcher may not be running.
+// A stale snapshot can outlive the dispatcher that wrote it.
 export const staleAfterMs = 5 * 60 * 1000;
 
-function chips(r: LineRow): Chip[] {
-  const main: Chip =
+function checks(r: LineRow): Check[] {
+  const main: Check =
     r.main === "current"
-      ? { text: "✓ up to date", tone: "ok" }
+      ? { text: "Up to date", tone: "ok" }
       : r.main === "updating"
-        ? { text: "updating from main", tone: "ask" }
-        : { text: "behind main", tone: "ask" };
-  const ci: Chip =
+        ? { text: "Updating branch", tone: "ask" }
+        : { text: "Behind main", tone: "ask" };
+  const ci: Check =
     r.ci === "pass"
       ? { text: "CI passed", tone: "ok" }
       : r.ci === "running"
         ? { text: "CI running", tone: "ask" }
         : r.ci === "mainRed"
-          ? { text: "red, also red on main", tone: "alarm" }
+          ? { text: "CI also failing on main", tone: "alarm" }
           : { text: "CI failed", tone: "alarm" };
-  return [r.approved ? { text: "✓ approved", tone: "ok" } : { text: "not approved", tone: "alarm" }, main, ci];
+  return [r.approved ? { text: "Approved", tone: "ok" } : { text: "Not approved", tone: "alarm" }, main, ci];
 }
 
-// nextText is what happens next to r, in a line whose head is head.
-function nextText(r: LineRow, head: LineRow | undefined): string {
+function decision(r: LineRow, head: LineRow | undefined): Pick<Row, "next" | "tone" | "waitingFor"> {
   switch (r.next) {
     case "merge":
-      return "merges next";
+      return { next: "Merges next", tone: "ok" };
     case "queue":
-      return "handed to GitHub's merge queue";
+      return { next: "Sent to GitHub’s merge queue", tone: "ok" };
     case "update":
-      return "updating from main";
+      return { next: "Updating from main", tone: "ask" };
     case "restart":
-      return "restarting CI";
+      return { next: "Restarting CI", tone: "ask" };
     case "ready":
-      return "ready, merge it yourself";
+      return { next: "Ready for manual merge", tone: "ok" };
     case "ci":
-      return "CI running";
+      return { next: "Waiting for CI", tone: "ask" };
     case "behind":
-      return head ? `waits for #${head.pr}` : "waits";
+      return { next: head ? `Waiting for #${head.pr}` : "Waiting in line", tone: "ask", waitingFor: head };
     case "held":
-      return "held";
+      return { next: "Line on hold", tone: "alarm" };
     case "triage":
-      return "CI failed: being triaged";
+      return { next: "Investigating failed checks", tone: "alarm" };
     case "lead":
-      return "waits for you";
+      return { next: "Needs your attention", tone: "alarm" };
     case "outside":
-      return r.reason || "waits outside the line";
+      return { next: r.ci === "mainRed" ? "Waiting for main" : "Waiting outside the line", tone: "alarm" };
     case "wait":
-      return r.reason || "waits";
+      return { next: r.reason || "Waiting", tone: "ask" };
     default:
-      return "being handled";
+      return { next: "In progress", tone: "ask" };
   }
 }
 
-const row = (r: LineRow, head: LineRow | undefined): Row => ({
-  id: r.id,
-  title: r.title,
-  pr: `#${r.pr}`,
-  url: r.url,
-  chips: chips(r),
-  next: nextText(r, head),
-});
-
-// The block's rows: the line in merge order, then those waiting outside it.
-export function lineRows(s: LineSnapshot): { line: Row[]; outside: Row[] } {
-  const head = s.line[0];
-  return { line: s.line.map((r) => row(r, head)), outside: s.outside.map((r) => row(r, undefined)) };
+export function lineRows(s: LineSnapshot) {
+  function row(r: LineRow, place?: number): Row {
+    return {
+      id: r.id, title: r.title, pr: `#${r.pr}`, url: r.url, place,
+      checks: checks(r), reason: r.next === "outside" ? r.reason : undefined,
+      ...decision(r, s.line[0]),
+    };
+  }
+  return { line: s.line.map((r, i) => row(r, i + 1)), outside: s.outside.map((r) => row(r)) };
 }
 
-// The block's header: whether auto-merge is on, and the snapshot's time.
 export function lineHeader(s: LineSnapshot): string {
   const at = new Date(s.time).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
-  return [s.autoMerge ? "auto-merge on" : "auto-merge off", s.mergeQueue ? "merge queue" : "", `as of ${at}`]
+  return [s.autoMerge ? "Auto-merge on" : "Auto-merge off", s.mergeQueue ? "GitHub merge queue" : "", `Updated ${at}`]
     .filter(Boolean)
     .join(" · ");
 }
 
-// Why a held line waits, or nothing.
-export function heldText(s: LineSnapshot): string | undefined {
-  return s.held?.length ? `Held: ${s.held.join(", ")} could not be observed` : undefined;
-}
-
-// "last seen N min ago" once the snapshot is older than staleAfterMs at now.
 export function staleText(s: LineSnapshot, now: number): string | undefined {
   const age = now - Date.parse(s.time);
-  return age > staleAfterMs ? `last seen ${Math.floor(age / 60000)} min ago` : undefined;
+  return age > staleAfterMs ? `Last update ${Math.floor(age / 60000)} min ago` : undefined;
 }
 
-// Whether the repo shows the block: it has beads at stage:merge and a snapshot.
-export function showLine(s: LineSnapshot | undefined, beads: Bead[]): s is LineSnapshot {
-  return !!s && beads.some((b) => b.atMerge);
+export type MergeInfo = { row?: Row; stale?: string; held: string[] };
+
+export function mergeSignal(info: MergeInfo | undefined): string {
+  if (info?.stale) return info.stale;
+  if (info?.held.length && (!info.row || info.row.place)) return "Line on hold";
+  if (!info?.row) return "Awaiting merge update";
+  return info.row.next;
 }
 
-// Each bead's place in the line, from 1.
-export function linePlaces(s: LineSnapshot | undefined): Map<string, number> {
-  return new Map((s?.line ?? []).map((r, i) => [r.id, i + 1]));
+// Board reads and dispatcher ticks arrive independently. Keep the original
+// order through searches, and never give a new PR its predecessor's place.
+export function mergeLine({ name, line: snapshot, beads }: RepoBeads, now: number) {
+  const active = beads.filter((b) => b.atMerge);
+  if (!active.length) return;
+  const { line, outside } = snapshot ? lineRows(snapshot) : { line: [], outside: [] };
+  const stale = snapshot && staleText(snapshot, now);
+  const held = snapshot?.held ?? [];
+  const rows = new Map([...line, ...outside].map((r) => [r.id, r]));
+  const byID = new Map<string, MergeInfo>();
+  const pending: Bead[] = [];
+  for (const bead of active) {
+    const found = rows.get(bead.id);
+    const row = !bead.pr || bead.pr === found?.url ? found : undefined;
+    if (!row) pending.push(bead);
+    byID.set(bead.id, { row, stale, held });
+  }
+  const head = line[0];
+  const summary = stale ?? (held.length ? "Line on hold"
+    : head && byID.get(head.id)?.row ? `${head.pr} · ${mergeSignal(byID.get(head.id))}`
+    : !line.length && outside.length ? "No PRs in line"
+    : "Awaiting merge update");
+  return { repo: name, snapshot, line, outside, pending, byID, stale, held, summary };
 }
+
+export type MergeLineData = NonNullable<ReturnType<typeof mergeLine>>;

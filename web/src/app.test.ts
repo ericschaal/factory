@@ -193,7 +193,7 @@ test("overview search includes Done and Later, without offering a bulk drop", as
 
   filter("unmatched");
   assert.equal(board.textContent?.match(/No card matches/g)?.length, 1);
-  assert.equal(board.querySelector("[role=status]")?.textContent, "No card matches “unmatched”");
+  assert.equal(board.querySelector('[aria-live="polite"]')?.textContent, "No card matches “unmatched”");
 });
 
 test("an idle board links to the build closest to merging", async (t) => {
@@ -245,3 +245,37 @@ for (const count of [1, 2]) {
     assert.equal(new URLSearchParams(location.hash.slice(1)).get("repo"), "beta");
   });
 }
+
+test("the merge view keeps the real head through filtering and opens it from a waiting PR", async (t) => {
+  location.hash = "#key=test";
+  const repo = pickerRepos[0];
+  const rows = [
+    { id: "one", title: "Zebra", pr: 1, next: "ci", ci: "running" },
+    { id: "two", title: "Antelope", pr: 2, next: "behind", ci: "pass" },
+  ].map((row) => ({ ...row, url: `https://github.com/acme/alpha/pull/${row.pr}`, main: "current", approved: true }));
+  const beads = rows.map((r) => ({
+    ...repo.beads[0], id: r.id, title: r.title, pr: r.url,
+    column: "building", atMerge: true, stage: "merge" as const, signal: "Merging",
+  }));
+  const line = { v: 1, time: new Date().toISOString(), autoMerge: true, mergeQueue: false, line: rows, outside: [] };
+  await showBoard(t, [{ ...repo, beads, line }], beads[0]);
+  const main = document.querySelector("main")!;
+  assert.match(main.querySelector(".bead")!.textContent!, /Zebra.*#1 in line.*Waiting for CI/s);
+  assert.doesNotMatch(main.textContent!, /Merging|Next to merge/);
+  flushSync(() => main.querySelector<HTMLButtonElement>(".merge-summary")!.click());
+  await setImmediate();
+  assert.match(location.hash, /view=merge/);
+
+  const search = document.querySelector<HTMLInputElement>("input[type=search]")!;
+  search.value = "#2";
+  flushSync(() => search.dispatchEvent(new Event("input")));
+  const list = main.querySelectorAll("ol li");
+  assert.equal(list.length, 2);
+  assert.match(list[0].textContent!, /Zebra/);
+  assert.equal(list[1].classList.contains("hit"), true);
+  assert.match(list[1].textContent!, /Waiting for #1/);
+  flushSync(() => list[1].querySelector<HTMLButtonElement>(".blocker")!.click());
+  await setImmediate();
+  assert.match(location.hash, /bead=alpha\/one&view=merge/);
+  assert.match(document.querySelector(".merge-detail")!.textContent!, /Waiting for CI/);
+});

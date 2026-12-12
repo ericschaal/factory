@@ -22,7 +22,7 @@
   import { answeredMany, dismiss, markKey, shown as shownMarks, step, type Act, type Marks, type Step } from "./pending";
   import BeadCard from "./BeadCard.svelte";
   import MergeLine from "./MergeLine.svelte";
-  import { linePlaces, showLine } from "./mergeline";
+  import { mergeLine } from "./mergeline";
   import CardAct from "./CardAct.svelte";
   import Panel from "./Panel.svelte";
   import { fly } from "svelte/transition";
@@ -31,7 +31,7 @@
   import { announcedVersion, onAnnounce, readTimeout } from "./reads";
   import { inTextField, matches } from "./search";
 
-  import { format, parse, type Stage } from "./route";
+  import { format, parse, type BoardView, type Stage } from "./route";
   type Item = { repo: string; bead: Bead };
 
   const stages: Stage[] = ["shaping", "queued", "building", "done", "later"];
@@ -62,6 +62,8 @@
   let opened = $state<{ repo: string; id: string; compose?: boolean } | null>(initialRoute.bead ?? null);
   let hovered = $state.raw<{ repo: string; id: string } | null>(null);
   let picked = $state<Stage | null>(initialRoute.stage ?? null);
+  let page = $state<BoardView | undefined>(initialRoute.view);
+  let now = $state(Date.now());
   let expanded = $state<string[]>([]);
   let search = $state("");
   let searchEl = $state<HTMLInputElement>();
@@ -126,6 +128,7 @@
       key,
       bead: opened ?? undefined,
       stage: picked ?? undefined,
+      view: page,
       repo: view ? repo : requestedRepo,
     });
     if (push) history.pushState({ boardPanel: true }, "", hash);
@@ -163,6 +166,7 @@
       restoreFocus(previous);
     } else {
       picked = route.stage ?? null;
+      page = route.view;
       requestedRepo = route.repo;
     }
   }
@@ -257,6 +261,7 @@
   onMount(() => {
     if (!key) return;
     load();
+    const timer = setInterval(() => (now = Date.now()), 30_000);
     // The server says changed once a new board is ready to read.
     const es = new EventSource("/api/events");
     es.onopen = () => {
@@ -268,6 +273,7 @@
     window.addEventListener("popstate", readRoute);
     return () => {
       es.close();
+      clearInterval(timer);
       window.removeEventListener("popstate", readRoute);
     };
   });
@@ -320,7 +326,18 @@
     say(res.message ?? res.error ?? "", !!res.error);
     if (!res.error) load();
   }
-  const building = $derived(itemsOf("building").sort((a, b) => compareBuilding(a.bead, b.bead)));
+  const merges = $derived(new Map(view?.repos.map((r) => [r.name, mergeLine(r, now)])));
+  const lines = $derived(found.flatMap((r) => {
+    const line = merges.get(r.name);
+    return line && r.beads.some((b) => b.atMerge) ? [line] : [];
+  }));
+  const mergeCount = $derived(found.reduce((n, r) => n + r.beads.filter((b) => b.atMerge).length, 0));
+  function mergeOrder({ repo, bead }: Item) {
+    return merges.get(repo)?.byID.get(bead.id)?.row?.place ?? Number.MAX_SAFE_INTEGER;
+  }
+  const building = $derived(itemsOf("building").sort((a, b) =>
+    mergeOrder(a) - mergeOrder(b) || compareBuilding(a.bead, b.bead),
+  ));
   const queued = $derived(itemsOf("queued").sort((a, b) => compareQueued(a.bead, b.bead)));
   const shaping = $derived(itemsOf("shaping"));
   const later = $derived(itemsOf("later").sort((a, b) => compareBeads(a.bead, b.bead)));
@@ -337,13 +354,6 @@
   const repoErrors = $derived(shown.filter((r) => r.error));
   const settled = $derived(!!view && !loadingRepos.length && !failed && !repoErrors.length);
   const clear = $derived(settled && !needsYouCount && !searching);
-
-  // Each repo's merge line, shown while it has beads at the merge stage, and
-  // each bead's place in it by markKey.
-  const lines = $derived(found.flatMap((r) => (showLine(r.line, r.beads) ? [{ repo: r.name, line: r.line }] : [])));
-  const places = $derived(
-    new Map(lines.flatMap(({ repo: r, line }) => [...linePlaces(line)].map(([id, n]) => [markKey(r, id), n] as const))),
-  );
 
   const active = $derived.by(() => {
     const ref = opened ?? hovered;
@@ -373,11 +383,20 @@
     };
   }
 
-  function setStage(stage: Stage | null) {
+  function setStage(stage: Stage | null, target?: BoardView) {
     picked = stage;
+    page = target;
     resetScroll(false);
     droppingStale = false;
     writeRoute();
+  }
+
+  async function showMergeLine(repo: string) {
+    setStage(null, "merge");
+    await tick();
+    const section = document.getElementById(`line-${repo}`);
+    (section ?? boardEl)?.focus();
+    section?.scrollIntoView?.({ block: "nearest" });
   }
 
   function setRepo(name: string) {
@@ -447,7 +466,7 @@
     cardKey={markKey(r, bead.id)}
     open={opened?.repo === r && opened?.id === bead.id}
     mark={marks[markKey(r, bead.id)]}
-    linePlace={bead.atMerge ? places.get(markKey(r, bead.id)) : undefined}
+    merge={merges.get(r)?.byID.get(bead.id)}
     relation={relationOf({ repo: r, id: bead.id }, active)}
     onhover={(node) => trackHover(node, { repo: r, id: bead.id })}
     onopen={() => open(r, bead.id)}
@@ -455,7 +474,17 @@
 {/snippet}
 
 {#snippet mergeLines()}
-  {#each lines as l (l.repo)}<MergeLine line={l.line} repo={showRepo ? l.repo : ""} />{/each}
+  {#each lines as l (l.repo)}
+    <button class="merge-summary" class:warning={l.stale || l.held.length} onclick={() => showMergeLine(l.repo)}>
+      <Icon name="merge" size={18} />
+      <span>
+        <strong>{showRepo ? `${l.repo} · Merge line` : "Merge line"}</strong>
+        <span class="totals">{l.line.length} in line{l.outside.length ? ` · ${l.outside.length} outside` : ""}</span>
+        <span class="summary">{l.summary}</span>
+      </span>
+      <Icon name="right" />
+    </button>
+  {/each}
 {/snippet}
 
 {#snippet youCard(it: Item)}
@@ -622,8 +651,8 @@
             name="filter"
             autocomplete="off"
             spellcheck="false"
-            placeholder="Filter by title or ID…"
-            aria-label="Filter cards by title or ID"
+            placeholder="Filter by title, ID or PR…"
+            aria-label="Filter cards by title, ID or pull request"
             aria-keyshortcuts="/"
             bind:value={() => search, setSearch}
             bind:this={searchEl}
@@ -655,13 +684,13 @@
     </div>
   {:else}
     <nav class="strip" aria-label="Pipeline">
-      <Button class="stage-btn" aria-pressed={!picked} disabled={!view} onclick={() => setStage(null)}>
+      <Button class="stage-btn" aria-pressed={!picked && !page} disabled={!view} onclick={() => setStage(null)}>
         <Icon name="overview" />
         Overview
       </Button>
       {#each stages as stage (stage)}
         <Button
-          class={["stage-btn", { later: stage === "later" }]}
+          class="stage-btn"
           aria-pressed={picked === stage}
           disabled={!view}
           onclick={() => setStage(picked === stage ? null : stage)}
@@ -676,6 +705,13 @@
           {#if stage === "done"}<span class="sub">Last 7 days</span>{/if}
         </Button>
       {/each}
+      <div class="views">
+        <Button class="stage-btn" aria-pressed={page === "merge"} disabled={!view} onclick={() => setStage(null, "merge")}>
+          <Icon name="merge" />
+          Merge line
+          {#if view}<span class="count">{mergeCount}</span>{/if}
+        </Button>
+      </div>
     </nav>
 
     {#if failed || loadingRepos.length || repoErrors.length}
@@ -695,15 +731,38 @@
       </div>
     {/if}
 
-    {#if searching && resultCount}
+    {#if !page && searching && resultCount}
       <p class="sr" role="status">{resultCount} {resultCount === 1 ? "match" : "matches"} across all stages</p>
     {/if}
-    <main class="board" class:filtered={picked} class:clear aria-busy={!view} tabindex="-1" bind:this={boardEl}>
-      {#if settled && !resultCount && (searching || !picked)}
+    <main class="board" class:insights={page} class:filtered={picked} class:clear={clear && !page} aria-busy={!view} tabindex="-1" bind:this={boardEl}>
+      {#if page === "merge"}
+        <div class="report">
+          <div class="report-title">
+            <h2><Icon name="merge" size={22} />Merge line</h2>
+            {#if lines.length && searching}<p role="status">Showing the full line for matching PRs</p>{/if}
+          </div>
+          {#each lines as data (data.repo)}
+            <MergeLine {data} {search} opened={opened?.repo === data.repo ? opened.id : undefined} onopen={(id) => open(data.repo, id)} />
+          {:else}
+            {#if settled}
+              <div class="blank">
+                <Icon name="merge" size={28} />
+                <h2 aria-live="polite">{searching ? "No matching PRs at merge" : "No PRs at merge"}</h2>
+                {#if searching}
+                  <Button variant="secondary" onclick={clearSearch}>Clear search</Button>
+                {:else}
+                  <p>PRs appear here when they reach the merge stage.</p>
+                  {#if building.length}<Button variant="secondary" onclick={() => setStage("building")}>See builds ({building.length})</Button>{/if}
+                {/if}
+              </div>
+            {/if}
+          {/each}
+        </div>
+      {:else if settled && !resultCount && (searching || !picked)}
         <div class="blank">
           {#if searching}
             <Icon name="search" size={28} />
-            <h2 role="status">No card matches “{search.trim()}”</h2>
+            <h2 aria-live="polite">No card matches “{search.trim()}”</h2>
             <Button variant="secondary" onclick={clearSearch}>Clear search</Button>
           {:else}
             <Icon name="done" size={28} />
@@ -718,8 +777,10 @@
               <div class="all-clear">
                 <Icon name="done" size={18} />
                 <strong>Nothing needs you</strong>
-                {#if next}
-                  <span>Next to {next.kind}</span>
+                {#if lines.length}
+                  <Button class="inline-link" onclick={() => setStage(null, "merge")}>{mergeCount} at merge</Button>
+                {:else if next && (next.kind === "merge" || next.item.bead.place)}
+                  <span>{next.kind === "merge" ? "Furthest along" : "Next to start"}</span>
                   <Button class="inline-link" onclick={() => open(next.item.repo, next.item.bead.id)}>{next.item.bead.title}</Button>
                 {/if}
               </div>
@@ -763,6 +824,7 @@
       onBoard={repoBeads.get(o.repo)?.get(o.id)}
       boardRead={readVersions.get(o.repo) ?? 0}
       beads={repoBeads.get(o.repo)}
+      merge={merges.get(o.repo)?.byID.get(o.id)}
       onopen={(id) => open(o.repo, id)}
       onclose={close}
       onsaid={say}
