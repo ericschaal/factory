@@ -60,10 +60,8 @@ export function cardMeta(b: Bead): { text: string; urgent: boolean } {
   return { text, urgent: !!b.urgent };
 }
 
-// What the panel's header says of its bead after its repo and id: its kind,
-// urgent when it is, its priority and its size.
 export function headerFacts(b: Bead | Detail): string {
-  return [kind(b.type), b.urgent && "urgent", `P${b.priority}`, b.size && `size ${b.size}`].filter(Boolean).join(" · ");
+  return [kind(b.type), b.urgent && "urgent", `P${b.priority}`, b.size && `size ${b.size}`, b.goal].filter(Boolean).join(" · ");
 }
 
 export function prLabel(url: string): string | undefined {

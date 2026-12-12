@@ -3,9 +3,11 @@
   import Chain from "./Chain.svelte";
   import Choices from "./Choices.svelte";
   import Confirm from "./Confirm.svelte";
+  import Icon from "./Icon.svelte";
+  import StageTracker from "./StageTracker.svelte";
   import { answer, approve, bead, comments, drop, later, queue, replan, takeBack, type Bead, type Detail, type Entry, type LeadAnswer, type Question, type Ref, type Result } from "./api";
-  import { headerFacts, intro } from "./card";
-  import { chainOf, depState, waitSentence, type BeadLookup } from "./graph";
+  import { headerFacts, intro, prLabel } from "./card";
+  import { chainOf, depState, stageTracker, waitSentence, type BeadLookup } from "./graph";
   import { markdown } from "./markdown";
   import { inTextField } from "./search";
   import { dropFailed, escapeKey, plannerForm as showsPlannerForm, queueBesidePlanner, links, queueCopy, readDeadline, rereads, revision, shown, type Links } from "./panel";
@@ -133,6 +135,16 @@
   }
 
   const view = $derived(shown(d, onBoard));
+  const tracker = $derived(view.bead?.column === "building" ? stageTracker(view.bead) : null);
+
+  async function copyId() {
+    try {
+      await navigator.clipboard.writeText(id);
+      onsaid(`Copied ${id}`, false);
+    } catch {
+      onsaid("Couldn’t copy the ID. Select the ID at the top of the panel to copy it manually.", true);
+    }
+  }
 
   $effect(() => {
     if (rereads(untrack(() => d), onBoard, untrack(() => reading || !!failed) ? activeFor : null)) untrack(read);
@@ -375,7 +387,7 @@
   {#if spent}
     <p class="lede">The planner has asked twice already. Pick an answer that says not now or closes it, drop it, or work it out with the planner in your terminal.</p>
   {:else if noting}
-    <textarea rows="3" bind:value={note} disabled={busy} placeholder="A note for the planner"></textarea>
+    <textarea rows="3" name="note" aria-label="Note for the planner" bind:value={note} disabled={busy} placeholder="Add a note for the planner…"></textarea>
   {/if}
   <div class="actions">
     <Button variant={primary ? "primary" : "secondary"} loading={pending === action} disabled={busy || ownMissing || spent} onclick={() => d && act(action, () => replan(repo, d!, leadAnswers(qs), note))}>{sendLabel[decision]}</Button>
@@ -387,10 +399,12 @@
 <p id={cardProgressId} class="sr" role="status">{cardProgress}</p>
 <aside class="panel" bind:this={panel} in:slideIn|global aria-label={view.bead?.title ?? id} aria-busy={busy || (reading && !d)}>
   <div class="top">
-    <span class="meta">
-      {repo} · {id}{#if view.bead} · {headerFacts(view.bead)}{/if}
-    </span>
-    <Button variant="quiet" class="close" bind:element={closer} onclick={onclose} aria-label="Close" aria-describedby={cardProgress ? cardProgressId : undefined}>✕</Button>
+    <Icon name="repo" />
+    <span class="repo trunc" title={repo}>{repo}</span>
+    <span aria-hidden="true">/</span>
+    <code class="trunc" title={id}>{id}</code>
+    <Button variant="quiet" onclick={copyId} aria-label="Copy bead ID" title="Copy bead ID"><Icon name="copy" /></Button>
+    <Button variant="quiet" class="close" bind:element={closer} onclick={onclose} aria-label="Close" title="Close (Esc)" aria-describedby={cardProgress ? cardProgressId : undefined}><Icon name="close" size={20} /></Button>
   </div>
 
   {#if cardPending}
@@ -399,9 +413,16 @@
     </p>
   {/if}
 
+  {#if view.bead}
+    <hgroup>
+      <h2 class="name">{view.bead.title}</h2>
+      <p class="meta">{headerFacts(view.bead)}</p>
+    </hgroup>
+    {#if tracker}<StageTracker {tracker} />{/if}
+  {/if}
+
   {#if !view.acts && view.bead}
     {@const b = view.bead}
-    <h2 class="name">{b.title}</h2>
     {#if b.signal}<p class="status">{b.signal}</p>{/if}
     {#if b.risks?.length}
       <p class="lede">It asks to:</p>
@@ -430,7 +451,6 @@
       <p class="sr" role="status">Loading {id}…</p>
     {/if}
   {:else}
-    <h2 class="name">{d.title}</h2>
     {#if opening.get || opening.watch}
       <dl class="intro">
         {#if opening.get}<dt>You get</dt><dd>{@html markdown(opening.get, true)}</dd>{/if}
@@ -452,10 +472,10 @@
           <p class="why">Recommended because {@html markdown(q.why, true)}</p>
         {:else}
           <h3>It waits for your answer</h3>
-          <textarea rows="3" bind:value={words} disabled={busy} placeholder="Say what to do"></textarea>
+          <textarea rows="3" name="answer" aria-label="Your answer" bind:value={words} disabled={busy} placeholder="Say what to do…"></textarea>
         {/if}
         {#if refused}<p class="bad" role="alert">{refused}</p>{/if}
-        <div class="actions"><Button loading={shownPending === "send"} disabled={busy || !canAnswer} onclick={sendAnswer}>Send answer</Button></div>
+        <div class="actions"><Button loading={shownPending === "send"} disabled={busy || !canAnswer} onclick={sendAnswer}><Icon name="send" />Send answer</Button></div>
       </section>
     {:else if d.replanning}
       <section class="act">
@@ -514,7 +534,6 @@
         {#if confirming === "deny"}
           {@render dropConfirm("deny", d)}
         {:else}
-          <p class="lede">Approving lets it:</p>
           <ul class="risks">
             {#each d.toApprove as r (r)}<li>{r}</li>{/each}
           </ul>
@@ -522,7 +541,7 @@
           <p class="lede">It then joins the queue on its turn. Deny drops it.</p>
           {#if refused}<p class="bad" role="alert">{refused}</p>{/if}
           <div class="actions">
-            <Button loading={shownPending === "approve"} disabled={busy} onclick={() => d && act("approve", () => approve(repo, id, d!.hash ?? ""))}>Approve</Button>
+            <Button loading={shownPending === "approve"} disabled={busy} onclick={() => d && act("approve", () => approve(repo, id, d!.hash ?? ""))}><Icon name="check" />Approve</Button>
             <Button variant="quiet" bind:element={denyButton} loading={shownPending === "deny"} disabled={busy || confirming !== null} onclick={() => askToDrop("deny")}>Deny</Button>
           </div>
         {/if}
@@ -542,14 +561,19 @@
       <p class="status">{d.signal}</p>
     {/if}
 
-    {#if d.pr}<p class="pr"><a href={d.pr} target="_blank" rel="noreferrer">{d.pr.replace(/^https:\/\/github\.com\//, "")}</a></p>{/if}
+    {#if d.pr}
+      {@const number = prLabel(d.pr)}
+      <a class="pr" href={d.pr} title={d.pr} target="_blank" rel="noreferrer">
+        <Icon name="pr" />{number ? `Pull request ${number}` : d.pr}
+      </a>
+    {/if}
     {#if d.parent}{@render refs("Epic", [d.parent])}{/if}
     {@render dependencies(links(d, onBoard, boardRead > linksRead))}
     {#if d.children?.length}{@render refs("Beads", d.children)}{/if}
 
     {#if summary || d.acceptance || d.design}
       <details class="fold">
-        <summary>Spec</summary>
+        <summary>Spec<Icon name="down" /></summary>
         {#if summary}<h4>Description</h4><div class="md">{@html markdown(summary)}</div>{/if}
         {#if d.acceptance}<h4>Acceptance</h4><div class="md">{@html markdown(d.acceptance)}</div>{/if}
         {#if d.design}<h4>Design</h4><div class="md">{@html markdown(d.design)}</div>{/if}
@@ -557,7 +581,7 @@
     {/if}
     {#if history.length || loadingHistory || commentsState === "failed"}
       <details class="fold">
-        <summary>History <span class="count">{history.length}</span></summary>
+        <summary>History <span class="count">{history.length}</span><Icon name="down" /></summary>
         {#if loadingHistory}
           <p>Loading comments…</p>
         {:else if commentsState === "failed"}
@@ -585,7 +609,7 @@
         {#if confirming === "drop"}
           {@render dropConfirm("drop", d)}
         {:else if !confirming}
-          <Button variant="quiet" bind:element={dropButton} disabled={busy || dropNeedsRefresh} onclick={() => askToDrop("drop")}>Drop this bead</Button>
+          <Button variant="quiet" class="drop" bind:element={dropButton} disabled={busy || dropNeedsRefresh} onclick={() => askToDrop("drop")}><Icon name="trash" />Drop this bead</Button>
         {/if}
       </div>
     {/if}
