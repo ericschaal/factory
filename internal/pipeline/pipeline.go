@@ -31,10 +31,12 @@ import (
 
 // View is everything the dispatcher knows about one bead this tick.
 type View struct {
-	Bead  *beadtype.Bead
-	State State      // what the bead's records say
-	PR    *ghtype.PR // nil: the bead has no PR
-	CI    ghtype.CI  // the PR's checks on its current head
+	Now       time.Time
+	Bead      *beadtype.Bead
+	State     State      // what the bead's records say
+	PR        *ghtype.PR // nil: the bead has no PR
+	CI        ghtype.CI  // the PR's checks on its current head
+	FailedLog string     // diagnostics for the failed workflow selected by CheckToInspect
 	// Main is the checks at the default branch's head, read once per repo
 	// per tick: a check that fails there is not the PR's to fix. State ""
 	// means they were not read.
@@ -44,8 +46,7 @@ type View struct {
 	// later, by the dispatcher's clock.
 	MainAge  time.Duration
 	Approval Approval
-	// Observed at stage merge, at stage ci when the PR head has no checks,
-	// and at stage ci or review when CI failed:
+	// Observed when NeedsBase asks for them.
 	// BaseAhead: the base branch has commits the PR head lacks.
 	// HeadAt: the committer date of the PR head.
 	BaseAhead bool
@@ -195,26 +196,12 @@ func Decide(v View, p Policy) Action {
 	}
 	switch b.Stage() {
 	case beadtype.StageImplement:
-		if a := labelWithoutBackend(v, p.Backends); a != nil {
-			return a
-		}
-		if st := resumable(v, p.Backends); st != nil {
-			return Start{Skill: runrec.SkillImplement, Mode: contract.ModeNew, Model: st.Model, Session: st.Session}
-		}
-		model, ok := ImplementModel(v, p.Models)
-		if !ok {
-			return Wait{Reason: allPaused}
-		}
-		return Start{Skill: runrec.SkillImplement, Mode: contract.ModeNew, Model: model}
+		return startImplement(v, p, contract.ModeNew)
 	case beadtype.StageChanges:
-		if a := labelWithoutBackend(v, p.Backends); a != nil {
+		if a := recheckCI(v, p); a != nil {
 			return a
 		}
-		model, session, ok := ChangesRun(v, p)
-		if !ok {
-			return Wait{Reason: allPaused}
-		}
-		return Start{Skill: runrec.SkillImplement, Mode: contract.ModeChanges, Model: model, Session: session}
+		return startImplement(v, p, contract.ModeChanges)
 	case beadtype.StageReview:
 		if a := prPrelude(v, beadtype.StageReview, p); a != nil {
 			return a
@@ -227,7 +214,7 @@ func Decide(v View, p Policy) Action {
 		case ghtype.CIPending:
 			return Move{From: beadtype.StageReview, To: beadtype.StageCI, Event: events.CIPending, Detail: "CI running at the head → ci"}
 		}
-		model, ok := ReviewModel(v, p.Models)
+		model, ok := reviewModel(v, p.Models)
 		if !ok {
 			return Wait{Reason: allPaused}
 		}
@@ -319,7 +306,7 @@ func ciHandoff(ci ghtype.CI) string {
 	for _, c := range ci.Failed {
 		parts = append(parts, fmt.Sprintf("%s (%s)", c.Label(), c.Link()))
 	}
-	return "CI failed: " + strings.Join(parts, ", ") + ". Read the failing logs with `gh run view --log-failed`, fix and push."
+	return "CI failed: " + strings.Join(parts, ", ")
 }
 
 // ReviewApproval reads the approval facts that the bead's state keeps for

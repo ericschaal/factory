@@ -5,6 +5,7 @@ package agentrun
 
 import (
 	"errors"
+	"fmt"
 	"slices"
 	"strings"
 	"time"
@@ -30,11 +31,27 @@ func Effort(id string) string {
 	return effort
 }
 
-// Efforts are the effort levels each provider's command line takes. A
-// provider not listed takes none.
-var Efforts = map[string][]string{
+var efforts = map[string][]string{
+	"agy":    {"none", "low", "medium", "high", "xhigh", "max"},
 	"claude": {"low", "medium", "high", "xhigh", "max"},
 	"codex":  {"low", "medium", "high", "xhigh", "max"},
+}
+
+// CheckEffort validates the optional reasoning effort in a pinned model id.
+func CheckEffort(id string) error {
+	_, effort, ok := strings.Cut(id, "@")
+	if !ok {
+		return nil
+	}
+	p, _ := Split(id)
+	levels := efforts[p]
+	switch {
+	case len(levels) == 0:
+		return fmt.Errorf("%s does not accept an effort. Remove @%s from %q", p, effort, id)
+	case !slices.Contains(levels, effort):
+		return fmt.Errorf("%s takes the efforts %s, and %q specifies %q", p, strings.Join(levels, ", "), id, effort)
+	}
+	return nil
 }
 
 // SameModel reports whether pinned ids a and b name the same model of the

@@ -3,24 +3,32 @@
   import Chain from "./Chain.svelte";
   import Choices from "./Choices.svelte";
   import Confirm from "./Confirm.svelte";
+  import Icon from "./Icon.svelte";
+  import StageTracker from "./StageTracker.svelte";
+  import MergeDetails from "./MergeDetails.svelte";
+  import type { MergeLineData } from "./mergeline";
   import { answer, approve, bead, comments, drop, later, queue, replan, takeBack, type Bead, type Detail, type Entry, type LeadAnswer, type Question, type Ref, type Result } from "./api";
-  import { beadSource, headerFacts, intro } from "./card";
-  import { chainOf, depState, waitSentence, type BeadLookup } from "./graph";
+  import { beadSource, headerFacts, intro, prLabel } from "./card";
+  import { chainOf, stageTracker, type BeadLookup } from "./graph";
   import { markdown } from "./markdown";
   import { format, parse } from "./route";
   import { inTextField } from "./search";
   import { dropFailed, escapeKey, plannerForm as showsPlannerForm, queueBesidePlanner, links, provenance, queueCopy, readDeadline, rereads, revision, shown, type Links } from "./panel";
   import { inFlight, label, type Act, type Mark, type Step } from "./pending";
-  import { onDestroy, onMount, untrack } from "svelte";
+  import { onDestroy, onMount, tick, untrack } from "svelte";
   import { fly } from "svelte/transition";
 
   let {
     repo,
     id,
+    compose = $bindable(),
     mark,
     onBoard,
     boardRead,
     beads,
+    merges,
+    ondependencies,
+    onmerge,
     onopen,
     onclose,
     onsaid,
@@ -28,6 +36,7 @@
   }: {
     repo: string;
     id: string;
+    compose?: boolean;
     mark: Mark | undefined;
     // The bead as the board last read it, absent when the board does not
     // show it.
@@ -35,6 +44,9 @@
     // The version of the board's read of the repo that onBoard comes from.
     boardRead: number;
     beads: BeadLookup | undefined;
+    merges?: MergeLineData;
+    ondependencies?: () => void;
+    onmerge?: () => void;
     onopen: (id: string) => void;
     onclose: () => void;
     // Says what a move did.
@@ -133,6 +145,16 @@
   }
 
   const view = $derived(shown(d, onBoard));
+  const tracker = $derived(view.bead?.column === "building" && !view.bead.atMerge ? stageTracker(view.bead) : null);
+
+  async function copyId() {
+    try {
+      await navigator.clipboard.writeText(id);
+      onsaid(`Copied ${id}`, false);
+    } catch {
+      onsaid("Couldn’t copy the ID. Select the ID at the top of the panel to copy it manually.", true);
+    }
+  }
 
   $effect(() => {
     if (rereads(untrack(() => d), onBoard, untrack(() => reading || !!failed) ? activeFor : null)) untrack(read);
@@ -164,6 +186,17 @@
   let confirm: ReturnType<typeof Confirm> | undefined;
   let dropButton = $state<HTMLButtonElement>();
   let denyButton = $state<HTMLButtonElement>();
+  let panel = $state<HTMLElement>();
+
+  // “Something else” on a card is a one-time request, not a default for later reads.
+  $effect(() => {
+    if (!compose || !d) return;
+    compose = false;
+    if (d.waiting && d.question) chosen = "own";
+    else if (showsPlannerForm(d) && d.planning?.length === 1) picks[0] = "own";
+    else return;
+    void tick().then(() => panel?.querySelector("textarea")?.focus());
+  });
 
   function askToDrop(what: "drop" | "deny") {
     refused = "";
@@ -304,14 +337,11 @@
   />
 {/snippet}
 
-{#snippet refs(label: string, list: Ref[], showState = false)}
+{#snippet refs(label: string, list: Ref[])}
   <div class="refs">
     <span class="label">{label}</span>
     {#each list as r (r.id)}
-      {@const state = showState ? depState(r, beads) : ""}
-      <button class="chip" class:with-state={state} onclick={() => onopen(r.id)} title={r.id}>
-        <span class="trunc">{r.title || r.id}</span>{#if state} <span class="relation-tag">{state}</span>{/if}
-      </button>
+      <button class="chip" onclick={() => onopen(r.id)} title={r.id}>{r.title || r.id}</button>
     {/each}
   </div>
 {/snippet}
@@ -335,14 +365,10 @@
 {/snippet}
 
 {#snippet dependencies(b: Links)}
-  {@const { waitsOn, unlocks } = b}
   {@const chain = chainOf(b, beads)}
-  {#if waitsOn?.length}
-    <p class="lede dependency-summary">{waitSentence(waitsOn, beads)}</p>
-    {@render refs("Waits on", waitsOn, true)}
+  {#if chain}
+    <Chain {chain} waitsOn={b.waitsOn ?? []} {beads} {merges} {onopen} onshow={ondependencies} />
   {/if}
-  {#if unlocks?.length}{@render refs("Unlocks", unlocks, true)}{/if}
-  {#if chain}<Chain {chain} {onopen} />{/if}
 {/snippet}
 
 {#snippet covered(b: Pick<Bead, "covered">)}
@@ -382,7 +408,7 @@
   {#if spent}
     <p class="lede">The planner has asked twice already. Pick an answer that says not now or closes it, drop it, or work it out with the planner in your terminal.</p>
   {:else if noting}
-    <textarea rows="3" bind:value={note} disabled={busy} placeholder="A note for the planner"></textarea>
+    <textarea rows="3" name="note" aria-label="Note for the planner" bind:value={note} disabled={busy} placeholder="Add a note for the planner…"></textarea>
   {/if}
   <div class="actions">
     <Button variant={primary ? "primary" : "secondary"} loading={pending === action} disabled={busy || ownMissing || spent} onclick={() => d && act(action, () => replan(repo, d!, leadAnswers(qs), note))}>{sendLabel[decision]}</Button>
@@ -392,12 +418,14 @@
 {/snippet}
 
 <p id={cardProgressId} class="sr" role="status">{cardProgress}</p>
-<aside class="panel" in:slideIn|global aria-label={view.bead?.title ?? id} aria-busy={busy || (reading && !d)}>
+<aside class="panel" bind:this={panel} in:slideIn|global aria-label={view.bead?.title ?? id} aria-busy={busy || (reading && !d)}>
   <div class="top">
-    <span class="meta">
-      {repo} · {id}{#if view.bead} · {headerFacts(view.bead)}{/if}
-    </span>
-    <Button variant="quiet" class="close" bind:element={closer} onclick={onclose} aria-label="Close" aria-describedby={cardProgress ? cardProgressId : undefined}>✕</Button>
+    <Icon name="repo" />
+    <span class="repo trunc" title={repo}>{repo}</span>
+    <span aria-hidden="true">/</span>
+    <code class="trunc" title={id}>{id}</code>
+    <Button variant="quiet" onclick={copyId} aria-label="Copy bead ID" title="Copy bead ID"><Icon name="copy" /></Button>
+    <Button variant="quiet" class="close" bind:element={closer} onclick={onclose} aria-label="Close" title="Close (Esc)" aria-describedby={cardProgress ? cardProgressId : undefined}><Icon name="close" size={20} /></Button>
   </div>
 
   {#if cardPending}
@@ -406,11 +434,28 @@
     </p>
   {/if}
 
+  {#if view.bead}
+    <hgroup>
+      <h2 class="name">{view.bead.title}</h2>
+      <p class="meta">
+        {headerFacts(view.bead)}
+        {#if Date.parse(view.bead.updated) > 0}
+          <span class="changed">Card updated <time datetime={view.bead.updated}>{when(view.bead.updated)}</time></span>
+        {/if}
+      </p>
+      {@render sourceLine(d ? provenance(d, onBoard, boardNewer) : view.bead)}
+    </hgroup>
+    {#if tracker}<StageTracker {tracker} />{/if}
+    {#if view.bead.atMerge}
+      <MergeDetails {id} data={merges} {onopen} onshow={onmerge} />
+    {:else if view.bead.column === "queued" && onBoard?.column === "queued" && onBoard.place && !view.bead.waitsOn?.length}
+      <p class="status">#{onBoard.place} in the queue for {repo}</p>
+    {/if}
+  {/if}
+
   {#if !view.acts && view.bead}
     {@const b = view.bead}
-    <h2 class="name">{b.title}</h2>
-    {@render sourceLine(b)}
-    {#if b.signal}<p class="status">{b.signal}</p>{/if}
+    {#if b.signal && !b.atMerge}<p class="status">{b.signal}</p>{/if}
     {#if b.risks?.length}
       <p class="lede">It asks to:</p>
       <ul class="risks">
@@ -438,8 +483,6 @@
       <p class="sr" role="status">Loading {id}…</p>
     {/if}
   {:else}
-    <h2 class="name">{d.title}</h2>
-    {@render sourceLine(provenance(d, onBoard, boardNewer))}
     {#if opening.get || opening.watch}
       <dl class="intro">
         {#if opening.get}<dt>You get</dt><dd>{@html markdown(opening.get, true)}</dd>{/if}
@@ -461,10 +504,10 @@
           <p class="why">Recommended because {@html markdown(q.why, true)}</p>
         {:else}
           <h3>It waits for your answer</h3>
-          <textarea rows="3" bind:value={words} disabled={busy} placeholder="Say what to do"></textarea>
+          <textarea rows="3" name="answer" aria-label="Your answer" bind:value={words} disabled={busy} placeholder="Say what to do…"></textarea>
         {/if}
         {#if refused}<p class="bad" role="alert">{refused}</p>{/if}
-        <div class="actions"><Button loading={shownPending === "send"} disabled={busy || !canAnswer} onclick={sendAnswer}>Send answer</Button></div>
+        <div class="actions"><Button loading={shownPending === "send"} disabled={busy || !canAnswer} onclick={sendAnswer}><Icon name="send" />Send answer</Button></div>
       </section>
     {:else if d.replanning}
       <section class="act">
@@ -523,7 +566,6 @@
         {#if confirming === "deny"}
           {@render dropConfirm("deny", d)}
         {:else}
-          <p class="lede">Approving lets it:</p>
           <ul class="risks">
             {#each d.toApprove as r (r)}<li>{r}</li>{/each}
           </ul>
@@ -531,7 +573,7 @@
           <p class="lede">It then joins the queue on its turn. Deny drops it.</p>
           {#if refused}<p class="bad" role="alert">{refused}</p>{/if}
           <div class="actions">
-            <Button loading={shownPending === "approve"} disabled={busy} onclick={() => d && act("approve", () => approve(repo, id, d!.hash ?? ""))}>Approve</Button>
+            <Button loading={shownPending === "approve"} disabled={busy} onclick={() => d && act("approve", () => approve(repo, id, d!.hash ?? ""))}><Icon name="check" />Approve</Button>
             <Button variant="quiet" bind:element={denyButton} loading={shownPending === "deny"} disabled={busy || confirming !== null} onclick={() => askToDrop("deny")}>Deny</Button>
           </div>
         {/if}
@@ -547,18 +589,23 @@
       </section>
     {:else if d.ready && d.notWhy}
       <p class="status">Ready, but it can't be queued: {d.notWhy}</p>
-    {:else if d.signal}
+    {:else if d.signal && !d.atMerge}
       <p class="status">{d.signal}</p>
     {/if}
 
-    {#if d.pr}<p class="pr"><a href={d.pr} target="_blank" rel="noreferrer">{d.pr.replace(/^https:\/\/github\.com\//, "")}</a></p>{/if}
+    {#if d.pr}
+      {@const number = prLabel(d.pr)}
+      <a class="pr" href={d.pr} title={d.pr} target="_blank" rel="noreferrer">
+        <Icon name="pr" />{number ? `Pull request ${number}` : d.pr}
+      </a>
+    {/if}
     {#if d.parent}{@render refs("Epic", [d.parent])}{/if}
     {@render dependencies(links(d, onBoard, boardNewer))}
     {#if d.children?.length}{@render refs("Beads", d.children)}{/if}
 
     {#if summary || d.acceptance || d.design}
       <details class="fold">
-        <summary>Spec</summary>
+        <summary>Spec<Icon name="down" /></summary>
         {#if summary}<h4>Description</h4><div class="md">{@html markdown(summary)}</div>{/if}
         {#if d.acceptance}<h4>Acceptance</h4><div class="md">{@html markdown(d.acceptance)}</div>{/if}
         {#if d.design}<h4>Design</h4><div class="md">{@html markdown(d.design)}</div>{/if}
@@ -566,7 +613,7 @@
     {/if}
     {#if history.length || loadingHistory || commentsState === "failed"}
       <details class="fold">
-        <summary>History <span class="count">{history.length}</span></summary>
+        <summary>History <span class="count">{history.length}</span><Icon name="down" /></summary>
         {#if loadingHistory}
           <p>Loading comments…</p>
         {:else if commentsState === "failed"}
@@ -594,7 +641,7 @@
         {#if confirming === "drop"}
           {@render dropConfirm("drop", d)}
         {:else if !confirming}
-          <Button variant="quiet" bind:element={dropButton} disabled={busy || dropNeedsRefresh} onclick={() => askToDrop("drop")}>Drop this bead</Button>
+          <Button variant="quiet" class="drop" bind:element={dropButton} disabled={busy || dropNeedsRefresh} onclick={() => askToDrop("drop")}><Icon name="trash" />Drop this bead</Button>
         {/if}
       </div>
     {/if}

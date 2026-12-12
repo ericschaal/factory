@@ -15,6 +15,27 @@ import (
 	"github.com/ericschaal/factory/internal/agentrun"
 )
 
+func TestWaitGroupAfterDeniedSignal(t *testing.T) {
+	bin, err := exec.LookPath("true")
+	if err != nil {
+		t.Skip("no true binary")
+	}
+	cmd := exec.CommandContext(t.Context(), bin)
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	if err := cmd.Run(); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), 2*time.Second)
+	defer cancel()
+	if err := waitGroup(ctx, cmd.Process.Pid, syscall.EPERM); err != nil {
+		t.Errorf("group already exited: %v", err)
+	}
+	cancel()
+	if err := waitGroup(ctx, syscall.Getpgrp(), syscall.EPERM); !errors.Is(err, syscall.EPERM) {
+		t.Errorf("unconfirmed exit: %v, want the signal error", err)
+	}
+}
+
 // Kill on a run Wait has already reaped returns at once and leaves the run
 // not killed.
 func TestKillAfterWaitLeavesTheRunNotKilled(t *testing.T) {

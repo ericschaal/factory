@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
-import { test } from "node:test";
+import { test, type TestContext } from "node:test";
+import type { Bead, Detail, RepoBeads } from "./api.ts";
 import { setImmediate } from "node:timers/promises";
 import "./dom.ts";
 
@@ -74,22 +75,147 @@ const pickerRepos = ["alpha", "beta"].map((name) => ({
   ],
 }));
 
+async function showBoard(t: TestContext, repos: RepoBeads[], detail?: Detail) {
+  t.mock.method(window, "matchMedia", (query: string) => ({ matches: query.includes("reduce"), media: query }));
+  Object.defineProperty(globalThis, "EventSource", { configurable: true, value: class { close() {} } });
+  Object.defineProperty(globalThis, "history", { configurable: true, value: window.history });
+  t.after(() => Reflect.deleteProperty(globalThis, "history"));
+  t.mock.method(globalThis, "fetch", async (path: string) => {
+    if (path === "/api/board") return Response.json({ version: 1, revision: 1, columns: [], repos });
+    if (path.startsWith("/api/bead/comments?")) return Response.json([]);
+    assert.ok(path.startsWith("/api/bead?") && detail, path);
+    return Response.json(detail);
+  });
+  const app = mount(App, { target: document.body, intro: false });
+  t.after(() => unmount(app));
+  flushSync();
+  await setImmediate();
+}
+
+test("a building card and its pull request are independent controls", async (t) => {
+  location.hash = "#key=test";
+  const repo = pickerRepos[0];
+  const bead = { ...repo.beads[0], column: "building", pr: "https://github.com/acme/alpha/pull/42" };
+  await showBoard(t, [{ ...repo, beads: [bead] }], bead);
+  const pr = document.querySelector("main a")!;
+  assert.equal(pr.getAttribute("href"), bead.pr);
+  assert.equal(pr.closest('button, [role="button"]'), null);
+  const opener = document.querySelector<HTMLButtonElement>("main button[data-key]")!;
+  flushSync(() => opener.click());
+  assert.equal(opener.getAttribute("aria-expanded"), "true");
+  assert.match(location.hash, /bead=alpha\/alpha-card/);
+  assert.equal(document.activeElement?.getAttribute("aria-label"), "Close");
+});
+
+for (const mode of ["answer", "replan"]) {
+  test(`Something else opens and focuses the custom ${mode} field`, async (t) => {
+    location.hash = "#key=test";
+    const repo = pickerRepos[0];
+    const question = {
+      id: "q", ask: "Which?", pick: "A", proposal: "", why: "",
+      options: [{ letter: "A", choice: "Go ahead", consequence: "It starts." }],
+    };
+    const fields: Partial<Bead> = mode === "answer" ? { waiting: true, question } : { questions: 1, planQuestion: question };
+    const bead = { ...repo.beads[0], ...fields, seen: "h" };
+    await showBoard(t, [{ ...repo, beads: [bead] }], {
+      ...bead, parent: undefined, hash: "h", planning: mode === "replan" ? [question] : undefined,
+    });
+    const write = Array.from(document.querySelectorAll("main button")).find((b) => b.textContent?.includes("Something else"));
+    assert.ok(write);
+    flushSync(() => write.click());
+    await setImmediate();
+    const text = document.querySelector("aside textarea");
+    assert.ok(text);
+    assert.equal(document.activeElement, text);
+    assert.equal(document.querySelector<HTMLButtonElement>("aside .is-primary")?.disabled, true);
+    assert.equal(document.querySelector<HTMLInputElement>("main input[type=radio]")?.checked, true);
+  });
+}
+
+test("stage navigation starts at the top and clearing the filter keeps the current stage", async (t) => {
+  location.hash = "#key=test";
+  const repo = pickerRepos[0];
+  await showBoard(t, [{ ...repo, beads: [
+    ...repo.beads,
+    { ...repo.beads[0], id: "finished", column: "done", title: "Fixed yesterday" },
+  ] }]);
+
+  const button = (text: string) => Array.from(document.querySelectorAll("nav button")).find((b) => b.textContent?.includes(text))!;
+  const board = document.querySelector("main")!;
+  board.scrollTop = 500;
+  flushSync(() => button("Done").click());
+  assert.equal(board.scrollTop, 0);
+  assert.equal(button("Done").getAttribute("aria-pressed"), "true");
+  assert.match(location.hash, /stage=done/);
+  assert.match(board.textContent!, /Fixed yesterday/);
+
+  const input = document.querySelector<HTMLInputElement>('input[type="search"]')!;
+  input.value = "missing";
+  flushSync(() => input.dispatchEvent(new Event("input")));
+  assert.doesNotMatch(board.textContent!, /Fixed yesterday/);
+  flushSync(() => document.querySelector<HTMLButtonElement>('[aria-label="Clear filter"]')!.click());
+  assert.equal(document.activeElement, input);
+  assert.equal(input.value, "");
+  assert.match(board.textContent!, /Fixed yesterday/);
+
+  flushSync(() => button("Overview").click());
+  assert.equal(button("Overview").getAttribute("aria-pressed"), "true");
+  assert.doesNotMatch(location.hash, /stage=/);
+  assert.doesNotMatch(board.textContent!, /Fixed yesterday/);
+});
+
+test("overview search includes Done and Later, without offering a bulk drop", async (t) => {
+  location.hash = "#key=test";
+  const repo = pickerRepos[0];
+  await showBoard(t, [{ ...repo, beads: [
+    { ...repo.beads[0], id: "job-1", title: "Complete", column: "done" },
+    { ...repo.beads[0], id: "job-2", title: "Deferred", column: "later", staleLater: true },
+  ] }]);
+  const board = document.querySelector("main")!;
+  const input = document.querySelector<HTMLInputElement>('input[type="search"]')!;
+  const filter = (text: string) => {
+    input.value = text;
+    flushSync(() => input.dispatchEvent(new Event("input")));
+  };
+  filter("JOB-");
+  assert.match(board.textContent!, /Complete/);
+  assert.match(board.textContent!, /Deferred/);
+  assert.match(board.textContent!, /job-2/);
+  assert.doesNotMatch(board.textContent!, /No card matches|Nothing needs you|Drop/);
+
+  const queued = Array.from(document.querySelectorAll("nav button")).find((b) => b.textContent?.includes("Queued"));
+  flushSync(() => queued!.click());
+  assert.match(board.textContent!, /No matches in Queued/);
+  const showAll = Array.from(board.querySelectorAll("button")).find((b) => b.textContent?.includes("Show all matches"));
+  flushSync(() => showAll!.click());
+  assert.equal(input.value, "JOB-");
+  assert.match(board.textContent!, /Deferred/);
+
+  filter("unmatched");
+  assert.equal(board.textContent?.match(/No card matches/g)?.length, 1);
+  assert.equal(board.querySelector('[aria-live="polite"]')?.textContent, "No card matches “unmatched”");
+});
+
+test("an idle board links to the build closest to merging", async (t) => {
+  location.hash = "#key=test";
+  const repo = pickerRepos[0];
+  const review = { ...repo.beads[0], id: "job-1", title: "Reviewing", column: "building", stage: "review" as const };
+  await showBoard(t, [{ ...repo, beads: [
+    { ...review, id: "job-2", title: "Implementing", stage: "build" },
+    review,
+  ] }], review);
+  const decisions = document.querySelector('[aria-label="Needs you"]')!;
+  assert.match(decisions.textContent!, /Nothing needs you/);
+  const link = decisions.querySelector("button")!;
+  assert.equal(link.textContent?.trim(), "Reviewing");
+  flushSync(() => link.click());
+  assert.match(location.hash, /bead=alpha\/job-1/);
+});
+
 for (const count of [1, 2]) {
   test(`the header repo picker with ${count} configured repos`, async (t) => {
     location.hash = count === 2 ? "#key=test&repo=alpha" : "#key=test";
-    class Events {
-      close() {}
-    }
-    Object.defineProperty(globalThis, "EventSource", { configurable: true, value: Events });
-    Object.defineProperty(globalThis, "history", { configurable: true, value: window.history });
-    t.after(() => Reflect.deleteProperty(globalThis, "history"));
-    t.mock.method(globalThis, "fetch", async () => Response.json({
-      version: 1, revision: 1, columns: [], repos: pickerRepos.slice(0, count),
-    }));
-    const app = mount(App, { target: document.body });
-    t.after(() => unmount(app));
-    flushSync();
-    await setImmediate();
+    await showBoard(t, pickerRepos.slice(0, count));
 
     const header = document.querySelector("header")!;
     const picker = header.querySelector("select");
@@ -106,7 +232,7 @@ for (const count of [1, 2]) {
     assert.equal(picker.parentElement?.nextElementSibling, header.querySelector(".goals"));
     assert.equal(picker.closest(".header-right"), null);
     assert.equal(picker.getAttribute("aria-label"), "Show repo");
-    assert.deepEqual(Array.from(picker.options, (option) => option.text), ["All", "alpha", "beta"]);
+    assert.deepEqual(Array.from(picker.options, (option) => option.text), ["All repos", "alpha", "beta"]);
     assert.equal(picker.value, "alpha");
     assert.doesNotMatch(document.body.textContent!, /Card from beta/);
 
@@ -117,5 +243,137 @@ for (const count of [1, 2]) {
     assert.match(document.body.textContent!, /Card from beta/);
     assert.doesNotMatch(document.body.textContent!, /Card from alpha/);
     assert.equal(new URLSearchParams(location.hash.slice(1)).get("repo"), "beta");
+  });
+}
+
+test("the merge view keeps the real head through filtering and opens it from a waiting PR", async (t) => {
+  location.hash = "#key=test";
+  const repo = pickerRepos[0];
+  const rows = [
+    { id: "one", title: "Zebra", pr: 1, next: "ci", ci: "running" },
+    { id: "two", title: "Antelope", pr: 2, next: "behind", ci: "pass" },
+  ].map((row) => ({ ...row, url: `https://github.com/acme/alpha/pull/${row.pr}`, main: "current", approved: true }));
+  const beads = rows.map((r) => ({
+    ...repo.beads[0], id: r.id, title: r.title, pr: r.url,
+    column: "building", atMerge: true, stage: "merge" as const, signal: "Merging",
+  }));
+  const line = { v: 1, time: new Date().toISOString(), autoMerge: true, mergeQueue: false, line: rows, outside: [] };
+  await showBoard(t, [{ ...repo, beads, line }], beads[0]);
+  const main = document.querySelector("main")!;
+  assert.match(main.querySelector(".bead")!.textContent!, /Zebra.*#1 in line.*Waiting for CI/s);
+  assert.doesNotMatch(main.textContent!, /Merging|Next to merge/);
+  flushSync(() => main.querySelector<HTMLButtonElement>(".merge-summary")!.click());
+  await setImmediate();
+  assert.match(location.hash, /view=merge/);
+
+  const search = document.querySelector<HTMLInputElement>("input[type=search]")!;
+  search.value = "#2";
+  flushSync(() => search.dispatchEvent(new Event("input")));
+  const list = main.querySelectorAll("ol li");
+  assert.equal(list.length, 2);
+  assert.match(list[0].textContent!, /Zebra/);
+  assert.equal(list[1].classList.contains("hit"), true);
+  assert.match(list[1].textContent!, /Waiting for #1/);
+  flushSync(() => list[1].querySelector<HTMLButtonElement>(".blocker")!.click());
+  await setImmediate();
+  assert.match(location.hash, /bead=alpha\/one&view=merge/);
+  assert.match(document.querySelector(".merge-detail")!.textContent!, /Waiting for CI/);
+  assert.match(document.querySelector(".merge-detail summary")!.textContent!, /1 PR waiting behind/);
+  assert.match(document.querySelector(".merge-detail .related")!.textContent!, /#2 · Antelope/);
+});
+
+test("dependency navigation keeps sibling branches, scoped to the matching repository", async (t) => {
+  location.hash = "#key=test&view=dependencies";
+  const repos = pickerRepos.map((r) => {
+    const start = { ...r.beads[0], id: "shared", needs: true, signal: "Answer needed" };
+    const child = (id: string) => ({
+      ...r.beads[0], id, column: "queued", title: `${r.name} ${id}`, waitsOn: [{ id: start.id, title: start.title }],
+    });
+    return { ...r, beads: [start, child("one"), child("two")] };
+  });
+  await showBoard(t, repos, repos[1].beads[0]);
+  const main = document.querySelector("main")!;
+  assert.equal(main.querySelectorAll(".dependencies").length, 2);
+  const input = document.querySelector<HTMLInputElement>("input[type=search]")!;
+  input.value = "beta one";
+  flushSync(() => input.dispatchEvent(new Event("input")));
+  const mode = (name: string) => Array.from(main.querySelectorAll<HTMLButtonElement>(".switch button")).find((b) => b.textContent?.includes(name))!;
+  flushSync(() => mode("Graph").click());
+  assert.equal(main.querySelectorAll(".dependencies").length, 1);
+  assert.equal(main.querySelectorAll(".node").length, 3);
+  assert.equal(main.querySelectorAll(".diagram g").length, 2);
+  assert.match(main.querySelector(".node.hit")!.textContent!, /beta one/);
+  const parent = main.querySelector<HTMLButtonElement>('[data-key="beta/shared"]')!;
+  assert.match(parent.textContent!, /Unlocks 2, beta one, beta two/);
+  flushSync(() => parent.focus());
+  assert.equal(main.querySelectorAll("g.lit").length, 2);
+  flushSync(() => mode("List").click());
+  assert.equal(main.querySelectorAll(".pair").length, 2);
+  flushSync(() => main.querySelector<HTMLButtonElement>(".before button")!.click());
+  await setImmediate();
+  assert.match(location.hash, /bead=beta\/shared&view=dependencies/);
+  assert.match(document.querySelector(".panel .name")!.textContent!, /Card from beta/);
+});
+
+test("the queue distinguishes work with a place from waits and links to the blocker", async (t) => {
+  location.hash = "#key=test&stage=queued";
+  const repo = pickerRepos[0];
+  const action = { ...repo.beads[0], needs: true, signal: "Answer needed" };
+  const waiting = { ...action, id: "waiting", title: "Blocked", column: "queued", needs: false, signal: "",
+    waitsOn: [{ id: action.id, title: action.title }, { id: "unlisted", title: "Other blocker" }] };
+  const ready = { ...waiting, id: "ready", title: "Ready", waitsOn: [], place: 1 };
+  await showBoard(t, [{ ...repo, beads: [waiting, action, ready] }], action);
+  const rail = document.querySelector(".rail")!;
+  assert.match(rail.textContent!, /Ready.*Waiting on other work.*Blocked/s);
+  const blocker = rail.querySelector<HTMLButtonElement>(".blocker")!;
+  assert.match(blocker.textContent!, /Card from alpha.*Answer needed/s);
+  flushSync(() => blocker.focus());
+  assert.equal(document.querySelector(".you .relation-tag")?.textContent, "Needed first");
+  assert.equal(blocker.closest(".head-row"), null);
+  flushSync(() => blocker.click());
+  await setImmediate();
+  assert.match(location.hash, /bead=alpha\/alpha-card&stage=queued/);
+  assert.match(document.querySelector(".panel .name")!.textContent!, /Card from alpha/);
+});
+
+test("viewing all blockers from the board focuses the matching node", async (t) => {
+  location.hash = "#key=test";
+  const repo = pickerRepos[0];
+  const waiting = { ...repo.beads[0], id: "waiting", column: "queued",
+    waitsOn: [{ id: "one", title: "First" }, { id: "two", title: "Second" }] };
+  await showBoard(t, [{ ...repo, beads: [waiting] }]);
+  flushSync(() => document.querySelector<HTMLButtonElement>(".more-deps")!.click());
+  await setImmediate();
+  assert.match(location.hash, /view=dependencies/);
+  assert.equal((document.activeElement as HTMLElement)?.dataset.key, "alpha/waiting");
+  assert.equal(document.querySelector(".panel"), null);
+});
+
+for (const state of ["current", "stale", "held", "missing"]) {
+  test(`a ${state} merge update gives an accurate overview with no planning decisions`, async (t) => {
+    location.hash = "#key=test";
+    const repo = pickerRepos[0];
+    const b = { ...repo.beads[0], column: "building", atMerge: true, stage: "merge" as const, signal: "Merging" };
+    const time = new Date(Date.now() - (state === "stale" ? 600_000 : 0)).toISOString();
+    const row = { id: b.id, title: b.title, pr: 13, url: "https://github.com/acme/alpha/pull/13", approved: true,
+      main: "current" as const, ci: "pass" as const, next: state === "held" ? "held" as const : "ready" as const };
+    const line = state === "missing" ? undefined : {
+      v: 1, time, autoMerge: false, mergeQueue: false, held: state === "held" ? ["x"] : [], line: [row], outside: [],
+    };
+    await showBoard(t, [{ ...repo, beads: [b], line }]);
+    const alert = document.querySelector(".you")!;
+    assert.doesNotMatch(alert.textContent!, /Nothing needs you/);
+    if (state === "current") {
+      assert.match(alert.textContent!, /Ready for manual merge/);
+      assert.equal(document.title, "(1) Factory board");
+      flushSync(() => alert.querySelector("button")!.click());
+      await setImmediate();
+      assert.equal(document.querySelector(".next a")!.getAttribute("href"), row.url);
+      assert.equal((document.activeElement as HTMLElement)?.dataset.key, "alpha/alpha-card");
+    } else {
+      assert.doesNotMatch(alert.textContent!, /Ready for manual merge/);
+      assert.equal(document.title, "Factory board");
+      assert.match(alert.textContent!, state === "held" ? /on hold/ : state === "stale" ? /out of date/ : /Awaiting/);
+    }
   });
 }

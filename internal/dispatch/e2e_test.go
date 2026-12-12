@@ -686,11 +686,23 @@ func TestE2EWritersHaveTheirOwnGuards(t *testing.T) {
 		t.Errorf("tick on a blocked bead: %v", err)
 	}
 	lr := &liveRun{id: "factory-gone", repo: h.r, bead: h.show(id)}
-	h.d.releaseRun(h.ctx, lr, pipeline.State{}, "open", runrec.ModeCrash, "x", nil, false)
+	h.d.finishFailed(h.ctx, lr, pipeline.State{}, pipeline.Exit{}, "stopped")
 	b := h.show(id)
 	if _, ok, _ := pipeline.LoadState(b); ok || len(h.records(id)) != 0 || b.Status != "blocked" {
 		t.Errorf("a refused write left something: %+v %d records", b, len(h.records(id)))
 	}
+}
+
+func (h *harness) crashTwice() string {
+	h.t.Helper()
+	id := h.bead("Crashy", "c.txt", "c\n")
+	// A refinement can take the only slot between attempts. Wait for it
+	// just as tick waits for the fake agent to finish each turn.
+	h.until("escalated", 2*(1+pipeline.MaxRepairs)+2, func() bool {
+		h.waitRefine()
+		return h.show(id).Has(beads.NeedsHuman)
+	})
+	return id
 }
 
 // A run that ends without the outcome contract is retried once; the second
@@ -702,8 +714,7 @@ func TestE2ECrashRetryThenEscalate(t *testing.T) {
 			return agentrun.Result{Text: "oops"}
 		}
 	}
-	id := h.bead("Crashy", "c.txt", "c\n")
-	h.until("escalated", 10, func() bool { return h.show(id).Has(beads.NeedsHuman) })
+	id := h.crashTwice()
 	b := h.show(id)
 	if b.Status != "blocked" || b.Stage() != beads.StageImplement || b.Assignee != "" {
 		t.Fatalf("bead %+v", b)
@@ -828,8 +839,7 @@ func TestE2EActFirstWaitsForTheLead(t *testing.T) {
 			return agentrun.Result{Text: "oops"}
 		}
 	}
-	id := h.bead("Crashy", "c.txt", "c\n")
-	h.until("escalated", 10, func() bool { return h.show(id).Has(beads.NeedsHuman) })
+	id := h.crashTwice()
 	chose := "Go with B: Read the run log, then reply with what to change."
 	if got := h.press(id, "B"); !strings.Contains(got, "noted") {
 		t.Errorf("B replied %q", got)
@@ -1236,6 +1246,39 @@ func TestE2EChangesFailsOverFromPausedAuthor(t *testing.T) {
 	}
 }
 
+func TestE2EChangesRetriesOnAnotherModel(t *testing.T) {
+	h := newHarness(t, 1, true)
+	other := h.twoProviders()
+	h.verdict = func(in contract.ReviewInput, _ agent.Spec) contract.Review {
+		rev := approve(in)
+		if in.Round == 1 {
+			rev.Verdict = contract.VerdictChanges
+			rev.Changes = []contract.Change{{Kind: "tests", File: "f.txt", Problem: "untested", Fix: "test it"}}
+		}
+		return rev
+	}
+	h.be.script = func(s agent.Spec) script {
+		if s.JSONSchema == reviewSchema {
+			return h.review
+		}
+		if h.job(s).Implement.In.Mode == contract.ModeChanges {
+			return func(context.Context, agent.Spec, <-chan struct{}) agentrun.Result {
+				return agentrun.Result{Text: "provider unavailable"}
+			}
+		}
+		return h.implement
+	}
+	id := h.bead("Retry changes", "f.txt", "f\n")
+	h.until("merged", 30, h.closed(id))
+	want := []string{"claude:claude-sonnet-5-5", "other:model-x"}
+	if got := h.starts(id, "implement-bead changes"); !slices.Equal(got, want) {
+		t.Errorf("changes ran on %v, want %v", got, want)
+	}
+	if len(other.specs) != 1 || other.specs[0].Resume || other.specs[0].SessionID != "" {
+		t.Errorf("expected a fresh session on the second provider, got %+v", other.specs)
+	}
+}
+
 // A claim left by a dispatcher that died is reaped and the bead runs again.
 func TestE2ERecoverAfterRestart(t *testing.T) {
 	h := newHarness(t, 1, false)
@@ -1257,6 +1300,22 @@ func TestE2ERecoverAfterRestart(t *testing.T) {
 	h.tick()
 	if b := h.show(other); b.Assignee != "manual-20261201T000000Z" {
 		t.Fatalf("manual claim touched: %+v", b)
+	}
+}
+
+func TestE2ERecoveryAppliesLimitBeforeScheduling(t *testing.T) {
+	h := newHarness(t, 1, false)
+	h.twoProviders()
+	id := h.bead("Limited before restart", "limit.txt", "ok\n")
+	const run = "factory-20261201T000000Z-dead00"
+	if err := h.bd.Claim(h.ctx, id, run); err != nil {
+		t.Fatal(err)
+	}
+	writeFile(t, jobPath(h.r, run), `{"model":"claude:claude-sonnet-5-5","implement":{}}`)
+	writeFile(t, logPath(h.r, run), `{"type":"result","is_error":true,"api_error_type":"rate_limit_error","result":"limited"}`)
+	h.tick()
+	if got := h.starts(id, "implement-bead new"); !slices.Equal(got, []string{"other:model-x"}) {
+		t.Fatalf("first tick after recovery started %v, want the available provider", got)
 	}
 }
 
@@ -1994,6 +2053,22 @@ func TestE2EAreaWaitsForBlockedOrHeldBead(t *testing.T) {
 	}
 }
 
+func TestE2EFreshSessionNotFoundIsBounded(t *testing.T) {
+	h := newHarness(t, 1, false)
+	h.be.script = func(agent.Spec) script {
+		return func(context.Context, agent.Spec, <-chan struct{}) agentrun.Result {
+			return agentrun.Result{Err: agentrun.ErrSessionNotFound, IsError: true}
+		}
+	}
+	id := h.bead("Unavailable sessions", "s.txt", "s\n")
+	h.until("bounded failure", 8, func() bool {
+		return h.show(id).Has(beads.NeedsHuman) || len(h.be.specs) > 2
+	})
+	if len(h.be.specs) != 2 || count(h.records(id), failed) != 2 || !h.show(id).Has(beads.NeedsHuman) {
+		t.Errorf("missing session on a fresh start: %d attempts, %d failures", len(h.be.specs), count(h.records(id), failed))
+	}
+}
+
 // Changes mode resumes the author's session; when it is gone, the run starts
 // again with a fresh session, still holding the claim.
 func TestE2EResumeFailedStartsFresh(t *testing.T) {
@@ -2159,6 +2234,37 @@ func TestE2ECITriage(t *testing.T) {
 }
 
 func pipelineMaxInfra() int { return pipeline.MaxInfraReruns }
+
+// A registry outage can end an Actions job with FAILURE before any of the
+// PR's code runs. Only the dispatcher can rerun it on the unchanged head.
+func TestE2ERegistryFailureRerunsWithoutAnAuthor(t *testing.T) {
+	h := newHarness(t, 1, true)
+	h.gh.ci = func(_ string, attempt int) string {
+		if attempt == 0 {
+			return "fail"
+		}
+		return "pass"
+	}
+	gh := &failedLogGitHub{GitHub: h.gh, log: `== test
+docker: Error response from daemon: Head "https://registry.example/v2/base/manifests/stable": Get "https://auth.example/token": context deadline exceeded
+Run 'docker run --help' for more information
+##[error]Process completed with exit code 125.`}
+	h.r.GH = gh
+	id := h.bead("Package smoke test", "pkg.txt", "pkg\n")
+	h.until("triaged", 12, func() bool {
+		return h.show(id).Stage() == beads.StageChanges || count(h.records(id), func(r runrec.Doc) bool { return r.Mode == runrec.ModeRerun }) > 0
+	})
+	if h.show(id).Stage() == beads.StageChanges {
+		t.Fatal("sent a registry timeout back to an author who cannot rerun Actions")
+	}
+	h.until("merged", 15, func() bool { return h.show(id).Status == beads.StatusClosed })
+	records := h.records(id)
+	if len(gh.calls) != 1 || count(records, func(r runrec.Doc) bool { return r.Skill == runrec.SkillImplement }) != 1 ||
+		count(records, func(r runrec.Doc) bool { return r.Mode == runrec.ModeRerun && r.Rerun.Kind == pipeline.RerunInfra }) != 1 {
+		t.Errorf("want one implement run and one infra rerun, got %v and logs %v", records, gh.calls)
+	}
+	h.stateIsRecords(id)
+}
 
 // Cancelled jobs in two workflow runs, one of whose reruns GitHub refuses
 // every time: each rerun still counts, so the lead is asked after

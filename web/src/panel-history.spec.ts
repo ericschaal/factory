@@ -329,8 +329,9 @@ for (const supplier of [undefined, "origin", "description"] as const) {
     const mountCard = (bead: typeof followUp) => mount(BeadCard, {
       target,
       props: {
-        bead, beads: undefined, repo: "app", cardKey: "app/b-1", open: true,
-        mark: undefined, onopen() {}, onhover: () => ({ destroy() {} }),
+        bead, beads: undefined, repo: "app", showId: false, cardKey: "app/b-1", open: true,
+        mark: undefined, onopen() {}, onrelated() {}, ondependencies() {}, onmerge() {},
+        onhover: () => ({ destroy() {} }),
       },
     });
     panel.refresh(complete);

@@ -41,6 +41,8 @@ func (d *Dispatcher) tickRepo(ctx context.Context, r *Repo, ctrl *config.Control
 	inProgress := pipeline.WithStatus(notClosed, beads.StatusInProgress)
 	d.heartbeat(ctx, r)
 	if d.recover(ctx, r, inProgress) {
+		// A recovered limit applies to this repo and every repo left in the tick.
+		*ctrl = d.loadControl()
 		// A bead whose lost run was reaped may be droppable now.
 		if fresh, err := r.BD.List(ctx, "", ""); err == nil {
 			notClosed = fresh
@@ -116,7 +118,9 @@ func (d *Dispatcher) tickRepo(ctx context.Context, r *Repo, ctrl *config.Control
 func (d *Dispatcher) observeAndDecide(ctx context.Context, r *Repo, ctrl *config.Control, queued []beads.Bead, fetched bool, p pipeline.Policy) observed {
 	mainCI, mainAge := d.observeMain(ctx, r)
 	paused := pipeline.InForce(ctrl.Limits, d.Now())
+	starts := d.lastStarts()
 	obs := observed{views: map[string]pipeline.View{}}
+	logs := make(map[string]string)
 	unobservedBefore := d.unobservedLast[r.Name]
 	for i := range queued {
 		b := &queued[i]
@@ -146,7 +150,13 @@ func (d *Dispatcher) observeAndDecide(ctx context.Context, r *Repo, ctrl *config
 			continue
 		}
 		v.Main, v.MainAge = mainCI, mainAge
-		v.Paused, v.LastStart = paused, d.lastStarts()
+		if c, ok := pipeline.CheckToInspect(v, p); ok {
+			v.FailedLog = d.failedLog(ctx, r, c)
+			if strings.Contains(c.Link(), "/job/") && v.FailedLog != "" {
+				logs[c.Link()] = v.FailedLog
+			}
+		}
+		v.Paused, v.LastStart = paused, starts
 		d.waitingApproval(ctx, r, v)
 		if stage == beads.StageMerge {
 			obs.merge = append(obs.merge, v)
@@ -164,6 +174,7 @@ func (d *Dispatcher) observeAndDecide(ctx context.Context, r *Repo, ctrl *config
 			d.noChecks(ctx, r, v)
 		}
 	}
+	r.failedLogs = logs
 	d.unobservedLast[r.Name] = obs.unobserved
 	return obs
 }
@@ -323,8 +334,7 @@ func (d *Dispatcher) lastStartsOf(start string) map[string]time.Time {
 // starts made since, so the runs started in one tick spread over a stage's
 // models too.
 func (d *Dispatcher) startRuns(ctx context.Context, r *Repo, ctrl *config.Control, cands []pipeline.Candidate, views map[string]pipeline.View, busy map[string]string, due *dueRound) pipeline.SlotTurn {
-	cands = slices.DeleteFunc(slices.Clone(cands), func(c pipeline.Candidate) bool { return d.paused(ctrl, c.Start.Model) != "" })
-	if len(cands) == 0 {
+	if ctrl.Paused || len(cands) == 0 {
 		return ""
 	}
 	ready, err := r.BD.Ready(ctx, []string{beads.StageImplement, beads.StageChanges, beads.StageReview})
@@ -487,7 +497,7 @@ func (d *Dispatcher) escalated(ctx context.Context, r *Repo, b *beads.Bead, kind
 		Line:    "It needs you, but no question was recorded. Reply with what to do.",
 		Options: []notify.Option{{Label: "Stop", Data: answerData(r.Name, b.ID, s.QuestionID(), "stop")}}}
 	if q != nil {
-		n.Line = q.Proposal + " OK?"
+		n.Line = q.Line()
 		n.Options = []notify.Option{
 			{Label: "OK", Data: answerData(r.Name, b.ID, q.ID, "ok")},
 			{Label: "Stop", Data: answerData(r.Name, b.ID, q.ID, "stop")},
@@ -527,7 +537,7 @@ func (d *Dispatcher) rerun(ctx context.Context, r *Repo, v pipeline.View, a pipe
 	for _, c := range a.Checks {
 		names = append(names, c.Label())
 	}
-	why := "the jobs were cancelled or timed out, not failed by the code"
+	why := "the jobs stopped before the checks could finish"
 	if a.Kind == pipeline.RerunFlaky {
 		why = "the author judged the failure flaky and unrelated to the change"
 	}

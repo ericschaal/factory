@@ -105,6 +105,46 @@ func TestFreeSlotsAndHasFreeSlot(t *testing.T) {
 	}
 }
 
+func TestPlanningRestartsWithBriefAfterLosingSession(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name    string
+		results []agentrun.Result
+		end     planningEnd
+	}{
+		{"no session", []agentrun.Result{{}, {Structured: []byte("{}")}}, planningApplied},
+		{"no session twice", []agentrun.Result{{}, {}}, planningRejected},
+		{"lost repair", []agentrun.Result{
+			{SessionID: "original"},
+			{Err: agentrun.ErrSessionNotFound, SessionID: "original", Structured: []byte("stale")},
+			{Structured: []byte("{}")},
+		}, planningApplied},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var specs []agent.Spec
+			backend := planningStartFunc{start: func(_ context.Context, spec agent.Spec) (agent.Run, error) {
+				specs = append(specs, spec)
+				return completionRun{result: tc.results[min(len(specs), len(tc.results))-1]}, nil
+			}}
+			d := New(&config.Global{}, nil, map[string]agent.Backend{"codex": backend}, nil, nil)
+			brief := agent.Spec{Skill: "refine-backlog", Prompt: "brief.md", JSONSchema: RefineSchema}
+			_, end, err := d.planningTurns(t.Context(), "codex:model", brief, func(raw []byte, _ string) (bool, error) {
+				if string(raw) != "{}" {
+					t.Errorf("accepted stale output %q", raw)
+				}
+				return true, nil
+			})
+			if end != tc.end || len(specs) != len(tc.results) {
+				t.Fatalf("end=%v, turns=%d, error=%v", end, len(specs), err)
+			}
+			last := specs[len(specs)-1]
+			if last.Resume || last.SessionID != "" || last.Skill != brief.Skill || last.Prompt != brief.Prompt || last.JSONSchema != brief.JSONSchema {
+				t.Errorf("last turn resumed %q with skill %q and prompt %q", last.SessionID, last.Skill, last.Prompt)
+			}
+		})
+	}
+}
+
 func TestPlanningTurns(t *testing.T) {
 	rawOK := json.RawMessage(`{"ok":true}`)
 	rawBad := json.RawMessage(`{"ok":false}`)
@@ -173,7 +213,7 @@ func TestPlanningTurns(t *testing.T) {
 		{
 			name:    "killed stops immediately",
 			model:   "claude:sonnet",
-			results: []agentrun.Result{{Killed: true}},
+			results: []agentrun.Result{{Killed: true, Structured: rawOK}},
 			accept:  func(int, []byte, string) (bool, error) { return false, errors.New("unexpected") },
 			wantEnd: planningKilled, wantTurns: 1,
 		},
@@ -247,6 +287,26 @@ func TestPlanningTurns(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func TestPlanningCompletionWakesOnce(t *testing.T) {
+	t.Parallel()
+	r := &Repo{Name: "demo"}
+	d := New(&config.Global{Cap: 1, RepoCap: 1}, []*Repo{r}, nil, nil, nil)
+	for range 2 {
+		finish := make(chan struct{})
+		d.startPlanning(t.Context(), r, func(context.Context) { <-finish })
+		run := d.planningRuns()[0]
+		close(finish)
+		select {
+		case <-run.done:
+		case <-time.After(5 * time.Second):
+			t.Fatal("planning blocked while a tick was pending")
+		}
+	}
+	if len(d.tickNow) != 1 || !d.hasFreeSlot(r) {
+		t.Fatal("the planning slot was not available for an immediate tick")
 	}
 }
 

@@ -94,9 +94,10 @@ answers, on Telegram or with `factory answer`: nothing proceeds on silence.
   base has it ([`container.PinRulesScript`](../internal/container/args.go)).
 - **Runs spread over a stage's models, across providers.** So one
   provider's usage limit slows the factory instead of stopping it, and a
-  review by another model than the author's is a second opinion. That is a
-  preference, not a rule: with no other model up, the author's reviews in a
-  fresh session ([`pipeline.PickModel`](../internal/pipeline/models.go)).
+  review by another model than the author's is a second opinion. On retry
+  we prefer to change the model that failed, even if that means the author's
+  model reviews in a fresh session
+  ([`pipeline.PickModel`](../internal/pipeline/models.go)).
 - **A usage limit holds only on its quota.** A limit on one of a
   provider's quotas, as agy has one per model group, pauses only the models
   that quota covers ([`pipeline.ScopeLimits`](../internal/pipeline/limits.go)).

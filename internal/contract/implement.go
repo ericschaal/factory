@@ -189,7 +189,7 @@ func (r Implement) Check(in ImplementInput, wt Worktree) error {
 	var errs []string
 	// The schema's union already ties each kind to its own field.
 	if q := r.Outcome.Question; q != nil {
-		q.check("/outcome/question", []string{ThenClose}, &errs)
+		q.checkEscalation("/outcome/question", []string{ThenClose}, in.Answers, &errs)
 	}
 	switch r.Outcome.Kind {
 	case OutcomeDone:

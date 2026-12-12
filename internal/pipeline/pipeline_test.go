@@ -212,14 +212,16 @@ func TestChangesRunHandedUp(t *testing.T) {
 		model, sess string
 	}{
 		{"default bead resumes", nil, "claude:claude-sonnet-5-5", "s-1"},
+		{name: "new pin overrides the author", labels: []string{"model:agy:gemini-4"}, model: "agy:gemini-4"},
+		{name: "new effort applies to changes", labels: []string{"model:claude:claude-sonnet-5-5@high"}, model: "claude:claude-sonnet-5-5@high"},
 		{"handed up starts fresh", []string{beadtype.TierAdvanced}, "claude:claude-opus-5-5", ""},
 		{"pinned keeps the author", []string{beadtype.TierAdvanced, "model:claude:claude-sonnet-5-5"}, "claude:claude-sonnet-5-5", "s-1"},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			v := View{Bead: bead("b", beadtype.StageChanges, c.labels...), State: author}
-			model, sess, ok := ChangesRun(v, p)
-			if !ok || model != c.model || sess != c.sess {
-				t.Errorf("ChangesRun = %q, %q, %v; want %q, %q, true", model, sess, ok, c.model, c.sess)
+			want := Start{Skill: runrec.SkillImplement, Mode: contract.ModeChanges, Model: c.model, Session: c.sess}
+			if got := Decide(v, p); got != want {
+				t.Errorf("Decide = %+v, want %+v", got, want)
 			}
 		})
 	}
@@ -237,6 +239,14 @@ func TestDecideWaitsWhenAllPaused(t *testing.T) {
 	}{
 		{"implement", View{Bead: bead("b", beadtype.StageImplement)}, "Wait"},
 		{"changes, author paused", View{Bead: bead("b", beadtype.StageChanges), State: fold(author)}, "Wait"},
+		{
+			name: "pin on a paused model precludes a different author",
+			v: View{
+				Bead:  bead("b", beadtype.StageChanges, "model:claude:opus"),
+				State: State{Author: &Author{Model: "agy:g", Session: "s"}},
+			},
+			want: "Wait",
+		},
 		{"review", View{Bead: bead("b", beadtype.StageReview), State: fold(author), PR: pr("a")}, "Wait"},
 		{"review, CI running: still moves", View{Bead: bead("b", beadtype.StageReview), State: fold(author), PR: pr("a"), CI: ghtype.CI{State: "pending"}}, "Move:stage:ci"},
 	} {
@@ -320,6 +330,7 @@ func TestChangesRun(t *testing.T) {
 		{"no session to resume", author("claude:claude-sonnet-5-5", ""), nil, "claude:claude-sonnet-5-5", "", true},
 		{"no author", State{}, nil, "claude:claude-opus-5-5", "", true},
 		{"author with no model", author("none", "s-1"), nil, "claude:claude-opus-5-5", "", true},
+		{"author with unsupported effort", author("claude:opus@none", "s-1"), nil, "claude:claude-opus-5-5", "", true},
 		{"unpinned record: fallback model, fresh session", author("sonnet", "s-1"), nil, "claude:claude-opus-5-5", "", true},
 		{"author's provider paused: another model, fresh session", author("claude:claude-sonnet-5-5", "s-1"), map[string]config.Limit{"claude": {}}, "agy:gemini-4", "", true},
 		{"author up, the rest paused: the author", author("claude:claude-sonnet-5-5", "s-1"), map[string]config.Limit{"agy": {}}, "claude:claude-sonnet-5-5", "s-1", true},
@@ -331,29 +342,14 @@ func TestChangesRun(t *testing.T) {
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			v := View{Bead: bead("b", beadtype.StageChanges), State: c.s, Paused: c.paused}
-			if mod, s, ok := ChangesRun(v, p); mod != c.model || s != c.session || ok != c.ok {
-				t.Errorf("ChangesRun = %q, %q, %v; want %q, %q, %v", mod, s, ok, c.model, c.session, c.ok)
+			var want Action = Wait{Reason: allPaused}
+			if c.ok {
+				want = Start{Skill: runrec.SkillImplement, Mode: contract.ModeChanges, Model: c.model, Session: c.session}
+			}
+			if got := Decide(v, p); got != want {
+				t.Errorf("Decide = %+v, want %+v", got, want)
 			}
 		})
-	}
-}
-
-func TestResumeSession(t *testing.T) {
-	for _, c := range []struct{ name, recorded, model, want string }{
-		{"same provider", "claude:claude-sonnet-5-5", "claude:claude-opus-5-5", "s-1"},
-		{"other provider", "codex:gpt-5", "claude:claude-opus-5-5", ""},
-		{"unpinned record", "sonnet", "claude:claude-sonnet-5-5", ""},
-		{"unpinned model", "claude:claude-sonnet-5-5", "sonnet", ""},
-	} {
-		t.Run(c.name, func(t *testing.T) {
-			s := State{Author: &Author{Model: c.recorded, Session: "s-1"}}
-			if got := ResumeSession(s, c.model); got != c.want {
-				t.Errorf("ResumeSession = %q, want %q", got, c.want)
-			}
-		})
-	}
-	if got := ResumeSession(State{}, "claude:claude-opus-5-5"); got != "" {
-		t.Errorf("no author: %q", got)
 	}
 }
 
@@ -375,6 +371,9 @@ func TestDecideResumesStoppedRun(t *testing.T) {
 		{"resumes", bead("b", beadtype.StageImplement), stopped, nil,
 			Start{Skill: runrec.SkillImplement, Mode: "new", Model: "claude:claude-sonnet-5-5", Session: "s-1"}},
 		{"nothing stopped", bead("b", beadtype.StageImplement), State{}, nil, fresh},
+		{"new run ignores old author", bead("b", beadtype.StageImplement), State{Author: &Author{Model: fresh.Model, Session: "old"}}, nil, fresh},
+		{name: "promoted since interruption", b: bead("b", beadtype.StageImplement, beadtype.TierAdvanced), s: stopped,
+			want: Start{Skill: runrec.SkillImplement, Mode: "new", Model: p.Models.ImplementAdvanced.First()}},
 		{"provider paused", bead("b", beadtype.StageImplement), State{Stopped: &Stopped{Model: "agy:gemini-4", Session: "s-1"}}, map[string]config.Limit{"agy": {}}, fresh},
 		{"unpinned model", bead("b", beadtype.StageImplement), State{Stopped: &Stopped{Model: "sonnet", Session: "s-1"}}, nil, fresh},
 		{"provider has no backend", bead("b", beadtype.StageImplement), State{Stopped: &Stopped{Model: "ollama:llama-5", Session: "s-1"}}, nil, fresh},

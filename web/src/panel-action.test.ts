@@ -48,7 +48,7 @@ async function openPanel(t: TestContext, fields: Partial<Detail>, initialRead?: 
     setMark(value: Mark | undefined) { flushSync(() => mark.set(value)); },
     confirmation: () => target.querySelector(".confirm"),
     button(label: string) {
-      const match = Array.from(target.querySelectorAll("button")).find((b) => b.textContent?.trim() === label);
+      const match = Array.from(target.querySelectorAll("button")).find((b) => (b.getAttribute("aria-label") ?? b.textContent?.trim()) === label);
       assert.ok(match, `missing button: ${label}`);
       return match;
     },
@@ -66,7 +66,7 @@ async function settle() {
 
 test("Close describes a card move already in progress when the panel opens", async (t) => {
   const panel = await openPanel(t, { ready: true }, undefined, { act: "approve" });
-  const close = panel.button("✕");
+  const close = panel.button("Close");
   assert.equal(document.activeElement, close);
   const status = panel.announcement();
   assert.ok(status?.id);
@@ -74,6 +74,15 @@ test("Close describes a card move already in progress when the panel opens", asy
   assert.equal(status.textContent, "Approving…");
   panel.setMark({ refused: "It changed" });
   assert.equal(close.hasAttribute("aria-describedby"), false);
+});
+
+test("Copy bead ID writes only the selected ID", async (t) => {
+  const copied: string[] = [];
+  t.mock.method(navigator.clipboard, "writeText", async (text: string) => { copied.push(text); });
+  const panel = await openPanel(t, { id: "board-91" });
+  panel.button("Copy bead ID").click();
+  await settle();
+  assert.deepEqual(copied, ["board-91"]);
 });
 
 test("starting and refusing a card move does not restart the initial detail read", async (t) => {
@@ -194,7 +203,7 @@ test("dismissing a drop confirmation during its reread focuses Close", async (t)
   panel.setMark(undefined);
   flushSync(() => panel.button("Keep it").click());
   await settle();
-  assert.equal(document.activeElement === panel.button("✕"), true);
+  assert.equal(document.activeElement === panel.button("Close"), true);
   reread.resolve(Response.json(panel.detail));
   await settle();
 });

@@ -6,6 +6,37 @@ import (
 	"time"
 )
 
+func TestQuestionAlreadyAnswered(t *testing.T) {
+	t.Parallel()
+	q := &Question{Proposal: "I'll keep the current layout.", Ask: "Keep it?",
+		Options: []Option{{Choice: "Keep", Consequence: "no change"}, {Choice: "Replace", Consequence: "new layout"}},
+		Pick:    "A", Why: "less disruption"}
+	for _, tt := range []struct {
+		name, question, answer string
+		repeated               bool
+	}{
+		{"approved", "I'll keep the current layout. OK?", "OK", true},
+		{"declined", "I'LL KEEP  the current layout. OK?", "Replace it", true},
+		{"different decision", "I'll keep the current colors. OK?", "OK", false},
+		{"missing answer", "I'll keep the current layout. OK?", " ", false},
+		{"freeform instruction", "", "I'll keep the current layout. OK?", false},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			answers := []LeadAnswer{{Question: tt.question, Text: tt.answer}, {Text: "Continue"}}
+			implement := Implement{Outcome: Outcome{Kind: OutcomeEscalate, Question: q}}
+			review := Review{Verdict: VerdictEscalate, Question: q}
+			for role, err := range map[string]error{
+				"implement": implement.Check(ImplementInput{Answers: answers}, Worktree{}),
+				"review":    review.Check(ReviewInput{Answers: answers}, nil),
+			} {
+				if (err != nil) != tt.repeated || err != nil && !strings.Contains(err.Error(), "already answered") {
+					t.Errorf("%s: repeated = %v, got %v", role, tt.repeated, err)
+				}
+			}
+		})
+	}
+}
+
 // Both briefs list the lead's answers oldest first with their times and
 // say the newest wins; the single Answer of the last escalation still
 // renders as before.

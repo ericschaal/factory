@@ -92,19 +92,9 @@ func stopStaleGroup(ctx context.Context, pidPath string, pid int, bin string) (b
 	if err != nil || !found {
 		return found, err
 	}
-	if err := signalGroup(pid, syscall.SIGTERM); err != nil {
-		return true, err
-	}
-	grace, cancel := context.WithTimeout(ctx, 10*time.Second)
-	err = waitGroup(grace, pid)
-	cancel()
+	err = stopGroup(ctx, pid, syscall.SIGTERM, 10*time.Second)
 	if errors.Is(err, context.DeadlineExceeded) && ctx.Err() == nil {
-		if err := signalGroup(pid, syscall.SIGKILL); err != nil {
-			return true, err
-		}
-		wait, cancel := context.WithTimeout(ctx, 2*time.Second)
-		defer cancel()
-		err = waitGroup(wait, pid)
+		err = stopGroup(ctx, pid, syscall.SIGKILL, 2*time.Second)
 	}
 	return true, err
 }
@@ -117,19 +107,24 @@ func signalGroup(pgid int, signal syscall.Signal) error {
 	return err
 }
 
-func waitGroup(ctx context.Context, pgid int) error {
+func stopGroup(ctx context.Context, pgid int, sig syscall.Signal, timeout time.Duration) error {
+	ctx, cancel := context.WithTimeout(ctx, timeout)
+	defer cancel()
+	return waitGroup(ctx, pgid, syscall.Kill(-pgid, sig))
+}
+
+// macOS can return EPERM while the last member of a group is exiting,
+// both on the signal and on a subsequent probe. Only ESRCH confirms exit.
+func waitGroup(ctx context.Context, pgid int, err error) error {
 	ticker := time.NewTicker(50 * time.Millisecond)
 	defer ticker.Stop()
 	for {
-		err := syscall.Kill(-pgid, 0)
 		switch {
 		case errors.Is(err, syscall.ESRCH):
 			return nil
 		case err != nil && !errors.Is(err, syscall.EPERM):
 			return err
 		}
-		// macOS can return EPERM between signalling a group and its exit.
-		// Wait for disappearance and keep the error if it never arrives.
 		select {
 		case <-ctx.Done():
 			if err != nil {
@@ -137,6 +132,7 @@ func waitGroup(ctx context.Context, pgid int) error {
 			}
 			return ctx.Err()
 		case <-ticker.C:
+			err = syscall.Kill(-pgid, 0)
 		}
 	}
 }

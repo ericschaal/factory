@@ -3,12 +3,14 @@ package agent
 import (
 	"bufio"
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/json"
 	jsonv2 "encoding/json/v2"
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -50,6 +52,9 @@ func (c *Codex) Interactive(Spec) (*exec.Cmd, error) {
 func (c *Codex) Args(s Spec, prompt, schemaFile string) []string {
 	args := []string{"exec", "--json", "-m", s.Model, "--ignore-user-config", "--skip-git-repo-check",
 		"-s", "read-only", "-c", `approval_policy="never"`, "-c", `web_search="disabled"`}
+	if s.ephemeral {
+		args = append(args, "--ephemeral")
+	}
 	args = append(args, codexShell...)
 	args = append(args, codexEffort(s)...)
 	for _, d := range s.AddDirs {
@@ -155,8 +160,8 @@ func codexCmd(s Spec, prompt, schemaFile string) []string {
 	}
 	cmd = append(cmd, "--", prompt)
 	if reviews(s) {
-		review := append(codexExec(s), "review", "--base", s.Review, "-o", container.ReviewReport)
-		cmd = container.AfterReview(codexReviewUsage(container.ReviewReport, review), "", cmd...)
+		review := append(codexExec(s), "review", "--base", s.Review, "-o", container.ReviewDraft)
+		cmd = container.AfterReview(codexReviewUsage(container.ReviewDraft, review), "", cmd...)
 	}
 	return cmd
 }
@@ -185,7 +190,7 @@ for f in $(rollouts | grep -vxF -f "$before"); do
   [ -n "$u" ] && printf '{"type":"` + reviewUsageEvent + `","thread_id":"%s","usage":%s}\n' "${f##*/}" "$u"
 done
 rm -f "$before"
-if [ "$rc" -eq 0 ] && grep -qF '` + codexReviewInterrupted + `' "$report" 2>/dev/null; then
+if [ "$rc" -eq 0 ] && head -n 1 "$report" 2>/dev/null | grep -q '^` + codexReviewInterrupted + `'; then
   echo "factory: Codex's built-in review was interrupted" >&2
   exit 1
 fi
@@ -336,80 +341,30 @@ func parseCodexFile(path string, r *agentrun.Result, now time.Time) {
 	parseCodexLogFrom(f, offset, r, now)
 }
 
-// confinedRun runs a one-shot confined run of s in a temporary directory
-// for its files, and parses its output.
-func (c *Codex) confinedRun(ctx context.Context, s Spec, name string) (agentrun.Result, []byte, error) {
-	tmp, err := os.MkdirTemp("", "factory-codex-"+name+"-")
-	if err != nil {
-		return agentrun.Result{}, nil, err
-	}
-	defer os.RemoveAll(tmp)
-	schema, err := schemaFile(s, filepath.Join(tmp, name+".schema.json"))
-	if err != nil {
-		return agentrun.Result{}, nil, err
-	}
-	cmd := sh.Command(ctx, c.bin(), c.Args(s, s.Prompt, schema)...)
-	cmd.Dir = s.Dir
-	var out bytes.Buffer
-	cmd.Stdout, cmd.Stderr = &out, &out
-	runErr := cmd.Run()
-	var r agentrun.Result
-	parseCodexLog(bytes.NewReader(out.Bytes()), &r, time.Now())
-	if runErr != nil && ctx.Err() != nil {
-		runErr = fmt.Errorf("%w: %w", ctx.Err(), runErr)
-	}
-	return r, out.Bytes(), runErr
-}
-
-// Ask runs a one-shot confined prompt, which may only read.
-func (c *Codex) Ask(ctx context.Context, dir, model, prompt, schema string) (string, error) {
+func (c *Codex) Ask(ctx context.Context, q Query) (string, error) {
 	ctx, cancel := context.WithTimeout(ctx, 10*time.Minute)
 	defer cancel()
-	s := Spec{Dir: dir, Model: model, Prompt: prompt, Confined: true, JSONSchema: schema}
-	r, out, err := c.confinedRun(ctx, s, "ask")
-	if err != nil || r.IsError {
-		switch {
-		case err != nil && r.Text != "":
-			err = fmt.Errorf("%w: %s", err, r.Text)
-		case err == nil && r.Text != "":
-			err = errors.New(r.Text)
-		case err == nil:
-			err = errors.New("codex reported an error with no text")
+	s := q.spec()
+	var schema string
+	if q.JSONSchema != "" {
+		tmp, err := os.MkdirTemp("", "factory-codex-ask-")
+		if err != nil {
+			return "", err
 		}
-		return "", &sh.Error{Cmd: "codex exec (helper)", Err: err, Stderr: string(out)}
-	}
-	if schema != "" {
-		if r.Structured == nil {
-			return "", fmt.Errorf("codex helper: no structured output: %s", r.Text)
+		defer os.RemoveAll(tmp)
+		schema, err = schemaFile(s, filepath.Join(tmp, "ask.schema.json"))
+		if err != nil {
+			return "", err
 		}
-		return string(r.Structured), nil
 	}
-	return strings.TrimSpace(r.Text), nil
+	cmd := sh.Command(ctx, c.bin(), c.Args(s, q.Prompt, schema)...)
+	return q.run(ctx, cmd, "codex exec (helper)", func(in io.Reader, r *agentrun.Result) {
+		parseCodexLog(in, r, time.Now())
+	})
 }
 
-// Probe sends s.Model a one-word prompt from an empty directory, in a
-// confined run. A request the usage limit rejects costs nothing; one it
-// accepts is a single short turn. It runs on the host,
-// signed in as the confined runs are.
-func (c *Codex) Probe(ctx context.Context, s Spec) (agentrun.Result, error) {
-	ctx, cancel := context.WithTimeout(ctx, 2*time.Minute)
-	defer cancel()
-	dir, err := os.MkdirTemp("", "factory-probe-")
-	if err != nil {
-		return agentrun.Result{}, err
-	}
-	defer os.RemoveAll(dir)
-	r, out, err := c.confinedRun(ctx, Spec{Dir: dir, Model: s.Model, Prompt: "Reply with OK.", Confined: true}, "probe")
-	if _, limited := errors.AsType[*agentrun.LimitError](r.Err); limited {
-		return r, nil
-	}
-	if err != nil || r.IsError {
-		if err == nil {
-			err = errors.New(r.Text)
-		}
-		return r, &sh.Error{Cmd: "codex exec (limit probe)", Err: err, Stderr: string(out)}
-	}
-	return r, nil
+func (c *Codex) Probe(ctx context.Context, s Spec) error {
+	return probe(ctx, c, s.Model, 2*time.Minute)
 }
 
 // codexEvent is a line of codex exec --json.
@@ -550,15 +505,19 @@ func parseCodexLogFrom(in io.Reader, offset int64, r *agentrun.Result, now time.
 			return
 		}
 		l.event(e, r)
-	}, func() { l.text, l.failed, l.turned, l.since = "", "", false, nil })
+	}, func() {
+		l.text, l.failed, l.turned, l.since = "", "", false, nil
+		r.SessionID = ""
+	})
 
 	r.Usage = l.used()
 	r.IsError = l.failed != ""
-	r.Text, r.Structured = l.text, nil
-	if l.failed != "" && l.text == "" {
-		r.Text = l.failed
-	}
-	if l.turned && l.failed == "" {
+	r.Text, r.Structured = "", nil
+	switch {
+	case l.failed != "":
+		r.Text = cmp.Or(l.text, l.failed)
+	case l.turned:
+		r.Text = l.text
 		r.Structured = typedResult(l.text)
 	}
 	var errs []error
@@ -724,7 +683,7 @@ func StrictSchema(schema string) (string, error) {
 	if err := json.Unmarshal([]byte(schema), &v); err != nil {
 		return "", fmt.Errorf("result schema: %w", err)
 	}
-	b, err := json.Marshal(strict(v))
+	b, err := jsonv2.Marshal(strict(v), jsonv2.Deterministic(true))
 	if err != nil {
 		return "", err
 	}
@@ -768,21 +727,26 @@ func strict(v any) any {
 			}
 		}
 	}
-	names := make([]string, 0, len(props))
 	for name, sub := range props {
 		sub = strict(sub)
 		if !required[name] {
 			sub = nullable(sub)
 		}
 		props[name] = sub
-		names = append(names, name)
 	}
-	slices.Sort(names)
-	all := make([]any, len(names))
-	for i, n := range names {
-		all[i] = n
+	// Strict output follows property order. If "base_fails" precedes
+	// "kind", starting with {"kind":...} rules out a done result.
+	var names []string
+	kind, _ := props["kind"].(map[string]any)
+	if enum, _ := kind["enum"].([]any); required["kind"] && len(enum) == 1 {
+		delete(props, "kind")
+		s["properties"] = struct {
+			Kind   any            `json:"kind"`
+			Fields map[string]any `json:",embed"`
+		}{kind, props}
+		names = append(names, "kind")
 	}
-	s["required"] = all
+	s["required"] = append(names, slices.Sorted(maps.Keys(props))...)
 	s["additionalProperties"] = false
 	return s
 }

@@ -150,7 +150,7 @@ func (p *proc) wait() {
 	if !p.groupStopped || !p.removed {
 		res.Err = errors.Join(res.Err, agentrun.ErrCleanup)
 	}
-	if res.SessionID == "" {
+	if res.SessionID == "" && !reviews(p.spec) {
 		res.SessionID = p.spec.SessionID
 	}
 	p.mu.Lock()
@@ -171,12 +171,7 @@ func (p *proc) Wait() agentrun.Result { <-p.done; return p.res }
 func (p *proc) PID() int              { return p.cmd.Process.Pid }
 
 func terminateGroup(pgid int) error {
-	if err := signalGroup(pgid, syscall.SIGKILL); err != nil {
-		return err
-	}
-	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
-	defer cancel()
-	return waitGroup(ctx, pgid)
+	return stopGroup(context.Background(), pgid, syscall.SIGKILL, 2*time.Second)
 }
 
 func (p *proc) removePID() {

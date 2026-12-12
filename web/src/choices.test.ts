@@ -19,7 +19,6 @@ test("selected", async (t) => {
     ["the lead's own words", "own", "A", "text", "own"],
     ["no recommendation, words allowed", "", "", "text", "own"],
     ["no recommendation, no words", undefined, "", "none", ""],
-    ["no recommendation, handed on", undefined, "", () => {}, ""],
   ];
   for (const [name, value, pick, own, want] of cases) {
     await t.test(name, () => assert.equal(selected(value, pick, own), want));
@@ -69,17 +68,6 @@ test("Choices takes the lead's words for Something else", (t) => {
   flushSync();
   assert.deepEqual(radios(target).map((r) => r.checked), [false, false, true]);
   assert.ok(target.querySelector("textarea"));
-});
-
-test("Choices hands Something else on without a text box", (t) => {
-  let opened = 0;
-  const target = mountChoices(t, () => opened++);
-  assert.equal(radios(target).length, 2);
-  target.querySelector<HTMLButtonElement>("button.option")!.click();
-  flushSync();
-  assert.equal(opened, 1);
-  assert.deepEqual(radios(target).map((r) => r.checked), [true, false]);
-  assert.equal(target.querySelector("textarea"), null);
 });
 
 test.after(() => window.close());

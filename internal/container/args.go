@@ -740,42 +740,51 @@ func AgentArgs(a Agent) ([]string, error) {
 	return append(args, a.Cmd...), nil
 }
 
-// ReviewReport is where a review run's built-in code review leaves its
-// report, beside the run's other inputs.
-const ReviewReport = InputDir + "/review-report"
+// A provider that writes its own report writes ReviewDraft. Only a
+// successful review publishes ReviewReport for the skill and its repairs.
+const (
+	ReviewReport = InputDir + "/review-report"
+	ReviewDraft  = ReviewReport + ".part"
+	// ReviewStarted and ReviewReady delimit the built-in's events in the
+	// shared run log. Only the skill can supply a verdict or repair session.
+	ReviewStarted = "factory: starting built-in review"
+	ReviewReady   = "factory: starting review-pr"
+)
 
-// AfterReview is cmd, run once review, a provider's built-in code review,
-// has left its report in ReviewReport; review's own output goes to the run's
-// log as it comes, ahead of cmd's. With last set, review prints JSON lines and its report
-// is the last line holding last; without, review writes ReviewReport
-// itself. A report already there, from an earlier start of the run, is
-// kept. A review that fails, or leaves no report, ends the run.
-func AfterReview(review []string, last string, cmd ...string) []string {
-	return afterReview(ReviewReport, review, last, cmd...)
+// AfterReview runs cmd after the built-in review. For a streaming provider
+// filter is a jq program extracting a successful report from its JSON events.
+// Otherwise the provider writes ReviewDraft directly.
+func AfterReview(review []string, filter string, cmd ...string) []string {
+	return afterReview(ReviewReport, review, filter, cmd...)
 }
 
-func afterReview(report string, review []string, last string, cmd ...string) []string {
-	quoted := make([]string, len(review))
-	for i, a := range review {
-		quoted[i] = shQuote(a)
-	}
-	extract := ""
-	if last != "" {
-		extract = `grep -F ` + shQuote(last) + ` "$out" | tail -n 1 > "$f"` + "\n"
-	}
-	script := `f=` + shQuote(report) + `
-if [ ! -s "$f" ]; then
-  mkdir -p "${f%/*}" || exit
-  out="$f.log"
-  { ` + strings.Join(quoted, " ") + `; echo "$?" > "$f.rc"; } | tee "$out"
-  rc=$(cat "$f.rc" 2>/dev/null || echo 1)
-  rm -f "$f.rc"
-  if [ "$rc" -ne 0 ]; then rm -f "$f" "$out"; exit "$rc"; fi
-  ` + extract + `  rm -f "$out"
-  if [ ! -s "$f" ]; then echo "factory: the built-in review left no report" >&2; exit 1; fi
+func afterReview(report string, review []string, filter string, cmd ...string) []string {
+	const script = `set -eo pipefail
+f=$1 filter=$2 n=$3
+shift 3
+echo "` + ReviewStarted + `"
+if ! grep -qs '[^[:space:]]' "$f"; then
+  (
+    mkdir -p "${f%/*}"
+    trap 'rm -f "$f.part" "$f.log"' EXIT
+    rm -f "$f.part"
+    if [ -n "$filter" ]; then
+      "${@:1:n}" | tee "$f.log"
+      jq -nr "$filter" "$f.log" > "$f.part"
+    else
+      "${@:1:n}"
+    fi
+    if ! grep -q '[^[:space:]]' "$f.part" 2>/dev/null; then
+      echo "factory: the built-in review left no report" >&2
+      exit 1
+    fi
+    mv "$f.part" "$f"
+  )
 fi
+shift "$n"
+printf '\n%s\n' "` + ReviewReady + `"
 exec "$@"`
-	return append([]string{"sh", "-c", script, "sh"}, cmd...)
+	return slices.Concat([]string{"bash", "-c", script, "bash", report, filter, strconv.Itoa(len(review))}, review, cmd)
 }
 
 // NoReviewToResume is what a resumed review run prints, and ends on, when
@@ -788,12 +797,8 @@ const NoReviewToResume = "factory: no report from the built-in review, so no ski
 func ResumeAfterReview(cmd ...string) []string { return resumeAfterReview(ReviewReport, cmd...) }
 
 func resumeAfterReview(report string, cmd ...string) []string {
-	script := `[ -s ` + shQuote(report) + ` ] || { echo ` + shQuote(NoReviewToResume) + ` >&2; exit 1; }
+	const script = `grep -qs '[^[:space:]]' "$1" || { echo "$2" >&2; exit 1; }
+shift 2
 exec "$@"`
-	return append([]string{"sh", "-c", script, "sh"}, cmd...)
-}
-
-// shQuote is s as one shell word.
-func shQuote(s string) string {
-	return `'` + strings.ReplaceAll(s, `'`, `'"'"'`) + `'`
+	return append([]string{"sh", "-c", script, "sh", report, NoReviewToResume}, cmd...)
 }
