@@ -445,8 +445,8 @@
         {/if}
         {#if row}<MergeChecks {row} />{/if}
       </section>
-    {:else if view.bead.column === "queued" && view.bead.place}
-      <p class="status">#{view.bead.place} in the queue for {repo}</p>
+    {:else if view.bead.column === "queued" && onBoard?.column === "queued" && onBoard.place && !view.bead.waitsOn?.length}
+      <p class="status">#{onBoard.place} in the queue for {repo}</p>
     {/if}
   {/if}
 

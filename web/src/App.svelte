@@ -243,6 +243,7 @@
       const v = await board(AbortSignal.timeout(readTimeout));
       if (view && outdated(v, view)) return;
       view = v;
+      now = Date.now();
       marks = shownMarks(marks, readVersions);
       if (n === reads) failed = "";
     } catch (e) {
@@ -313,10 +314,16 @@
   const idleGoalsOf = (repos: typeof shown) =>
     repos.flatMap((r) => r.goals.filter((g) => r.idle?.includes(g.id)).map((goal) => ({ repo: r.name, goal })));
   const idleGoals = $derived(idleGoalsOf(found));
+  const merges = $derived(new Map(view?.repos.map((r) => [r.name, mergeLine(r, now)])));
+  const allMergeActions = $derived(shown.flatMap((r) =>
+    merges.get(r.name)?.attention.map((row) => ({ repo: r.name, row })) ?? [],
+  ));
+  const mergeActions = $derived(allMergeActions.filter(({ row }) => matches(row, search)));
   const needsYouCount = $derived(needsYou.length + idleGoals.length);
   // The tab counts everything that needs the lead, whatever the search hides.
   const allNeedsYouCount = $derived(
-    shown.reduce((n, r) => n + r.beads.filter((b) => b.column === "needs-you").length, 0) + idleGoalsOf(shown).length,
+    shown.reduce((n, r) => n + r.beads.filter((b) => b.column === "needs-you").length, 0)
+      + idleGoalsOf(shown).length + allMergeActions.length,
   );
   $effect(() => {
     document.title = boardTitle(allNeedsYouCount);
@@ -337,7 +344,6 @@
     say(res.message ?? res.error ?? "", !!res.error);
     if (!res.error) load();
   }
-  const merges = $derived(new Map(view?.repos.map((r) => [r.name, mergeLine(r, now)])));
   const networks = $derived(shown.map((r) => ({ repo: r.name, ...dependencies(r.beads) })));
   const graphs = $derived(networks.flatMap(({ repo, nodes, groups }) => {
     const matched = matchingGroups(groups, search);
@@ -350,6 +356,7 @@
     return line && r.beads.some((b) => b.atMerge) ? [line] : [];
   }));
   const mergeCount = $derived(found.reduce((n, r) => n + r.beads.filter((b) => b.atMerge).length, 0));
+  const uncertain = $derived(lines.find((l) => l.stale || l.held.length || l.pending.length));
   function mergeOrder({ repo, bead }: Item) {
     return merges.get(repo)?.byID.get(bead.id)?.row?.place ?? Number.MAX_SAFE_INTEGER;
   }
@@ -588,6 +595,7 @@
   {#if !view}
     {#each { length: 3 } as _, i (i)}<div class="bead skeleton" aria-hidden="true"></div>{/each}
   {:else}
+    {#if mergeActions.length}{@render mergeRequests()}{/if}
     {#each needsYou as it (markKey(it.repo, it.bead.id))}{@render youCard(it)}{/each}
     {#each idleGoals as it (it.repo + "/" + it.goal.id)}
       {@const confirming = answeringGoal[it.repo + "/" + it.goal.id]}
@@ -605,6 +613,27 @@
       </div>
     {/each}
   {/if}
+{/snippet}
+
+{#snippet mergeRequests()}
+  <div class="merge-requests">
+    {#if mergeActions.length > 1}
+      <button onclick={() => setStage(null, "merge")}>
+        <Icon name="merge" size={18} />
+        <strong>{mergeActions.length} PRs need your attention</strong>
+        <span>Review merge lines</span>
+        <Icon name="right" />
+      </button>
+    {:else}
+      {@const {repo, row} = mergeActions[0]}
+      <button onclick={() => showContext("merge", repo, row.id)}>
+        <Icon name="merge" size={18} />
+        <strong>{row.next}</strong>
+        <span>{repo} {row.pr} · {row.title}</span>
+        <Icon name="right" />
+      </button>
+    {/if}
+  </div>
 {/snippet}
 
 {#snippet stageCards(stage: Stage)}
@@ -653,7 +682,7 @@
   <h2>
     <Icon name={col} size={19} />
     {title}
-    {#if view}<span class="count">{col === "needs-you" ? needsYouCount : counts[col]}</span>{/if}
+    {#if view}<span class="count">{col === "needs-you" ? needsYouCount + mergeActions.length : counts[col]}</span>{/if}
     {#if col === "done"}<span class="sub">Last 7 days</span>{/if}
   </h2>
 {/snippet}
@@ -751,10 +780,13 @@
           Dependencies
           {#if view}<span class="count">{waitingCount}<span class="sr"> waiting</span></span>{/if}
         </Button>
-        <Button class="stage-btn" aria-pressed={page === "merge"} disabled={!view} onclick={() => setStage(null, "merge")}>
-          <Icon name="merge" />
+        <Button class={["stage-btn", { attention: mergeActions.length }]} aria-pressed={page === "merge"} disabled={!view} onclick={() => setStage(null, "merge")}>
+          <Icon name={mergeActions.length ? "alarm" : "merge"} />
           Merge line
           {#if view}<span class="count">{mergeCount}</span>{/if}
+          {#if mergeActions.length}
+            <span class="sr">{mergeActions.length} {mergeActions.length === 1 ? "needs" : "need"} your attention</span>
+          {/if}
         </Button>
       </div>
     </nav>
@@ -853,7 +885,15 @@
       {:else}
         {#if !searching || needsYouCount}
           <section class="col you" aria-label={columnLabels["needs-you"]} bind:this={decisionsEl}>
-            {#if clear}
+            {#if clear && mergeActions.length}
+              {@render mergeRequests()}
+            {:else if clear && uncertain}
+              <div class="all-clear uncertain">
+                <Icon name="later" size={18} />
+                <strong>{uncertain.stale ? "Merge status may be out of date" : uncertain.held.length ? "Merge line on hold" : "Awaiting a merge update"}</strong>
+                <Button class="inline-link" onclick={() => showContext("merge", uncertain.repo)}>View {uncertain.repo} merge line</Button>
+              </div>
+            {:else if clear}
               <div class="all-clear">
                 <Icon name="done" size={18} />
                 <strong>Nothing needs you</strong>

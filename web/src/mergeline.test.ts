@@ -101,3 +101,15 @@ test("the header says whether auto-merge and GitHub's queue are on", () => {
   assert.match(lineHeader(snap({ autoMerge: false })), /^Auto-merge off · Updated /);
   assert.match(lineHeader(snap({ mergeQueue: true })), /^Auto-merge on · GitHub merge queue · Updated /);
 });
+
+test("only current PRs that actually need the lead are called out", () => {
+  const s = snap({ autoMerge: false, mergeQueue: true, line: [
+    pr("ready", 1, { next: "ready" }), pr("needs", 2, { next: "lead" }),
+    pr("old", 3, { next: "ready" }), pr("queued", 4, { next: "queue" }),
+  ] });
+  const beads = [bead("ready"), bead("needs"), bead("queued"), bead("old", false)];
+  const data = mergeLine(repo(beads, s), t0)!;
+  assert.deepEqual(data.attention.map((r) => r.id), ["ready", "needs"]);
+  assert.deepEqual(mergeLine(repo(beads, s), t0 + 600_000)!.attention, []);
+  assert.deepEqual(mergeLine(repo(beads, { ...s, held: ["x"] }), t0)!.attention, []);
+});

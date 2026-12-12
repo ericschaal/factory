@@ -344,3 +344,32 @@ test("viewing all blockers from the board focuses the matching node", async (t) 
   assert.equal((document.activeElement as HTMLElement)?.dataset.key, "alpha/waiting");
   assert.equal(document.querySelector(".panel"), null);
 });
+
+for (const state of ["current", "stale", "held", "missing"]) {
+  test(`a ${state} merge update gives an accurate overview with no planning decisions`, async (t) => {
+    location.hash = "#key=test";
+    const repo = pickerRepos[0];
+    const b = { ...repo.beads[0], column: "building", atMerge: true, stage: "merge" as const, signal: "Merging" };
+    const time = new Date(Date.now() - (state === "stale" ? 600_000 : 0)).toISOString();
+    const row = { id: b.id, title: b.title, pr: 13, url: "https://github.com/acme/alpha/pull/13", approved: true,
+      main: "current" as const, ci: "pass" as const, next: state === "held" ? "held" as const : "ready" as const };
+    const line = state === "missing" ? undefined : {
+      v: 1, time, autoMerge: false, mergeQueue: false, held: state === "held" ? ["x"] : [], line: [row], outside: [],
+    };
+    await showBoard(t, [{ ...repo, beads: [b], line }]);
+    const alert = document.querySelector(".you")!;
+    assert.doesNotMatch(alert.textContent!, /Nothing needs you/);
+    if (state === "current") {
+      assert.match(alert.textContent!, /Ready for manual merge/);
+      assert.equal(document.title, "(1) Factory board");
+      flushSync(() => alert.querySelector("button")!.click());
+      await setImmediate();
+      assert.equal(document.querySelector(".next a")!.getAttribute("href"), row.url);
+      assert.equal((document.activeElement as HTMLElement)?.dataset.key, "alpha/alpha-card");
+    } else {
+      assert.doesNotMatch(alert.textContent!, /Ready for manual merge/);
+      assert.equal(document.title, "Factory board");
+      assert.match(alert.textContent!, state === "held" ? /on hold/ : state === "stale" ? /out of date/ : /Awaiting/);
+    }
+  });
+}

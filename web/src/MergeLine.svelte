@@ -46,7 +46,10 @@
       {#if !current}
         <span>From the previous update</span>
       {:else}
-        <span class={row.tone}>{row.next}</span>
+        <span class={data.stale ? "past" : row.tone}>{data.stale ? `Last reported · ${row.next}` : row.next}</span>
+        {#if data.attention.includes(row) && row.action === "ready"}
+          <a href={row.url} target="_blank" rel="noreferrer">Open {row.pr} on GitHub<Icon name="external" size={14} /></a>
+        {/if}
         {#if row.reason}<span class="reason">{row.reason}</span>{/if}
         {#if row.waitingFor && head}
           <button type="button" class="blocker" onclick={() => onopen(head.id)}>{head.title || head.id}<Icon name="right" size={14} /></button>
@@ -73,20 +76,20 @@
       <div>
         <strong>Merge line on hold</strong>
         <p>The dispatcher couldn’t check
-          {#each data.held as id, i (id)}{#if i}, {/if}<button type="button" onclick={() => onopen(id)}>{id}</button>{/each}.
+          {#each data.held as id, i (id)}{i ? ", " : ""}<button type="button" onclick={() => onopen(id)}>{id}</button>{/each}.
           The whole line waits until it can.</p>
       </div>
     </div>
   {/if}
   {#if data.line.length}
-    <ol aria-label="Merge order">{#each data.line as row (row.id)}{@render item(row)}{/each}</ol>
+    <ol aria-label="Merge order" class:paused={data.stale || data.held.length}>{#each data.line as row (row.id)}{@render item(row)}{/each}</ol>
   {/if}
   {#if data.outside.length}
     <h4>Outside the line <span>These PRs don’t block the line.</span></h4>
     <ul>{#each data.outside as row (row.id)}{@render item(row)}{/each}</ul>
   {/if}
   {#if data.pending.length}
-    <h4>Awaiting an update <span>The dispatcher hasn’t reported a place for these yet.</span></h4>
+    <h4>Awaiting an update <span>No position has been reported yet.</span></h4>
     <ul>
       {#each data.pending as bead (bead.id)}
         <li class:hit={search.trim() && matches(bead, search)} class:selected={opened === bead.id}>
@@ -117,11 +120,11 @@
   ol, ul { padding: 0; list-style: none; }
   li { border-top: 1px solid var(--subtle); display: grid; align-items: start; grid-template-columns: 28px minmax(0, 1fr) minmax(0, 33%); gap: var(--space-4) var(--space-7); padding: var(--space-8); }
   li:last-child { border-end-start-radius: var(--radius-l); border-end-end-radius: var(--radius-l); }
-  li.hit, li.selected { background: var(--tint); }
+  li.hit, li.selected, li:has([data-key]:focus) { background: var(--tint); }
   li.selected { box-shadow: var(--shadow-selected); }
   .place, .aside-icon { width: 28px; height: 28px; display: grid; place-items: center; border-radius: var(--radius-pill); color: var(--muted); font-weight: 600; font-variant-numeric: tabular-nums; }
   .place { background: var(--subtle); }
-  li:first-child .place { background: var(--accent); color: var(--on-solid); }
+  ol:not(.paused) li:first-child .place { background: var(--accent); color: var(--on-solid); }
   .work, .next { display: flex; flex-direction: column; align-items: flex-start; gap: var(--space-3); }
   .title { display: flex; align-items: baseline; gap: var(--space-2) var(--space-5); flex-wrap: wrap; }
   button, a { cursor: pointer; font: inherit; color: inherit; text-align: start; border: 0; padding: 0; background: none; overflow-wrap: anywhere; text-underline-offset: 3px; }

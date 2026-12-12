@@ -10,6 +10,7 @@ export type Row = {
   place?: number;
   checks: Check[];
   next: string;
+  action: LineRow["next"];
   reason?: string;
   waitingFor?: LineRow;
   tone: Tone;
@@ -71,7 +72,7 @@ export function lineRows(s: LineSnapshot) {
   function row(r: LineRow, place?: number): Row {
     return {
       id: r.id, title: r.title, pr: `#${r.pr}`, url: r.url, place,
-      checks: checks(r), reason: r.next === "outside" ? r.reason : undefined,
+      action: r.next, checks: checks(r), reason: r.next === "outside" ? r.reason : undefined,
       ...decision(r, s.line[0]),
     };
   }
@@ -117,11 +118,14 @@ export function mergeLine({ name, line: snapshot, beads }: RepoBeads, now: numbe
     byID.set(bead.id, { row, stale, held });
   }
   const head = line[0];
+  const attention = stale || held.length ? [] : line.filter((row) =>
+    byID.get(row.id)?.row && (row.action === "ready" || row.action === "lead"),
+  );
   const summary = stale ?? (held.length ? "Line on hold"
     : head && byID.get(head.id)?.row ? `${head.pr} · ${mergeSignal(byID.get(head.id))}`
     : !line.length && outside.length ? "No PRs in line"
     : "Awaiting merge update");
-  return { repo: name, snapshot, line, outside, pending, byID, stale, held, summary };
+  return { repo: name, snapshot, line, outside, pending, byID, stale, held, summary, attention };
 }
 
 export type MergeLineData = NonNullable<ReturnType<typeof mergeLine>>;
