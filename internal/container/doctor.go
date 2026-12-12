@@ -55,8 +55,9 @@ func Doctor(ctx context.Context, d Docker, goos string, w io.Writer) bool {
 	if _, err := d.Output(ctx, "info", "--format", "{{.ServerVersion}}"); err != nil {
 		return failed("docker answers: %v", err)
 	}
-	dctx, _ := d.Output(ctx, "context", "show")
-	line(OK, "docker answers (context %s)", strings.TrimSpace(string(dctx)))
+	outContext, _ := d.Output(ctx, "context", "show")
+	dockerContext := strings.TrimSpace(string(outContext))
+	line(OK, "docker answers (context %s)", dockerContext)
 	if err := d.NetworkEnsure(ctx, Network); err != nil {
 		line(Fail, "network %s: %v", Network, err)
 		return false
@@ -140,10 +141,39 @@ func Doctor(ctx context.Context, d Docker, goos string, w io.Writer) bool {
 		line(c.Status(), "%s %s:%d %s", c.What, c.Host, c.Port, got)
 	}
 	if !Passed(checks) {
-		fmt.Fprintln(w, fix(goos))
+		fmt.Fprintln(w, probeFix(goos, dockerContext, checks))
 		return false
 	}
 	return true
+}
+
+func probeFix(goos, dockerContext string, checks []Check) string {
+	if goos != "darwin" || dockerContext != "colima-factory" {
+		return fix(goos)
+	}
+	var host string
+	for _, c := range checks {
+		if !c.blocksRun() {
+			continue
+		}
+		if !c.Known || !c.Reach || net.ParseIP(c.Host) != nil {
+			return fix(goos)
+		}
+		host = c.Host
+	}
+	if host == "" {
+		return fix(goos)
+	}
+	return fmt.Sprintf(`
+The IP check passed. Check whether the factory VM can resolve %[1]s.
+
+  colima ssh --profile factory -- getent hosts %[1]s
+  colima ssh --profile factory -- systemctl --no-pager status dnsmasq
+  colima ssh --profile factory -- ip -4 addr show eth0
+
+If dnsmasq tried to bind an old eth0 address, check for a pending
+dnsmasq upgrade. Colima 0.10.3 can skip DNS setup in that case.
+See https://github.com/abiosoft/colima/issues/1611`, host)
 }
 
 // allOpen reports whether the probe output shows every target reached.
@@ -180,7 +210,9 @@ func fix(goos string) string {
 	if goos == "darwin" {
 		return `
 Run agents in the factory's Colima profile, whose VM firewall keeps
-containers off the Mac and the local network:
+containers off the Mac and the local network. If the profile is running,
+wait for its jobs to finish and run "colima stop factory" first. Colima
+reads the new settings at startup.
 
   mkdir -p ~/.factory/mirrors ~/.colima/factory
   factory doctor --colima-yaml > ~/.colima/factory/colima.yaml

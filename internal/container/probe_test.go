@@ -152,8 +152,40 @@ func TestFirewall(t *testing.T) {
 	}
 }
 
+func TestProbeFix(t *testing.T) {
+	const byName = "open 1.1.1.1 443\nclosed github.com 443\n"
+	checks := Judge(Web(), "", byName)
+	checks = append(checks, Check{Known: true}) // nothing known to listen
+	checks = append(checks, Judge(Web(), "", byName)...)
+	if Passed(checks) {
+		t.Fatal("doctor accepted a failed probe")
+	}
+	got := probeFix("darwin", "colima-factory", checks)
+	if !strings.Contains(got, "colima ssh --profile factory -- getent hosts github.com") ||
+		strings.Contains(got, "--colima-yaml") {
+		t.Errorf("want VM lookup without replacing the profile, got %s", got)
+	}
+	if got := probeFix("darwin", "desktop-linux", checks); got != fix("darwin") {
+		t.Errorf("want profile setup on a different context, got %s", got)
+	}
+	for name, other := range map[string]Check{
+		"offline":             {Target: Target{Host: "1.1.1.1", Reach: true}, Known: true},
+		"missing answer":      {Target: Target{Host: "github.com", Reach: true}},
+		"unverified listener": {Target: Target{Listener: true}, Known: true},
+		"LAN reachable":       {Target: Target{Host: "192.168.1.1"}, Known: true, Reached: true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			if got := probeFix("darwin", "colima-factory", append(checks, other)); got != fix("darwin") {
+				t.Errorf("want profile setup on mixed failures, got %s", got)
+			}
+		})
+	}
+}
+
 func TestFix(t *testing.T) {
-	if mac := fix("darwin"); !strings.Contains(mac, "colima start factory") {
+	mac := fix("darwin")
+	before, after, _ := strings.Cut(mac, "factory doctor --colima-yaml")
+	if !strings.Contains(before, "colima stop factory") || !strings.Contains(after, "colima start factory") {
 		t.Errorf("darwin fix: %s", mac)
 	}
 	if linux := fix("linux"); !strings.Contains(linux, "iptables -I DOCKER-USER") {

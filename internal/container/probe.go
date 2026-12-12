@@ -116,11 +116,16 @@ func (c Check) Status() Status {
 	return Unverified
 }
 
+func (c Check) blocksRun() bool {
+	s := c.Status()
+	return s == Fail || (s == Unverified && c.Listener)
+}
+
 // Passed reports whether the runtime is safe by checks: nothing failed, and
 // every listener check is verified.
 func Passed(checks []Check) bool {
 	for _, c := range checks {
-		if s := c.Status(); s == Fail || (s == Unverified && c.Listener) {
+		if c.blocksRun() {
 			return false
 		}
 	}
