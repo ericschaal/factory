@@ -615,8 +615,9 @@ var limitRE = regexp.MustCompile(`(?i)(usage limit|rate limit|hit your (?:[\w-]+
 func isLimit(s string) bool { return limitRE.MatchString(s) }
 
 var (
-	unixRE  = regexp.MustCompile(`\|(\d{10})\b`)
-	clockRE = regexp.MustCompile(`(?i)resets?\s+(?:at\s+)?(\d{1,2})(?::(\d{2}))?\s*(am|pm)?`)
+	unixRE   = regexp.MustCompile(`\|(\d{10})\b`)
+	accessRE = regexp.MustCompile(`regain access on (\d{4}-\d{2}-\d{2} at \d{2}:\d{2}) UTC\b`)
+	clockRE  = regexp.MustCompile(`(?i)resets?\s+(?:at\s+)?(\d{1,2})(?::(\d{2}))?\s*(am|pm)?`)
 )
 
 // limitReset reads the reset time from a limit message of Claude Code, zero
@@ -625,6 +626,11 @@ func limitReset(s string, now time.Time) time.Time {
 	if m := unixRE.FindStringSubmatch(s); m != nil {
 		n, _ := strconv.ParseInt(m[1], 10, 64)
 		return time.Unix(n, 0)
+	}
+	if m := accessRE.FindStringSubmatch(s); m != nil {
+		if t, err := time.Parse("2006-01-02 at 15:04", m[1]); err == nil {
+			return t
+		}
 	}
 	m := clockRE.FindStringSubmatch(s)
 	if m == nil {

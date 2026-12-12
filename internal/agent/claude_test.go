@@ -189,6 +189,13 @@ func TestParseLogUsage(t *testing.T) {
 
 func TestLimitReset(t *testing.T) {
 	now := time.Date(2026, 12, 1, 14, 0, 0, 0, time.Local)
+	const message = "API Error: 400 You have reached your specified API usage limits. You will regain access on 2027-01-01 at 00:00 UTC."
+	if got := limitReset(message, now); !isLimit(message) || !got.Equal(time.Date(2027, 1, 1, 0, 0, 0, 0, time.UTC)) {
+		t.Errorf("API usage reset = %v, want the UTC date supplied by Claude", got)
+	}
+	if got := limitReset(strings.Replace(message, "UTC", "PST", 1), now); !got.IsZero() {
+		t.Errorf("guessed a UTC date for a different time zone: %v", got)
+	}
 	if got := limitReset("You've hit your limit · resets 5pm", now); got.Hour() != 17 || got.Day() != 1 {
 		t.Errorf("5pm: %v", got)
 	}
