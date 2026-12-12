@@ -14,8 +14,8 @@ import (
 	"github.com/ericschaal/factory/internal/container"
 )
 
-// A container run with Review starts with the provider's built-in review of
-// that commit; a resume does not, and goes ahead only once it has reported.
+// Each provider must review the changes since the base, including on a
+// re-review where the base is the last head the reviewer saw.
 func TestReviewFirst(t *testing.T) {
 	args := map[string]func(Spec) ([]string, error){
 		"claude": func(s Spec) ([]string, error) { return (&Claude{}).ContainerArgs(s, testName) },
@@ -23,7 +23,7 @@ func TestReviewFirst(t *testing.T) {
 		"agy":    func(s Spec) ([]string, error) { return (&Agy{}).ContainerArgs(s, testName, "go") },
 	}
 	review := map[string]string{
-		"claude": "/code-review high abc123",
+		"claude": "/code-review high abc123...HEAD",
 		"codex":  "review --base abc123 -o " + container.ReviewDraft,
 		"agy":    "-p=/review-agent Review the changes from commit abc123 to HEAD",
 	}

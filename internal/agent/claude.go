@@ -277,7 +277,8 @@ func claudeReview(s Spec) []string {
 	if s.Effort != "" {
 		cmd = append(cmd, "--effort", s.Effort)
 	}
-	return append(cmd, "--", "/code-review high "+s.Review)
+	// A bare SHA asks Claude to review that commit itself.
+	return append(cmd, "--", "/code-review high "+s.Review+"...HEAD")
 }
 
 // claudeAuth mounts c's sign-in volume read-only where claudeCmd reads it.
