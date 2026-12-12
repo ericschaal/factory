@@ -74,6 +74,47 @@ const pickerRepos = ["alpha", "beta"].map((name) => ({
   ],
 }));
 
+test("stage navigation starts at the top and clearing the filter keeps the current stage", async (t) => {
+  location.hash = "#key=test";
+  Object.defineProperty(globalThis, "EventSource", { configurable: true, value: class { close() {} } });
+  Object.defineProperty(globalThis, "history", { configurable: true, value: window.history });
+  t.after(() => Reflect.deleteProperty(globalThis, "history"));
+  const repo = pickerRepos[0];
+  t.mock.method(globalThis, "fetch", async () => Response.json({
+    version: 1, revision: 1, columns: [], repos: [{ ...repo, beads: [
+      ...repo.beads,
+      { ...repo.beads[0], id: "finished", column: "done", title: "Fixed yesterday" },
+    ] }],
+  }));
+  const app = mount(App, { target: document.body });
+  t.after(() => unmount(app));
+  flushSync();
+  await setImmediate();
+
+  const button = (text: string) => Array.from(document.querySelectorAll("nav button")).find((b) => b.textContent?.includes(text))!;
+  const board = document.querySelector("main")!;
+  board.scrollTop = 500;
+  flushSync(() => button("Done").click());
+  assert.equal(board.scrollTop, 0);
+  assert.equal(button("Done").getAttribute("aria-pressed"), "true");
+  assert.match(location.hash, /stage=done/);
+  assert.match(board.textContent!, /Fixed yesterday/);
+
+  const input = document.querySelector<HTMLInputElement>('input[type="search"]')!;
+  input.value = "missing";
+  flushSync(() => input.dispatchEvent(new Event("input")));
+  assert.doesNotMatch(board.textContent!, /Fixed yesterday/);
+  flushSync(() => document.querySelector<HTMLButtonElement>('[aria-label="Clear filter"]')!.click());
+  assert.equal(document.activeElement, input);
+  assert.equal(input.value, "");
+  assert.match(board.textContent!, /Fixed yesterday/);
+
+  flushSync(() => button("Overview").click());
+  assert.equal(button("Overview").getAttribute("aria-pressed"), "true");
+  assert.doesNotMatch(location.hash, /stage=/);
+  assert.doesNotMatch(board.textContent!, /Fixed yesterday/);
+});
+
 for (const count of [1, 2]) {
   test(`the header repo picker with ${count} configured repos`, async (t) => {
     location.hash = count === 2 ? "#key=test&repo=alpha" : "#key=test";
@@ -106,7 +147,7 @@ for (const count of [1, 2]) {
     assert.equal(picker.parentElement?.nextElementSibling, header.querySelector(".goals"));
     assert.equal(picker.closest(".header-right"), null);
     assert.equal(picker.getAttribute("aria-label"), "Show repo");
-    assert.deepEqual(Array.from(picker.options, (option) => option.text), ["All", "alpha", "beta"]);
+    assert.deepEqual(Array.from(picker.options, (option) => option.text), ["All repos", "alpha", "beta"]);
     assert.equal(picker.value, "alpha");
     assert.doesNotMatch(document.body.textContent!, /Card from beta/);
 

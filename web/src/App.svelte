@@ -1,6 +1,7 @@
 <script lang="ts">
   import Button from "./Button.svelte";
   import Confirm from "./Confirm.svelte";
+  import Icon from "./Icon.svelte";
   import { onDestroy, onMount, tick, untrack } from "svelte";
   import { answerGoal, board, dropMany, key, type Bead, type Goal, type Result, type View } from "./api";
   import {
@@ -33,12 +34,7 @@
   import { format, parse, type Stage } from "./route";
   type Item = { repo: string; bead: Bead };
 
-  const flowCols: { col: Exclude<Stage, "later">; sub?: string }[] = [
-    { col: "shaping" },
-    { col: "queued" },
-    { col: "building" },
-    { col: "done", sub: "last 7 days" },
-  ];
+  const stages: Stage[] = ["shaping", "queued", "building", "done", "later"];
 
   const initialRoute = parse(location.hash);
   let view = $state<View | null>(null);
@@ -69,6 +65,7 @@
   // A new search shows other beads, so an open bulk-drop confirmation closes.
   function setSearch(text: string) {
     search = text;
+    resetScroll();
     droppingStale = false;
   }
 
@@ -100,6 +97,15 @@
   // board, or that bead's card when it was drawn again since, or the board.
   let opener: { el: Element | null; key: string } | null = null;
   let boardEl = $state<HTMLElement>();
+  let railEl = $state<HTMLElement>();
+  let decisionsEl = $state<HTMLElement>();
+
+  function resetScroll(includeDecisions = true) {
+    if (boardEl) boardEl.scrollTop = 0;
+    if (railEl) railEl.scrollTop = 0;
+    if (includeDecisions && decisionsEl) decisionsEl.scrollTop = 0;
+  }
+
   let closing = false;
 
   function writeRoute(push = false) {
@@ -342,18 +348,16 @@
     };
   }
 
-  function pick(col: Stage) {
-    setStage(picked === col ? null : col);
-  }
-
   function setStage(stage: Stage | null) {
     picked = stage;
+    resetScroll(false);
     droppingStale = false;
     writeRoute();
   }
 
   function setRepo(name: string) {
     requestedRepo = name === "all" ? undefined : name;
+    resetScroll();
     droppingStale = false;
     writeRoute();
   }
@@ -486,231 +490,245 @@
 
 <svelte:window onkeydown={windowKey} />
 
-<header>
-  <div class="header-title">
-    <h1>Factory board</h1>
-    {#if view && many}
-      <select class="repo-picker" aria-label="Show repo" value={repo} onchange={(e) => setRepo(e.currentTarget.value)}>
-        <option value="all">All</option>
-        {#each view.repos as r (r.name)}<option value={r.name}>{r.name}</option>{/each}
-      </select>
-    {/if}
-  </div>
-  {#if !view && key && !failed}
-    <div class="goals" aria-hidden="true">
-      <span class="skeleton goal-skel"></span>
-      <span class="skeleton goal-skel short"></span>
-    </div>
-  {:else if goals.length}
-    <ul class="goals" aria-label="Goals">
-      {#each goals as g, i (g.id)}
-        <li class="goal" class:focus={i === 0} title={g.goal}>
-          {#if i === 0}<span class="focus-dot" aria-hidden="true"></span><span class="sr">Focus: </span>{/if}{g.id}
-        </li>
-      {/each}
-    </ul>
+{#snippet heading(col: Stage | "needs-you", title = columnLabels[col])}
+  <h2>
+    <Icon name={col} size={19} />
+    {title}
+    {#if view}<span class="count">{col === "needs-you" ? needsYouCount : counts[col]}</span>{/if}
+    {#if col === "done"}<span class="sub">Last 7 days</span>{/if}
+  </h2>
+{/snippet}
+
+<div class="workspace">
+  {#if view}
+    <Button class="skip" onclick={() => boardEl?.focus()}>Skip to board</Button>
   {/if}
-  <div class="header-right">
+  <header class="masthead">
+    <div class="header-title">
+      <h1>Factory board</h1>
+      {#if view && many}
+        <select class="repo-picker" aria-label="Show repo" value={repo} onchange={(e) => setRepo(e.currentTarget.value)}>
+          <option value="all">All repos</option>
+          {#each view.repos as r (r.name)}<option value={r.name}>{r.name}</option>{/each}
+        </select>
+        <Icon name="down" />
+      {/if}
+    </div>
+    {#if goals.length}
+      <ul class="goals" aria-label="Goals">
+        {#each goals as g, i (g.id)}
+          <li class="goal" class:focus={i === 0} title={g.goal}>
+            {#if i === 0}<span class="focus-dot"></span><span class="sr">Focus: </span>{/if}{g.id}
+          </li>
+        {/each}
+      </ul>
+    {/if}
     {#if key}
-      <input
-        class="search"
-        type="search"
-        placeholder="Filter by title or id  /"
-        aria-label="Filter cards by title or id"
-        aria-keyshortcuts="/"
-        bind:value={() => search, setSearch}
-        bind:this={searchEl}
-        onkeydown={searchKey}
-      />
+      <div class="header-right">
+        <div class="search">
+          <Icon name="search" size={18} />
+          <input
+            type="search"
+            name="filter"
+            autocomplete="off"
+            spellcheck="false"
+            placeholder="Filter by title or ID…"
+            aria-label="Filter cards by title or ID"
+            aria-keyshortcuts="/"
+            bind:value={() => search, setSearch}
+            bind:this={searchEl}
+            onkeydown={searchKey}
+          />
+          {#if search}
+            <Button variant="quiet" aria-label="Clear filter" onclick={() => { setSearch(""); searchEl?.focus(); }}>
+              <Icon name="close" />
+            </Button>
+          {:else}
+            <kbd aria-hidden="true">/</kbd>
+          {/if}
+        </div>
+        <span class="live" class:on={live} role="status"><span class="dot"></span>{connectionLabel(live, connected)}</span>
+      </div>
     {/if}
-    <span class="live" class:on={live}><span class="dot"></span>{connectionLabel(live, connected)}</span>
-  </div>
-</header>
+  </header>
 
-{#if !key}
-  <p class="empty">Open the link that <code>factory board</code> printed in your terminal: it carries the board's key.</p>
-{:else if failed && !view}
-  <div class="banner bad">
-    <span role="alert">Could not read the board: {failed}</span>
-    <button class="is-secondary" type="button" onclick={load}>Retry</button>
-  </div>
-{:else}
-  {#if failed}
+  {#if !key}
+    <main class="empty">
+      <h2>Open your board</h2>
+      <p>Use the link printed by <code>factory board</code> in your terminal. It includes the board’s key.</p>
+    </main>
+  {:else if failed && !view}
     <div class="banner bad">
-      <span role="alert">Could not read the board again: {failed}</span>
-      <button class="is-secondary" type="button" disabled={reading} onclick={load}>Retry</button>
+      <span role="alert">Could not read the board: {failed}</span>
+      <Button variant="secondary" onclick={load}>Retry</Button>
     </div>
-  {/if}
-  {#each shown.filter((r) => r.error) as r (r.name)}
-    <p class="banner bad">{r.name}: {r.error}</p>
-  {/each}
-  {#if note}
-    <div class="toast" class:bad={note.bad} transition:toastTransition>
-      <span role={note.bad ? "alert" : "status"}>{note.text}</span>
-      <Button variant="quiet" onclick={dismissNote} aria-label="Dismiss message">✕</Button>
-    </div>
-  {/if}
-
-  <nav class="strip" class:narrow={opened} aria-label="Pipeline">
-    <div class="flow">
-      {#each flowCols as s, i (s.col)}
-        {#if i > 0}<span class="arrow" aria-hidden="true">→</span>{/if}
+  {:else}
+    <nav class="strip" aria-label="Pipeline">
+      <Button class="stage-btn" aria-pressed={!picked} disabled={!view} onclick={() => setStage(null)}>
+        <Icon name="overview" />
+        Overview
+      </Button>
+      {#each stages as stage (stage)}
         <Button
-          class={["stage-btn", { active: picked === s.col }]}
-          aria-pressed={picked === s.col}
+          class={["stage-btn", { later: stage === "later" }]}
+          aria-pressed={picked === stage}
           disabled={!view}
-          onclick={() => pick(s.col)}
+          onclick={() => setStage(picked === stage ? null : stage)}
         >
-          <span class="stage-name">{columnLabels[s.col]}{#if s.sub} <span class="stage-sub">{s.sub}</span>{/if}</span>
+          <Icon name={stage} />
+          {columnLabels[stage]}
           {#if view}
-            <span class="stage-count">{counts[s.col]}</span>
+            <span class="count">{counts[stage]}</span>
           {:else}
             <span class="skeleton num-skel" aria-hidden="true"></span>
           {/if}
+          {#if stage === "done"}<span class="sub">Last 7 days</span>{/if}
         </Button>
       {/each}
-    </div>
-    <Button
-      class={["stage-btn later-btn", { active: picked === "later" }]}
-      aria-pressed={picked === "later"}
-      disabled={!view}
-      onclick={() => pick("later")}
-    >
-      <span class="stage-name">Later</span>
-      {#if view}
-        <span class="stage-count">{counts.later}</span>
-      {:else}
-        <span class="skeleton num-skel" aria-hidden="true"></span>
-      {/if}
-    </Button>
-  </nav>
+    </nav>
 
-  <main class="board" class:narrow={opened} aria-busy={!view} tabindex="-1" bind:this={boardEl}>
-    <section class="col you" aria-label={columnLabels["needs-you"]}>
-      <h2>{columnLabels["needs-you"]} {#if view}<span class="count">{needsYouCount}</span>{/if}</h2>
-      {#if !view}
-        {#each { length: 3 } as _, i (i)}<div class="bead skeleton" aria-hidden="true"></div>{/each}
-      {:else if needsYou.length || idleGoals.length}
-        {#each needsYou as it (it.repo + it.bead.id)}{@render youCard(it)}{/each}
-        {#each idleGoals as it (it.repo + "/" + it.goal.id)}
-          {@const confirming = answeringGoal[it.repo + "/" + it.goal.id]}
-          <div class="goal-ask" role="group" aria-label="Is goal {it.goal.id} done?">
-            <p class="head-row">
-              {#if showRepo}<span class="repo">{it.repo}</span>{/if}
-              <strong>Is goal {it.goal.id} done?</strong>
-            </p>
-            <p class="title">{it.goal.goal}</p>
-            <p class="why">Its work has all closed, and none was filed for a week.</p>
-            <div class="actions">
-              <Button loading={confirming === true} disabled={confirming !== undefined} onclick={() => goalAnswer(it.repo, it.goal, true)}>Done</Button>
-              <Button variant="quiet" loading={confirming === false} disabled={confirming !== undefined} onclick={() => goalAnswer(it.repo, it.goal, false)}>Not yet</Button>
-            </div>
+    {#if failed || loadingRepos.length || shown.some((r) => r.error)}
+      <div class="notices">
+        {#if failed}
+          <div class="banner bad">
+            <span role="alert">Could not refresh the board: {failed}</span>
+            <Button variant="secondary" disabled={reading} onclick={load}>Retry</Button>
           </div>
-        {/each}
-      {:else if searching && !loadingRepos.length}
-        {@render empty("")}
-      {:else if !loadingRepos.length}
-        <p class="empty-state">
-          Nothing needs you{#if next} — next to {next.kind}: <Button class="inline-link" onclick={() => open(next.item.repo, next.item.bead.id)}>{next.item.bead.title}</Button>{:else}.{/if}
-        </p>
-      {/if}
-      {#if loadingRepos.length}
-        <p class="empty-state" role="status">Loading {loadingRepos.map((r) => r.name).join(", ")}…</p>
-      {/if}
-    </section>
-
-    <section class="col rail" aria-label={picked ? columnLabels[picked] : "Pipeline"}>
-      {#if !view}
-        <div class="band">
-          <h2>Building</h2>
-          {#each { length: 2 } as _, i (i)}<div class="bead skeleton" aria-hidden="true"></div>{/each}
-        </div>
-        <div class="band">
-          <h2>Up next</h2>
-          {#each { length: 2 } as _, i (i)}<div class="bead skeleton" aria-hidden="true"></div>{/each}
-        </div>
-        <div class="band">
-          <h2>Shaping</h2>
-          {#each { length: 2 } as _, i (i)}<div class="bead skeleton" aria-hidden="true"></div>{/each}
-        </div>
-      {:else if !picked}
-        <div class="band">
-          <h2>Building <span class="count">{building.length}</span></h2>
-          {@render mergeLines()}
-          {#each building as it (it.repo + it.bead.id)}{@render card(it)}{/each}
-          {#if !building.length}{@render empty("Nothing being built")}{/if}
-        </div>
-        <div class="band">
-          <h2>Up next <span class="count">{queued.length}</span></h2>
-          {#each queued as it (it.repo + it.bead.id)}{@render card(it)}{/each}
-          {#if !queued.length}{@render empty("Nothing queued")}{/if}
-        </div>
-        <div class="band">
-          <h2>Shaping <span class="count">{shaping.length}</span></h2>
-          {@render shapingList(shaping)}
-        </div>
-      {:else}
-        <div class="rail-head">
-          <h2>
-            {columnLabels[picked]}{#if picked === "done"} <span class="sub">last 7 days</span>{/if}
-            <span class="count">{counts[picked]}</span>
-          </h2>
-          <Button variant="quiet" class="back" onclick={() => setStage(null)}>Overview</Button>
-        </div>
-        {#if picked === "building"}
-          {@render mergeLines()}
-          {#each building as it (it.repo + it.bead.id)}{@render card(it)}{/each}
-          {#if !building.length}{@render empty("Nothing being built")}{/if}
-        {:else if picked === "queued"}
-          {#each queued as it (it.repo + it.bead.id)}{@render card(it)}{/each}
-          {#if !queued.length}{@render empty("Nothing queued")}{/if}
-        {:else if picked === "shaping"}
-          {@render shapingList(shaping)}
-        {:else if picked === "done"}
-          {#each done as it (it.repo + it.bead.id)}{@render card(it)}{/each}
-          {#if !done.length}{@render empty("Nothing finished in the last 7 days")}{/if}
-        {:else if picked === "later"}
-          {@const ordered = orderLater(later)}
-          {@const n = ordered.stale.length}
-          {#if n}
-            <div class="stale">
-              {#if droppingStale}
-                <Confirm
-                  message={`This drops ${n} ${n === 1 ? "bead" : "beads"} untouched for 2 weeks. Reopen them in bd to bring them back.`}
-                  label={`Drop ${n}`}
-                  loading={busyStale}
-                  error={staleError}
-                  onconfirm={() => dropStale(ordered.stale)}
-                  oncancel={() => (droppingStale = false)}
-                  opener={() => staleButton}
-                />
-              {:else}
-                <Button variant="quiet" bind:element={staleButton} disabled={busyStale} onclick={() => { staleError = ""; droppingStale = true; }}>Drop {n} untouched for 2 weeks</Button>
-              {/if}
-            </div>
-          {/if}
-          {#each ordered.ordered as it (it.repo + it.bead.id)}{@render card(it)}{/each}
-          {#if !later.length}{@render empty("Nothing set aside")}{/if}
         {/if}
-      {/if}
-    </section>
-  </main>
+        {#each shown.filter((r) => r.error) as r (r.name)}
+          <p class="banner bad" role="alert">{r.name}: {r.error}</p>
+        {/each}
+        {#if loadingRepos.length}
+          <p class="banner loading" role="status"><span class="spin" aria-hidden="true"></span>Loading {loadingRepos.map((r) => r.name).join(", ")}…</p>
+        {/if}
+      </div>
+    {/if}
 
-  {#if opened}
-    {@const o = opened}
-    {#key o.repo + "/" + o.id}
-      <Panel
-        repo={o.repo}
-        id={o.id}
-        mark={marks[markKey(o.repo, o.id)]}
-        onBoard={repoBeads.get(o.repo)?.get(o.id)}
-        boardRead={readVersions.get(o.repo) ?? 0}
-        beads={repoBeads.get(o.repo)}
-        onopen={(id) => open(o.repo, id)}
-        onclose={close}
-        onsaid={say}
-        onmove={(s) => moved(o.repo, o.id, s)}
-      />
-    {/key}
+    <main class="board" class:filtered={picked} aria-busy={!view} tabindex="-1" bind:this={boardEl}>
+      <section class="col you" aria-label={columnLabels["needs-you"]} bind:this={decisionsEl}>
+        {@render heading("needs-you")}
+        {#if !view}
+          {#each { length: 3 } as _, i (i)}<div class="bead skeleton" aria-hidden="true"></div>{/each}
+        {:else if needsYou.length || idleGoals.length}
+          {#each needsYou as it (it.repo + it.bead.id)}{@render youCard(it)}{/each}
+          {#each idleGoals as it (it.repo + "/" + it.goal.id)}
+            {@const confirming = answeringGoal[it.repo + "/" + it.goal.id]}
+            <div class="goal-ask" role="group" aria-label="Is goal {it.goal.id} done?">
+              <p class="head-row">
+                {#if showRepo}<span class="repo">{it.repo}</span>{/if}
+                <strong>Is goal {it.goal.id} done?</strong>
+              </p>
+              <p class="title">{it.goal.goal}</p>
+              <p class="why">Its work has all closed, and none was filed for a week.</p>
+              <div class="actions">
+                <Button loading={confirming === true} disabled={confirming !== undefined} onclick={() => goalAnswer(it.repo, it.goal, true)}>Done</Button>
+                <Button variant="quiet" loading={confirming === false} disabled={confirming !== undefined} onclick={() => goalAnswer(it.repo, it.goal, false)}>Not yet</Button>
+              </div>
+            </div>
+          {/each}
+        {:else if searching && !loadingRepos.length}
+          {@render empty("")}
+        {:else if !loadingRepos.length}
+          <p class="empty-state">
+            Nothing needs you{#if next} — next to {next.kind}: <Button class="inline-link" onclick={() => open(next.item.repo, next.item.bead.id)}>{next.item.bead.title}</Button>{:else}.{/if}
+          </p>
+        {/if}
+      </section>
+
+      <section class="col rail" aria-label={picked ? columnLabels[picked] : "Pipeline"} bind:this={railEl}>
+        {#if !view}
+          <div class="band">
+            {@render heading("building")}
+            {#each { length: 2 } as _, i (i)}<div class="bead skeleton" aria-hidden="true"></div>{/each}
+          </div>
+          <div class="band">
+            {@render heading("queued", "Up next")}
+            {#each { length: 2 } as _, i (i)}<div class="bead skeleton" aria-hidden="true"></div>{/each}
+          </div>
+          <div class="band">
+            {@render heading("shaping")}
+            {#each { length: 2 } as _, i (i)}<div class="bead skeleton" aria-hidden="true"></div>{/each}
+          </div>
+        {:else if !picked}
+          <div class="band">
+            {@render heading("building")}
+            {@render mergeLines()}
+            {#each building as it (it.repo + it.bead.id)}{@render card(it)}{/each}
+            {#if !building.length}{@render empty("Nothing being built")}{/if}
+          </div>
+          <div class="band">
+            {@render heading("queued", "Up next")}
+            {#each queued as it (it.repo + it.bead.id)}{@render card(it)}{/each}
+            {#if !queued.length}{@render empty("Nothing queued")}{/if}
+          </div>
+          <div class="band">
+            {@render heading("shaping")}
+            {@render shapingList(shaping)}
+          </div>
+        {:else}
+          {@render heading(picked)}
+          {#if picked === "building"}
+            {@render mergeLines()}
+            {#each building as it (it.repo + it.bead.id)}{@render card(it)}{/each}
+            {#if !building.length}{@render empty("Nothing being built")}{/if}
+          {:else if picked === "queued"}
+            {#each queued as it (it.repo + it.bead.id)}{@render card(it)}{/each}
+            {#if !queued.length}{@render empty("Nothing queued")}{/if}
+          {:else if picked === "shaping"}
+            {@render shapingList(shaping)}
+          {:else if picked === "done"}
+            {#each done as it (it.repo + it.bead.id)}{@render card(it)}{/each}
+            {#if !done.length}{@render empty("Nothing finished in the last 7 days")}{/if}
+          {:else if picked === "later"}
+            {@const ordered = orderLater(later)}
+            {@const n = ordered.stale.length}
+            {#if n}
+              <div class="stale">
+                {#if droppingStale}
+                  <Confirm
+                    message={`This drops ${n} ${n === 1 ? "bead" : "beads"} untouched for 2 weeks. Reopen them in bd to bring them back.`}
+                    label={`Drop ${n}`}
+                    loading={busyStale}
+                    error={staleError}
+                    onconfirm={() => dropStale(ordered.stale)}
+                    oncancel={() => (droppingStale = false)}
+                    opener={() => staleButton}
+                  />
+                {:else}
+                  <Button variant="quiet" bind:element={staleButton} disabled={busyStale} onclick={() => { staleError = ""; droppingStale = true; }}>Drop {n} untouched for 2 weeks</Button>
+                {/if}
+              </div>
+            {/if}
+            {#each ordered.ordered as it (it.repo + it.bead.id)}{@render card(it)}{/each}
+            {#if !later.length}{@render empty("Nothing set aside")}{/if}
+          {/if}
+        {/if}
+      </section>
+    </main>
   {/if}
+</div>
+
+{#if note}
+  <div class="toast" class:bad={note.bad} transition:toastTransition>
+    <span role={note.bad ? "alert" : "status"}>{note.text}</span>
+    <Button variant="quiet" onclick={dismissNote} aria-label="Dismiss message"><Icon name="close" /></Button>
+  </div>
+{/if}
+
+{#if key && !(failed && !view) && opened}
+  {@const o = opened}
+  {#key o.repo + "/" + o.id}
+    <Panel
+      repo={o.repo}
+      id={o.id}
+      mark={marks[markKey(o.repo, o.id)]}
+      onBoard={repoBeads.get(o.repo)?.get(o.id)}
+      boardRead={readVersions.get(o.repo) ?? 0}
+      beads={repoBeads.get(o.repo)}
+      onopen={(id) => open(o.repo, id)}
+      onclose={close}
+      onsaid={say}
+      onmove={(s) => moved(o.repo, o.id, s)}
+    />
+  {/key}
 {/if}
