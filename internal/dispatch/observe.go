@@ -107,11 +107,7 @@ func (r *Repo) observe(ctx context.Context, b *beads.Bead, withPR bool) (pipelin
 	if !r.Git.Exists(ctx, head) {
 		return v, fmt.Errorf("PR head %s: %w", head, pipeline.ErrHeadNotFetched)
 	}
-	stage := b.Stage()
-	needBase := stage == beads.StageMerge ||
-		(stage == beads.StageCI && pipeline.ChecksStalled(v.CI)) ||
-		((stage == beads.StageCI || stage == beads.StageReview) && v.CI.State == github.CIFail)
-	if needBase {
+	if pipeline.NeedsBase(v) {
 		upToDate, err := r.Git.IsAncestor(ctx, base, head)
 		if err != nil {
 			return v, err

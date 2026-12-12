@@ -553,11 +553,9 @@ func repoBehindMain(t *testing.T, id string) (dir, remote, prHead string, gh *fa
 	return dir, remote, prHead, gh
 }
 
-// A red stage-ci or stage-review bead behind a green main has its branch
-// updated from main, logs pr.updated with the red-behind-green-main detail,
-// and is not moved to stage:changes.
+// The base can turn green while a CI fix is waiting for an author.
 func TestRedPRBehindGreenMainUpdatesBranch(t *testing.T) {
-	for _, stage := range []string{beads.StageCI, beads.StageReview} {
+	for _, stage := range []string{beads.StageCI, beads.StageReview, beads.StageChanges} {
 		t.Run(stage, func(t *testing.T) {
 			dir, remote, prHead, gh := repoBehindMain(t, "t-1")
 			gh.ci = func(head string, _ int) string {
@@ -568,6 +566,13 @@ func TestRedPRBehindGreenMainUpdatesBranch(t *testing.T) {
 			}
 
 			b := beads.Bead{ID: "t-1", Title: "Red behind green main", Status: "open", Labels: []string{stage}}
+			if stage == beads.StageChanges {
+				raw, err := json.Marshal(pipeline.State{V: pipeline.StateVersion, Changes: pipeline.ChangesCI})
+				if err != nil {
+					t.Fatal(err)
+				}
+				b.Metadata = map[string]json.RawMessage{beads.MetaKey: raw}
+			}
 			data, err := json.Marshal([]beads.Bead{b})
 			if err != nil {
 				t.Fatal(err)

@@ -24,6 +24,33 @@ func ciView(conclusion string, records ...Event) View {
 		CI: ghtype.CI{State: "fail", Failed: []ghtype.Check{failed(conclusion)}}, Main: ghtype.CI{State: "pass"}}
 }
 
+func TestCIObservations(t *testing.T) {
+	t.Parallel()
+	for _, tt := range []struct {
+		stage, changes, status string
+		base, log              bool
+	}{
+		{beadtype.StageCI, "", ghtype.CIFail, true, true},
+		{beadtype.StageCI, "", ghtype.CIPending, true, false},
+		{beadtype.StageCI, "", ghtype.CIPass, false, false},
+		{beadtype.StageReview, "", ghtype.CIFail, true, true},
+		{beadtype.StageMerge, "", ghtype.CIPass, true, false},
+		{beadtype.StageChanges, ChangesCI, ghtype.CIFail, true, true},
+		{beadtype.StageChanges, ChangesReview, ghtype.CIFail, false, false},
+		{beadtype.StageChanges, ChangesUpdate, ghtype.CIFail, false, false},
+	} {
+		v := ciView("FAILURE")
+		v.Bead, v.State.Changes = bead("b", tt.stage), tt.changes
+		if tt.status != ghtype.CIFail {
+			v.CI = ghtype.CI{State: tt.status}
+		}
+		_, inspect := CheckToInspect(v, policy())
+		if base := NeedsBase(v); base != tt.base || inspect != tt.log {
+			t.Errorf("%s %s %s: read base=%t, log=%t", tt.stage, tt.changes, tt.status, base, inspect)
+		}
+	}
+}
+
 func TestRerunPropagation(t *testing.T) {
 	t.Parallel()
 	request := func(kind, conclusion string) Event {

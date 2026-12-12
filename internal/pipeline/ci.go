@@ -13,33 +13,9 @@ import (
 	"github.com/ericschaal/factory/internal/runrec"
 )
 
-// CI triage. A red CI at the PR head (judged once nothing is pending) goes
-// one of three ways:
-//
-//   - Infra: the jobs stopped without testing the change, for instance
-//     when a runner never came or could not pull its image. The dispatcher
-//     reruns the failed jobs, up to MaxInfraReruns times at the same head,
-//     then asks the lead. Only reruns since the lead's latest answer count,
-//     so the lead's answer reruns the jobs instead of asking again.
-//   - A check failed: if main is green and ahead of the PR, the branch is
-//     updated from main so CI reruns against green main first. Otherwise it
-//     goes straight to the author, who knows the change. The author fixes it,
-//     or judges it flaky and unrelated to the change and says so in the run
-//     record (`flaky:` with the check names, evidence in the handoff), leaving
-//     the head as it is.
-//   - The author called it flaky at this head: the dispatcher reruns the
-//     failed jobs once. If they fail again, the bead goes back to the author,
-//     since it may not be a flake. If GitHub refused the rerun (the failed
-//     jobs keep their links), it asks again, up to MaxInfraReruns times,
-//     then asks the lead. If CI then passes at that head, the flake
-//     is confirmed: a bead to fix each flaky check, with the author's
-//     evidence, goes into the bead's state (flakyFollowups), and the
-//     dispatcher files it from there.
-//
-// Every rerun leaves a dispatcher record (mode rerun) with the head, the kind
-// and the checks, so counts survive restarts and are per head.
-
-// Rerun kinds.
+// Only the dispatcher can rerun Actions. An infrastructure failure says
+// nothing about the change. A flake is a claim an author must support and
+// a rerun at the unchanged head can confirm.
 const (
 	RerunInfra = "infra"
 	RerunFlaky = "flaky"
@@ -224,18 +200,38 @@ func waitsForMain(v View, p Policy) bool {
 	return ok
 }
 
+func (v View) triagesFailure() bool {
+	if v.CI.State != ghtype.CIFail {
+		return false
+	}
+	switch v.Bead.Stage() {
+	case beadtype.StageCI, beadtype.StageReview, beadtype.StageMerge:
+		return true
+	case beadtype.StageChanges:
+		return v.State.Changes == ChangesCI
+	default:
+		return false
+	}
+}
+
+// NeedsBase reports when ancestry and commit time can affect the decision.
+func NeedsBase(v View) bool {
+	stage := v.Bead.Stage()
+	return stage == beadtype.StageMerge || stage == beadtype.StageCI && ChecksStalled(v.CI) || v.triagesFailure()
+}
+
 // CheckToInspect identifies an Actions job whose log can distinguish
 // a check failure from a registry outage. A workflow log covers all its
 // failed jobs, so don't attribute a transport error to a different job.
 func CheckToInspect(v View, p Policy) (ghtype.Check, bool) {
-	if v.PR == nil || v.PR.State != ghtype.PROpen || v.CI.State != ghtype.CIFail || len(v.CI.Failed) != 1 {
+	if v.PR == nil || v.PR.State != ghtype.PROpen || !v.triagesFailure() || len(v.CI.Failed) != 1 {
 		return ghtype.Check{}, false
 	}
-	if v.Bead.Stage() == beadtype.StageChanges && v.State.Changes != ChangesCI {
+	if awaitingRerun(v) || waitsForMain(v, p) || v.State.FlakyAt(v.PR.HeadRefOid) != nil {
 		return ghtype.Check{}, false
 	}
 	c := v.CI.Failed[0]
-	return c, c.Conclusion == "FAILURE" && c.RunID() != 0 && !awaitingRerun(v) && !waitsForMain(v, p) && v.State.FlakyAt(v.PR.HeadRefOid) == nil
+	return c, c.Conclusion == "FAILURE" && c.RunID() != 0
 }
 
 var registryError = regexp.MustCompile(`(?m)^(?:\S+Z )?docker: Error response from daemon: (Head|Get) "https?://[^"\n]+/v2/[^"\n]*": .*` +

@@ -46,8 +46,7 @@ type View struct {
 	// later, by the dispatcher's clock.
 	MainAge  time.Duration
 	Approval Approval
-	// Observed at stage merge, at stage ci when the PR head has no checks,
-	// and at stage ci or review when CI failed:
+	// Observed when NeedsBase asks for them.
 	// BaseAhead: the base branch has commits the PR head lacks.
 	// HeadAt: the committer date of the PR head.
 	BaseAhead bool
