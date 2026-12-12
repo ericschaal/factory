@@ -63,6 +63,7 @@
   let destroyed = false;
   let opened = $state<{ repo: string; id: string; compose?: boolean } | null>(initialRoute.bead ?? null);
   let hovered = $state.raw<{ repo: string; id: string } | null>(null);
+  let focused = $state.raw<{ repo: string; id: string } | null>(null);
   let picked = $state<Stage | null>(initialRoute.stage ?? null);
   let page = $state<BoardView | undefined>(initialRoute.view);
   let listChoice = $state<boolean>();
@@ -386,7 +387,7 @@
   const clear = $derived(settled && !needsYouCount && !searching);
 
   const active = $derived.by(() => {
-    const ref = opened ?? hovered;
+    const ref = opened ?? hovered ?? focused;
     if (!ref) return null;
     const r = shown.find((x) => x.name === ref.repo);
     const b = r?.beads.find((x) => x.id === ref.id);
@@ -402,13 +403,24 @@
       clearTimeout(timer);
       if (hovered === ref) hovered = null;
     }
+    function focus() {
+      focused = ref;
+    }
+    function blur() {
+      if (focused === ref) focused = null;
+    }
     node.addEventListener("mouseenter", enter);
     node.addEventListener("mouseleave", leave);
+    node.addEventListener("focusin", focus);
+    node.addEventListener("focusout", blur);
     return {
       destroy() {
         leave();
+        blur();
         node.removeEventListener("mouseenter", enter);
         node.removeEventListener("mouseleave", leave);
+        node.removeEventListener("focusin", focus);
+        node.removeEventListener("focusout", blur);
       },
     };
   }

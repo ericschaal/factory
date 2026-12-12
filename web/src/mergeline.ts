@@ -88,7 +88,11 @@ export function lineHeader(s: LineSnapshot): string {
 
 export function staleText(s: LineSnapshot, now: number): string | undefined {
   const age = now - Date.parse(s.time);
-  return age > staleAfterMs ? `Last update ${Math.floor(age / 60000)} min ago` : undefined;
+  if (!Number.isFinite(age)) return "Unknown update time";
+  if (age <= staleAfterMs) return;
+  const minutes = Math.floor(age / 60000);
+  const time = minutes < 60 ? `${minutes} min` : minutes < 1440 ? `${Math.floor(minutes / 60)} hr` : `${Math.floor(minutes / 1440)} d`;
+  return `Last update ${time} ago`;
 }
 
 export type MergeInfo = { row?: Row; stale?: string; held: string[] };
@@ -106,26 +110,31 @@ export function mergeLine({ name, line: snapshot, beads }: RepoBeads, now: numbe
   const active = beads.filter((b) => b.atMerge);
   if (!active.length) return;
   const { line, outside } = snapshot ? lineRows(snapshot) : { line: [], outside: [] };
-  const stale = snapshot && staleText(snapshot, now);
+  const observed = new Map(active.map((b) => [b.id, b]));
+  const samePR = (row: Row) => {
+    const b = observed.get(row.id);
+    return !!b && (!b.pr || b.pr === row.url);
+  };
+  const changed = line.some((row) => !samePR(row));
+  const stale = snapshot && (staleText(snapshot, now) ?? (changed ? "Awaiting a new merge order" : undefined));
   const held = snapshot?.held ?? [];
-  const rows = new Map([...line, ...outside].map((r) => [r.id, r]));
+  const rows = new Map([...line, ...outside].filter(samePR).map((r) => [r.id, r]));
   const byID = new Map<string, MergeInfo>();
   const pending: Bead[] = [];
   for (const bead of active) {
-    const found = rows.get(bead.id);
-    const row = !bead.pr || bead.pr === found?.url ? found : undefined;
+    const row = rows.get(bead.id);
     if (!row) pending.push(bead);
     byID.set(bead.id, { row, stale, held });
   }
   const head = line[0];
-  const attention = stale || held.length ? [] : line.filter((row) =>
-    byID.get(row.id)?.row && (row.action === "ready" || row.action === "lead"),
-  );
+  const current = stale || held.length ? [] : line;
+  const attention = current.filter((row) => row.action === "ready" || row.action === "lead");
+  const behind = current.filter((row) => row.waitingFor);
   const summary = stale ?? (held.length ? "Line on hold"
     : head && byID.get(head.id)?.row ? `${head.pr} · ${mergeSignal(byID.get(head.id))}`
     : !line.length && outside.length ? "No PRs in line"
     : "Awaiting merge update");
-  return { repo: name, snapshot, line, outside, pending, byID, stale, held, summary, attention };
+  return { repo: name, snapshot, line, outside, pending, byID, stale, held, summary, attention, behind };
 }
 
 export type MergeLineData = NonNullable<ReturnType<typeof mergeLine>>;

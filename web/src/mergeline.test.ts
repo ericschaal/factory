@@ -75,6 +75,8 @@ test("a PR waiting for main has no place and keeps the reason for the wait", () 
 test("an old or held snapshot never announces an imminent merge", () => {
   const s = snap({ line: [pr("a", 12)] });
   assert.equal(staleText(s, t0 + 4 * 60000), undefined);
+  assert.equal(staleText(s, t0 + 4 * 3600000), "Last update 4 hr ago");
+  assert.equal(staleText(s, t0 + 48 * 3600000), "Last update 2 d ago");
   const old = mergeLine(repo([bead("a")], s), t0 + 12 * 60000 + 5000)!;
   assert.equal(old.summary, "Last update 12 min ago");
   assert.equal(mergeSignal(old.byID.get("a")), old.summary);
@@ -91,7 +93,7 @@ test("new PRs await a snapshot and cannot inherit an old PR's place", () => {
     const data = mergeLine(repo([current], snapshot), t0)!;
     assert.deepEqual(data.pending, [current]);
     assert.equal(data.byID.get("a")?.row, undefined);
-    assert.equal(data.summary, "Awaiting merge update");
+    assert.equal(data.summary, snapshot ? "Awaiting a new merge order" : "Awaiting merge update");
   }
   assert.equal(mergeLine(repo([bead("a", false)], s), t0), undefined);
   assert.equal(mergeLine(repo([], s), t0), undefined);
@@ -105,11 +107,22 @@ test("the header says whether auto-merge and GitHub's queue are on", () => {
 test("only current PRs that actually need the lead are called out", () => {
   const s = snap({ autoMerge: false, mergeQueue: true, line: [
     pr("ready", 1, { next: "ready" }), pr("needs", 2, { next: "lead" }),
-    pr("old", 3, { next: "ready" }), pr("queued", 4, { next: "queue" }),
+    pr("queued", 4, { next: "queue" }),
   ] });
   const beads = [bead("ready"), bead("needs"), bead("queued"), bead("old", false)];
   const data = mergeLine(repo(beads, s), t0)!;
   assert.deepEqual(data.attention.map((r) => r.id), ["ready", "needs"]);
   assert.deepEqual(mergeLine(repo(beads, s), t0 + 600_000)!.attention, []);
   assert.deepEqual(mergeLine(repo(beads, { ...s, held: ["x"] }), t0)!.attention, []);
+});
+
+test("when the head leaves before the next snapshot, retain the recorded order without claiming the PR still blocks", () => {
+  const s = snap({ line: [pr("a", 1, { next: "ready" }), pr("b", 2, { next: "behind" })] });
+  const initial = mergeLine(repo([bead("a"), bead("b")], s), t0)!;
+  assert.deepEqual(initial.behind.map((r) => r.id), ["b"]);
+  const after = mergeLine(repo([bead("a", false), bead("b")], s), t0)!;
+  assert.deepEqual(after.behind, []);
+  assert.deepEqual(after.attention, []);
+  assert.equal(mergeSignal(after.byID.get("b")), "Awaiting a new merge order");
+  assert.equal(after.byID.get("b")!.row!.place, 2);
 });

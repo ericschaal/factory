@@ -278,6 +278,8 @@ test("the merge view keeps the real head through filtering and opens it from a w
   await setImmediate();
   assert.match(location.hash, /bead=alpha\/one&view=merge/);
   assert.match(document.querySelector(".merge-detail")!.textContent!, /Waiting for CI/);
+  assert.match(document.querySelector(".merge-detail summary")!.textContent!, /1 PR waiting behind/);
+  assert.match(document.querySelector(".merge-detail .related")!.textContent!, /#2 · Antelope/);
 });
 
 test("dependency navigation keeps sibling branches, scoped to the matching repository", async (t) => {
@@ -325,6 +327,8 @@ test("the queue distinguishes work with a place from waits and links to the bloc
   assert.match(rail.textContent!, /Ready.*Waiting on other work.*Blocked/s);
   const blocker = rail.querySelector<HTMLButtonElement>(".blocker")!;
   assert.match(blocker.textContent!, /Card from alpha.*Answer needed/s);
+  flushSync(() => blocker.focus());
+  assert.equal(document.querySelector(".you .relation-tag")?.textContent, "Needed first");
   assert.equal(blocker.closest(".head-row"), null);
   flushSync(() => blocker.click());
   await setImmediate();

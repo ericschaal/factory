@@ -21,7 +21,7 @@
 {#snippet item(row: Row)}
   {@const current = !!data.byID.get(row.id)?.row}
   {@const unlocks = current && beads?.get(row.id)?.unlocks?.length}
-  <li class:hit={search.trim() && matches(row, search)} class:selected={row.id === opened}>
+  <li class:hit={current && search.trim() && matches(row, search)} class:selected={current && row.id === opened}>
     {#if row.place}
       <span class="place"><span class="sr">Position </span>{row.place}</span>
     {:else}
@@ -29,8 +29,12 @@
     {/if}
     <div class="work">
       <div class="title">
-        <button type="button" data-key={markKey(data.repo, row.id)} aria-expanded={opened === row.id}
-          onclick={() => onopen(row.id)}>{row.title || row.id}</button>
+        {#if current}
+          <button type="button" data-key={markKey(data.repo, row.id)} aria-expanded={opened === row.id}
+            onclick={() => onopen(row.id)}>{row.title || row.id}</button>
+        {:else}
+          <span>{row.title || row.id}</span>
+        {/if}
         <a href={row.url} target="_blank" rel="noreferrer" aria-label="Open pull request {row.pr} on GitHub">
           {row.pr}<Icon name="external" size={13} />
         </a>
@@ -51,7 +55,9 @@
           <a href={row.url} target="_blank" rel="noreferrer">Open {row.pr} on GitHub<Icon name="external" size={14} /></a>
         {/if}
         {#if row.reason}<span class="reason">{row.reason}</span>{/if}
-        {#if row.waitingFor && head}
+        {#if row.place === 1 && data.behind.length}
+          <span class="reason">{data.behind.length} {data.behind.length === 1 ? "PR is" : "PRs are"} waiting behind this one.</span>
+        {:else if row.waitingFor && head && !data.stale}
           <button type="button" class="blocker" onclick={() => onopen(head.id)}>{head.title || head.id}<Icon name="right" size={14} /></button>
         {/if}
       {/if}

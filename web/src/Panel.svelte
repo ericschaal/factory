@@ -5,8 +5,8 @@
   import Confirm from "./Confirm.svelte";
   import Icon from "./Icon.svelte";
   import StageTracker from "./StageTracker.svelte";
-  import MergeChecks from "./MergeChecks.svelte";
-  import { mergeSignal, type MergeLineData } from "./mergeline";
+  import MergeDetails from "./MergeDetails.svelte";
+  import type { MergeLineData } from "./mergeline";
   import { answer, approve, bead, comments, drop, later, queue, replan, takeBack, type Bead, type Detail, type Entry, type LeadAnswer, type Question, type Ref, type Result } from "./api";
   import { headerFacts, intro, prLabel } from "./card";
   import { chainOf, stageTracker, type BeadLookup } from "./graph";
@@ -144,7 +144,6 @@
 
   const view = $derived(shown(d, onBoard));
   const tracker = $derived(view.bead?.column === "building" && !view.bead.atMerge ? stageTracker(view.bead) : null);
-  const merge = $derived(merges?.byID.get(id));
 
   async function copyId() {
     try {
@@ -418,33 +417,16 @@
   {#if view.bead}
     <hgroup>
       <h2 class="name">{view.bead.title}</h2>
-      <p class="meta">{headerFacts(view.bead)}</p>
+      <p class="meta">
+        {headerFacts(view.bead)}
+        {#if Date.parse(view.bead.updated) > 0}
+          <span class="changed">Card updated <time datetime={view.bead.updated}>{when(view.bead.updated)}</time></span>
+        {/if}
+      </p>
     </hgroup>
     {#if tracker}<StageTracker {tracker} />{/if}
     {#if view.bead.atMerge}
-      {@const row = merge?.row}
-      <section class="act merge-detail" aria-label="Merge status">
-        <div class="merge-heading">
-          <h3>
-            <Icon name="merge" size={18} />
-            {#if row?.place}#{row.place} in line{:else if row}Outside the line{:else}Merge line{/if}
-          </h3>
-          {#if onmerge}
-            <Button class="inline-link" onclick={onmerge}>View merge line</Button>
-          {/if}
-        </div>
-        <p>{mergeSignal(merge)}</p>
-        {#if merge?.stale && row}<p class="why">Last reported step · {row.next}</p>{/if}
-        {#if row?.reason}<p class="why">{row.reason}</p>{/if}
-        {#if merge?.held.length && (!row || row.place)}
-          <p class="why">The dispatcher couldn’t check {merge.held.join(", ")}.</p>
-        {/if}
-        {#if row?.waitingFor}
-          {@const first = row.waitingFor}
-          <Button class="inline-link" onclick={() => onopen(first.id)}>{first.title || first.id}</Button>
-        {/if}
-        {#if row}<MergeChecks {row} />{/if}
-      </section>
+      <MergeDetails {id} data={merges} {onopen} onshow={onmerge} />
     {:else if view.bead.column === "queued" && onBoard?.column === "queued" && onBoard.place && !view.bead.waitsOn?.length}
       <p class="status">#{onBoard.place} in the queue for {repo}</p>
     {/if}
