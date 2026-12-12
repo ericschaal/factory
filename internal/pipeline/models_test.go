@@ -214,6 +214,9 @@ func TestDecideModelLabel(t *testing.T) {
 			{"no provider", "model:opus", "", "names no provider"},
 			{"unknown provider", "model:ollama:llama-5", "", `provider "ollama" has no agent backend`},
 			{"empty model id", "model:claude:", "", "names no model id"},
+			{"unsupported effort", "model:claude:opus@none", "", "claude takes the efforts"},
+			{"empty effort", "model:agy:gemini-4@", "", "agy takes the efforts"},
+			{"provider effort", "model:agy:gemini-4@none", "agy:gemini-4@none", ""},
 			{"known provider", "model:claude:claude-fable-5-2", "claude:claude-fable-5-2", ""},
 		} {
 			t.Run(stage+"/"+c.name, func(t *testing.T) {

@@ -91,35 +91,40 @@ func ReviewModel(v View, m config.Models) (model string, ok bool) {
 	})
 }
 
-// labelWithoutBackend asks the lead about a bead whose model: label no run
-// can start on: it names no provider, one not in backends, or no model id.
-// nil when the bead has no label or its label names a model on a backend.
-func labelWithoutBackend(v View, backends map[string]bool) Action {
+func modelProblem(model string, backends map[string]bool) string {
+	provider, id := agentrun.Split(model)
+	switch {
+	case provider == "":
+		return "it names no provider (provider:model), so no agent backend can run it"
+	case !backends[provider]:
+		return fmt.Sprintf("its provider %q has no agent backend in this dispatcher", provider)
+	case id == "":
+		return "it names no model id after the provider (provider:model)"
+	}
+	if err := agentrun.CheckEffort(model); err != nil {
+		return err.Error()
+	}
+	return ""
+}
+
+// An explicit pin must be corrected before starting on another model.
+func invalidModelLabel(v View, backends map[string]bool) Action {
 	model := v.Bead.ModelOverride()
 	if model == "" {
 		return nil
 	}
-	provider, id := agentrun.Split(model)
-	if provider != "" && backends[provider] && id != "" {
+	why := modelProblem(model, backends)
+	if why == "" {
 		return nil
 	}
 	label := "model:" + model
-	var why string
-	switch {
-	case provider == "":
-		why = "it names no provider (provider:model), so no agent backend can run it"
-	case !backends[provider]:
-		why = fmt.Sprintf("its provider %q has no agent backend in this dispatcher", provider)
-	default:
-		why = "it names no model id after the provider (provider:model)"
-	}
 	return Escalate{Mode: runrec.ModeModel, Handoff: label + ": " + why,
 		Question: &contract.Question{
 			Proposal: "I'll run it on the repo's usual implement models once you remove its model label.",
 			Ask:      "The bead asks for " + label + ", but " + why + ", so no run can start.",
 			Options: []contract.Option{
 				{Choice: "Remove the " + label + " label, then answer", Consequence: "the bead runs on the repo's implement models.", Lead: contract.LeadActs},
-				{Choice: "Change the label to a model whose provider has a backend, then answer", Consequence: "the bead runs on that model.", Lead: contract.LeadActs},
+				{Choice: "Change the label to a supported model and effort, then answer", Consequence: "the bead runs on that model.", Lead: contract.LeadActs},
 			},
 			Pick: "A", Why: "the configured models are known to start; the label is the only thing in the way."}}
 }

@@ -196,7 +196,7 @@ func Decide(v View, p Policy) Action {
 	}
 	switch b.Stage() {
 	case beadtype.StageImplement:
-		if a := labelWithoutBackend(v, p.Backends); a != nil {
+		if a := invalidModelLabel(v, p.Backends); a != nil {
 			return a
 		}
 		if st := v.State.Stopped; st != nil && canResume(v, p, st.Model) {
@@ -211,7 +211,7 @@ func Decide(v View, p Policy) Action {
 		if a := recheckCI(v, p); a != nil {
 			return a
 		}
-		if a := labelWithoutBackend(v, p.Backends); a != nil {
+		if a := invalidModelLabel(v, p.Backends); a != nil {
 			return a
 		}
 		model, session, ok := ChangesRun(v, p)

@@ -330,6 +330,7 @@ func TestChangesRun(t *testing.T) {
 		{"no session to resume", author("claude:claude-sonnet-5-5", ""), nil, "claude:claude-sonnet-5-5", "", true},
 		{"no author", State{}, nil, "claude:claude-opus-5-5", "", true},
 		{"author with no model", author("none", "s-1"), nil, "claude:claude-opus-5-5", "", true},
+		{"author with unsupported effort", author("claude:opus@none", "s-1"), nil, "claude:claude-opus-5-5", "", true},
 		{"unpinned record: fallback model, fresh session", author("sonnet", "s-1"), nil, "claude:claude-opus-5-5", "", true},
 		{"author's provider paused: another model, fresh session", author("claude:claude-sonnet-5-5", "s-1"), map[string]config.Limit{"claude": {}}, "agy:gemini-4", "", true},
 		{"author up, the rest paused: the author", author("claude:claude-sonnet-5-5", "s-1"), map[string]config.Limit{"agy": {}}, "claude:claude-sonnet-5-5", "s-1", true},

@@ -106,11 +106,7 @@ func ChangesRun(v View, p Policy) (model, session string, ok bool) {
 
 // The lead's current pin or advanced tier takes precedence over session reuse.
 func canResume(v View, p Policy, model string) bool {
-	provider, id := agentrun.Split(model)
-	if provider == "" || id == "" {
-		return false
-	}
-	if !p.Backends[provider] || PausedBy(v.Paused, model) != "" {
+	if modelProblem(model, p.Backends) != "" || PausedBy(v.Paused, model) != "" {
 		return false
 	}
 	if pin := v.Bead.ModelOverride(); pin != "" {

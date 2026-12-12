@@ -11,7 +11,6 @@ import (
 	"iter"
 	"os"
 	"path/filepath"
-	"slices"
 	"strings"
 	"time"
 
@@ -344,27 +343,10 @@ func (m *Models) check() error {
 			if p, model := agentrun.Split(id); p == "" || model == "" {
 				return fmt.Errorf("models.%s: %q has no provider; write it as <provider>:<model id>, such as \"claude:claude-opus-5-5\"", r.key, id)
 			}
-			if err := checkEffort(id); err != nil {
+			if err := agentrun.CheckEffort(id); err != nil {
 				return fmt.Errorf("models.%s: %w", r.key, err)
 			}
 		}
-	}
-	return nil
-}
-
-// checkEffort rejects an effort, after "@" in a pinned id, that the id's
-// provider does not take.
-func checkEffort(id string) error {
-	if !strings.Contains(id, "@") {
-		return nil
-	}
-	p, _ := agentrun.Split(id)
-	e, levels := agentrun.Effort(id), agentrun.Efforts[p]
-	switch {
-	case len(levels) == 0:
-		return fmt.Errorf("%q sets an effort, and %s takes none; drop the @%s", id, p, e)
-	case !slices.Contains(levels, e):
-		return fmt.Errorf("%q: %s takes the efforts %s", id, p, strings.Join(levels, ", "))
 	}
 	return nil
 }

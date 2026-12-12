@@ -15,7 +15,7 @@ import (
 type Spec struct {
 	Dir    string // working directory
 	Model  string // the provider's model id, without the provider prefix
-	Effort string // the reasoning effort, one of agentrun.Efforts for the provider; "" for its default
+	Effort string // reasoning effort accepted by the provider, "" for its default
 	Skill  string // the factory skill to run, e.g. "implement-bead"; "" sends Prompt as it is
 	Prompt string // the skill's arguments, or the whole prompt when Skill is ""
 	// Review is a commit: a container run that is not a resume first runs
