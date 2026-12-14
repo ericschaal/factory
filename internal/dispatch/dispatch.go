@@ -69,7 +69,7 @@ type beadStore interface {
 	Blocks(ctx context.Context, id string) ([]beads.Bead, error)
 	Children(ctx context.Context, id string) ([]beads.Bead, error)
 	Claim(ctx context.Context, id, actor string) error
-	Close(ctx context.Context, id, actor, reason string) error
+	CloseWithResult(ctx context.Context, id, actor, reason string) (*beads.Bead, error)
 	Comment(ctx context.Context, id, actor, text string) error
 	Comments(ctx context.Context, id string) ([]beads.Note, error)
 	Deps(ctx context.Context, id string) ([]beads.Dep, error)
@@ -116,6 +116,9 @@ type Repo struct {
 	// Only the tick uses these logs. A rerun has a new job URL even
 	// when GitHub reuses the workflow run ID.
 	failedLogs map[string]string
+	// Tick retries just the failed writes. Startup also covers a crash
+	// between bd close and cleanup.
+	pendingCleanup map[string]struct{}
 
 	// onRecord, when set (tests), hears every record committed to a bead.
 	onRecord func(id string, d runrec.Doc)

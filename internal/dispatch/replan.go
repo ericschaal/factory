@@ -306,73 +306,9 @@ func (d *Dispatcher) migrateLater(ctx context.Context) {
 // migrateLater is Dispatcher.migrateLater for repo r: it returns how many
 // beads it rewrote.
 func migrateLater(ctx context.Context, r *Repo) (int, error) {
-	return sweep(ctx, r, beads.StatusAll, beads.SetAside, pipeline.LegacyLater)
-}
-
-// clearClosedLeftovers takes the pending markers a close left
-// (pipeline.ClosedLeftovers) off every closed bead of every repo, each in a
-// write guarded on the status and assignee it was read with: a bead that
-// moved meanwhile is left as it is. It runs when the dispatcher starts; a
-// repo it cannot read is logged and left as it is.
-func (d *Dispatcher) clearClosedLeftovers(ctx context.Context) {
-	for _, r := range d.Repos {
-		n, err := clearClosedLeftovers(ctx, r)
-		if err != nil {
-			d.logf("%s: clearing closed beads' pending markers: %v", r.Name, err)
-		}
-		if n > 0 {
-			d.logf("%s: cleared %d closed beads of their pending markers", r.Name, n)
-		}
-	}
-}
-
-// clearClosedLeftovers is Dispatcher.clearClosedLeftovers for repo r: it
-// returns how many beads it cleared.
-func clearClosedLeftovers(ctx context.Context, r *Repo) (int, error) {
-	return sweep(ctx, r, beads.StatusClosed, "", pipeline.ClosedLeftovers)
-}
-
-// sweep applies rule to every bead of repo r listed with status and label,
-// each in a write guarded on the status and assignee it was read with: a
-// bead that moved meanwhile is left as it is. The bead's state is written
-// only when rule says the update changes it. It returns how many beads it
-// updated.
-func sweep(ctx context.Context, r *Repo, status, label string, rule func(*beads.Bead, pipeline.State) (u pipeline.LifecycleUpdate, writeState, apply bool)) (int, error) {
-	unlock, err := r.lockBacklog(ctx) // from the read through the guarded writes
-	if err != nil {
-		return 0, err
-	}
-	defer unlock()
-	bs, err := r.BD.List(ctx, status, label)
-	if err != nil {
-		return 0, err
-	}
-	n := 0
-	var errs []error
-	for i := range bs {
-		b := &bs[i]
-		s, err := r.state(ctx, b)
-		if err != nil {
-			errs = append(errs, fmt.Errorf("%s: %w", b.ID, err))
-			continue
-		}
-		m, writeState, apply := rule(b, s)
-		if !apply {
-			continue
-		}
-		u := beads.Update{IfAssignee: beads.Ptr(b.Assignee), IfStatus: b.Status, Status: m.Status, Add: m.Add, Remove: m.Remove}
-		if writeState {
-			u.State = m.State
-		}
-		if err := r.BD.Update(ctx, b.ID, "", u); errors.Is(err, beads.ErrGuard) {
-			continue
-		} else if err != nil {
-			errs = append(errs, fmt.Errorf("%s: %w", b.ID, err))
-			continue
-		}
-		n++
-	}
-	return n, errors.Join(errs...)
+	return sweep(ctx, r, beads.StatusAll, beads.SetAside, func(b *beads.Bead) (bool, error) {
+		return r.repairLifecycle(ctx, b.ID, b, pipeline.LegacyLater)
+	})
 }
 
 // Later is the lead's Not now on bead id, for the bead as they saw it (seen;

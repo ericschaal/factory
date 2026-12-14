@@ -125,6 +125,29 @@ func TestBoard(t *testing.T) {
 	}
 }
 
+func TestClosedQuestionsAreNotActionable(t *testing.T) {
+	now := time.Date(2026, 12, 14, 7, 0, 0, 0, time.UTC)
+	for _, tt := range []struct {
+		name   string
+		labels []string
+		state  State
+	}{
+		{"planner", nil, State{Planning: []contract.Question{{Ask: "Close this?"}}}},
+		{"review", []string{beadtype.StageReview, beadtype.NeedsHuman}, State{Question: &contract.Question{Proposal: "Retry?"}}},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			b := beadtype.Bead{Status: beadtype.StatusClosed, ClosedAt: now, Labels: tt.labels}
+			d := Detail(&b, Column(&b, tt.state, false, now), tt.state, now, nil)
+			if d.Column != ColNeedsYou || d.Illegal == "" || d.Tone != ToneAlarm {
+				t.Errorf("missing lifecycle warning: %+v", d.BoardBead)
+			}
+			if d.Waiting || d.Question != nil || d.PlanQuestion != nil || d.Questions != 0 || len(d.Planning) != 0 || d.NotReplannable == "" {
+				t.Errorf("closed bead still offers an answer: %+v", d)
+			}
+		})
+	}
+}
+
 func TestBoardPlanQuestion(t *testing.T) {
 	q := contract.Question{Ask: "Which path?", Pick: "B", Options: []contract.Option{
 		{Choice: "Take the short path", Consequence: "Arrive sooner"},

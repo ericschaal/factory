@@ -463,8 +463,9 @@ func refineUpdate(cur *beads.Bead, s pipeline.State, m contract.Move, closable b
 			u.Remove = append(u.Remove, l)
 		}
 	}
-	// Only while the bead has the status it had when read, and nobody holds it.
-	u.IfAssignee, u.IfStatus, u.Text = beads.Ptr(""), cur.Status, text
+	// A direct bd edit can change the spec or answers without taking a claim.
+	u.IfAssignee, u.IfStatus, u.IfRevision = beads.Ptr(""), cur.Status, cur.Revision
+	u.Text = text
 	if m.Spec != nil {
 		s.WritePaths = slices.Sorted(slices.Values(m.Spec.WritePaths))
 		s.WritePaths = slices.Compact(s.WritePaths)

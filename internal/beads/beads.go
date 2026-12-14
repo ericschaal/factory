@@ -316,8 +316,28 @@ func (c *Client) Update(ctx context.Context, id, actor string, u Update) error {
 
 // Close closes a bead with a reason.
 func (c *Client) Close(ctx context.Context, id, actor, reason string) error {
-	_, err := c.bd(ctx, "--actor", actor, "close", id, "--reason", reason)
+	_, err := c.CloseWithResult(ctx, id, actor, reason)
 	return err
+}
+
+// CloseWithResult returns bd's snapshot of the closed bead when available.
+// A successful close stands even if its output is unreadable. Callers that
+// need a revision for a follow-up write must use Show.
+func (c *Client) CloseWithResult(ctx context.Context, id, actor, reason string) (*Bead, error) {
+	out, err := c.bd(ctx, "--actor", actor, "close", id, "--reason", reason, "--json")
+	if err != nil {
+		return nil, err
+	}
+	var closed []Bead
+	if json.Unmarshal(out, &closed) != nil {
+		return nil, nil
+	}
+	for i := range closed {
+		if closed[i].ID == id && closed[i].Status == StatusClosed {
+			return &closed[i], nil
+		}
+	}
+	return nil, nil
 }
 
 // Delete deletes beads for good. bd has no guard on it: check the beads just

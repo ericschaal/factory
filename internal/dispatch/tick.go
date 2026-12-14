@@ -38,6 +38,9 @@ func (d *Dispatcher) tickRepo(ctx context.Context, r *Repo, ctrl *config.Control
 		d.logf("%s: bd unavailable, skipping this tick: %v", r.Name, err)
 		return
 	}
+	for id := range r.pendingCleanup {
+		d.reconcileClosed(ctx, r, id, nil)
+	}
 	inProgress := pipeline.WithStatus(notClosed, beads.StatusInProgress)
 	d.heartbeat(ctx, r)
 	if d.recover(ctx, r, inProgress) {
@@ -197,7 +200,7 @@ func (d *Dispatcher) closeDoneEpics(ctx context.Context, r *Repo, open []beads.B
 		if !pipeline.EpicDone(e, kids) {
 			continue
 		}
-		if err := r.BD.Close(ctx, e.ID, actorDispatcher, pipeline.EpicReason); err != nil {
+		if err := d.closeBead(ctx, r, e.ID, actorDispatcher, pipeline.EpicReason); err != nil {
 			d.logf("%s %s: close epic: %v", r.Name, e.ID, err)
 			continue
 		}

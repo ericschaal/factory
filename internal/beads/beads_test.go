@@ -54,6 +54,33 @@ func TestUpdateTextType(t *testing.T) {
 	}
 }
 
+func TestCloseWithResult(t *testing.T) {
+	for _, tt := range []struct {
+		name, output string
+		want         bool
+	}{
+		{"closed", `[{"id":"t-x","status":"closed","labels":["needs-human"],"metadata":{"factory":{"v":1}}}]`, true},
+		{"another bead", `[{"id":"t-y","status":"closed"}]`, false},
+		{"unexpected status", `[{"id":"t-x","status":"open"}]`, false},
+		{"unreadable", "truncated", false},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			bin := filepath.Join(t.TempDir(), "bd")
+			script := "#!/bin/sh\n[ \"$*\" = '--actor worker close t-x --reason done --json' ] || exit 1\necho '" + tt.output + "'\n"
+			if err := os.WriteFile(bin, []byte(script), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			b, err := (&Client{Bin: bin}).CloseWithResult(t.Context(), "t-x", "worker", "done")
+			if err != nil || (b != nil) != tt.want {
+				t.Fatalf("close result = %+v, %v", b, err)
+			}
+			if b != nil && (!b.Has(NeedsHuman) || len(b.Metadata[MetaKey]) == 0) {
+				t.Errorf("missing lifecycle data: %+v", b)
+			}
+		})
+	}
+}
+
 func TestUpdateRevisionGuard(t *testing.T) {
 	bin := filepath.Join(t.TempDir(), "bd")
 	script := `#!/bin/sh

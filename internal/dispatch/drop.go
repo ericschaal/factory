@@ -177,19 +177,11 @@ func (d *Dispatcher) dropRequested(ctx context.Context, r *Repo, bs []beads.Bead
 	return bs
 }
 
-// dropBead is the one drop step: close the bead's PR with a comment if it
-// is open, remove the workspace and branches, take the beads it blocks out of
-// the queue (unreadyDependents), close the bead as dropped for why, and strip
-// its pipeline labels: those the next tick does not need to retry the drop
-// before the close (pipeline.DropLabelsBeforeClose), the rest after, read
-// from the closed bead. A PR that
-// merged first is closed out as merged instead, and dropped is false; unless
-// stateErr says v.State was not read, as the close-out would file none of its
-// follow-ups: then the bead is left alone, request and all, and the lead told
-// (unreadable). Each step can run twice, and the bead closes last, so a drop
-// that stopped halfway is finished by the next one. dependents are the lines
-// for the lead's notice about the beads it blocks, none when it blocks
-// nothing open.
+// dropBead keeps the request or stage until close so a later tick can
+// finish an interrupted drop. If cleanup fails after close, the startup
+// sweep can still clear pending work.
+// A PR that merged first needs its follow-ups, so an unreadable state
+// holds the close-out. dependents lists open beads for the lead's notice.
 func (d *Dispatcher) dropBead(ctx context.Context, r *Repo, v pipeline.View, stateErr error, why string) (dropped bool, dependents []string, err error) {
 	b, pr := v.Bead, v.PR
 	if pr != nil && pr.State == github.PROpen {
@@ -229,19 +221,8 @@ func (d *Dispatcher) dropBead(ctx context.Context, r *Repo, v pipeline.View, sta
 			return false, nil, err
 		}
 	}
-	if err := r.BD.Close(ctx, b.ID, actorDispatcher, pipeline.DroppedReason(why)); err != nil {
+	if err := d.closeBead(ctx, r, b.ID, actorDispatcher, pipeline.DroppedReason(why)); err != nil {
 		return false, nil, err
-	}
-	// The rest go from the bead as it is now, closed: the lead's drop request
-	// can land after b was listed (a PR closed on GitHub drops the bead
-	// too), and a closed bead takes no new request.
-	closed, err := r.BD.Show(ctx, b.ID)
-	if err != nil {
-		d.logf("%s %s: strip labels: %v", r.Name, b.ID, err)
-	} else if after := pipeline.DropLabels(closed); len(after) > 0 {
-		if err := r.BD.Update(ctx, b.ID, actorDispatcher, beads.Update{Remove: after}); err != nil {
-			d.logf("%s %s: strip labels: %v", r.Name, b.ID, err)
-		}
 	}
 	_ = r.Log.Add(events.Event{Bead: b.ID, Title: b.Title, Event: events.BeadClosed, Detail: "dropped", Link: link})
 	return true, dependents, nil

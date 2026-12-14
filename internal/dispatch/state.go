@@ -2,6 +2,8 @@ package dispatch
 
 import (
 	"context"
+	"errors"
+	"fmt"
 	"path/filepath"
 	"time"
 
@@ -17,6 +19,69 @@ import (
 func (r *Repo) state(_ context.Context, b *beads.Bead) (pipeline.State, error) {
 	s, _, err := pipeline.LoadState(b)
 	return s, err
+}
+
+// sweep counts successful repairs. A concurrent edit takes precedence.
+func sweep(ctx context.Context, r *Repo, status, label string, repair func(*beads.Bead) (bool, error)) (int, error) {
+	unlock, err := r.lockBacklog(ctx) // from the read through the guarded writes
+	if err != nil {
+		return 0, err
+	}
+	defer unlock()
+	bs, err := r.BD.List(ctx, status, label)
+	if err != nil {
+		return 0, err
+	}
+	n := 0
+	var errs []error
+	for i := range bs {
+		changed, err := repair(&bs[i])
+		if err != nil && !errors.Is(err, beads.ErrGuard) && !errors.Is(err, beads.ErrNotFound) {
+			errs = append(errs, fmt.Errorf("%s: %w", bs[i].ID, err))
+		}
+		if changed {
+			n++
+		}
+	}
+	return n, errors.Join(errs...)
+}
+
+type repairRule func(*beads.Bead, pipeline.State) (update pipeline.LifecycleUpdate, writeState, apply bool)
+
+// A list or close snapshot can rule out work cheaply. Only Show gives us
+// the revision for a guarded write, so recheck the rule on that read.
+func (r *Repo) repairLifecycle(ctx context.Context, id string, snapshot *beads.Bead, rule repairRule) (bool, error) {
+	if snapshot != nil {
+		s, err := r.state(ctx, snapshot)
+		if err != nil && snapshot.Status != beads.StatusClosed {
+			return false, err
+		}
+		if _, _, needed := rule(snapshot, s); !needed {
+			return false, nil
+		}
+	}
+	b, err := r.BD.Show(ctx, id)
+	if err != nil {
+		return false, err
+	}
+	s, readErr := r.state(ctx, b)
+	m, writeState, apply := rule(b, s)
+	if !apply {
+		return false, nil
+	}
+	// A close may still strip labels when the metadata is unreadable.
+	if readErr != nil && (writeState || b.Status != beads.StatusClosed) {
+		return false, readErr
+	}
+	u := beads.Update{
+		IfStatus: b.Status, IfAssignee: beads.Ptr(b.Assignee), IfRevision: b.Revision,
+		Status: m.Status, Add: m.Add, Remove: m.Remove,
+	}
+	if writeState {
+		u.State = m.State
+	}
+	err = r.BD.Update(ctx, id, actorDispatcher, u)
+	return err == nil, err
 }
 
 // lifecycleMove is the update that makes move a on bead b, with state s,

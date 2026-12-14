@@ -59,9 +59,7 @@ func TestE2EEpicClosedAfterFailedClose(t *testing.T) {
 	}
 	h.tick()
 	b := h.show(epic)
-	if b.Status != "closed" {
-		t.Fatalf("epic %s after the close works again, want closed\n--- dispatcher output\n%s", b.Status, h.out.String())
-	}
+	h.assertClosed(b)
 	if b.CloseReason != pipeline.EpicReason {
 		t.Errorf("close reason %q, want %q", b.CloseReason, pipeline.EpicReason)
 	}
