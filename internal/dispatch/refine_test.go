@@ -960,8 +960,10 @@ func TestApplyRefineThroughTheMoveTable(t *testing.T) {
 	// Closed in the one guarded write, so nobody holds it; refinement's
 	// reason is in the move's record, its comment and its event.
 	why := "repeats " + plain
-	if b := h.show(dup); b.Status != beads.StatusClosed || b.Assignee != "" || b.Has(beads.Ready) {
-		t.Errorf("closed: %s, assignee %q, labels %v", b.Status, b.Assignee, b.Labels)
+	closed := h.show(dup)
+	h.assertClosed(closed)
+	if closed.Assignee != "" || closed.Has(beads.Ready) {
+		t.Errorf("closed: assignee %q, labels %v", closed.Assignee, closed.Labels)
 	}
 	if recs := h.records(dup); len(recs) != 1 || recs[0].Skill != runrec.SkillRefine || recs[0].Mode != "close" || !strings.HasPrefix(recs[0].Handoff, why) {
 		t.Errorf("the close's record: %+v, want refinement's close with its reason", recs)
@@ -1005,6 +1007,7 @@ func TestApplyRefineCloseRefusedWritesNothing(t *testing.T) {
 	}{
 		{"status", beads.Update{Status: beads.StatusDeferred}},
 		{"assignee", beads.Update{Assignee: beads.Ptr("eric")}},
+		{"metadata", beads.Update{State: pipeline.State{V: pipeline.StateVersion, Answer: "A newer answer"}}},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			id, err := h.bd.Create(h.ctx, "eric", "Changed before its close: "+c.name, "task", "3", "desc", []string{"discovered-from:" + h.source()})
