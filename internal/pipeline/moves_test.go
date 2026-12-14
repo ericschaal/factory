@@ -169,13 +169,30 @@ func TestLifecycleMatrix(t *testing.T) {
 						}
 						hasExit = hasExit || to != phase
 					}
-					// The dispatcher finishes drops outside the move table.
-					if invalid == nil && phase != LifecycleClosed && phase != LifecycleDropping && !hasExit {
+					if phase == LifecycleDropping {
+						checkDropCompletion(t, in)
+						hasExit = true
+					}
+					if invalid == nil && phase != LifecycleClosed && !hasExit {
 						t.Errorf("%s with %v has no exit", phase, b.Labels)
 					}
 				})
 			}
 		}
+	}
+}
+
+func checkDropCompletion(t *testing.T, in LifecycleInput) {
+	t.Helper()
+	in.Bead.Status, in.Bead.CloseReason = beadtype.StatusClosed, DroppedReason(LeadDrop)
+	if u, _, apply := ClosedLeftovers(&in.Bead, in.State); apply {
+		in = replayLifecycle(in, u)
+	}
+	if phase, err := Lifecycle(in); err != nil || phase != LifecycleClosed || len(DropLabels(&in.Bead)) != 0 {
+		t.Errorf("drop ended in %q with labels %v: %v", phase, in.Bead.Labels, err)
+	}
+	if _, _, again := ClosedLeftovers(&in.Bead, in.State); again {
+		t.Error("drop still needs cleanup after close")
 	}
 }
 
@@ -461,6 +478,7 @@ func TestClosedLeftovers(t *testing.T) {
 		{name: "needs-human", bead: closed(beadtype.NeedsHuman), left: true},
 		{name: "drop-requested", bead: closed(beadtype.DropRequested), left: true},
 		{name: "planning-questions", bead: closed(), state: asks, left: true, write: true},
+		{name: "interrupted plan edit", bead: closed(PlanEditPending), state: State{PlanEdit: &PlanEdit{}, Answer: "A"}, left: true, write: true},
 		{name: "replan-failed", bead: closed(), state: State{ReplanFailed: "no", Answer: "A"}, left: true, write: true},
 		{name: "every-marker", bead: closed(pendingLabels...), state: State{Planning: asks.Planning, ReplanFailed: "no"}, left: true, write: true},
 		{name: "keeps-the-rest", bead: closed(RefineSent, beadtype.Ready, Refined, beadtype.StageMerge), state: asks, left: true, write: true},
@@ -486,7 +504,7 @@ func TestClosedLeftovers(t *testing.T) {
 				t.Errorf("removes %v and adds %v, want exactly %v off", u.Remove, u.Add, pendingLabels)
 			}
 			want := tc.state
-			want.Planning, want.ReplanFailed = nil, ""
+			want.Planning, want.ReplanFailed, want.PlanEdit = nil, "", nil
 			if write == reflect.DeepEqual(u.State, tc.state) {
 				t.Errorf("write state = %v, with state %+v from %+v", write, u.State, tc.state)
 			}
