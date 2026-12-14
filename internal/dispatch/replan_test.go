@@ -252,6 +252,7 @@ func TestE2EReplan(t *testing.T) {
 			t.Errorf("closed by answer: labels %v", b.Labels)
 		}
 		h.tick()
+		h.assertClosed(h.show(id))
 		closed, err := board.Bead(h.ctx, id, nil)
 		if err != nil {
 			t.Fatal(err)
