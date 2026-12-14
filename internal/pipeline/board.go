@@ -341,7 +341,7 @@ func BoardFromBrief(b *beadtype.Bead, col string, now time.Time) BoardBead {
 // boardWith is Board with b's state s; readable says s could be read.
 func boardWith(b *beadtype.Bead, col string, s State, readable bool, now time.Time) BoardBead {
 	v := BoardBead{ID: b.ID, Title: b.Title, Type: b.Type, Priority: b.Priority, Column: col, Risks: beadtype.RiskWords(b.Labels),
-		Waiting: b.Has(beadtype.NeedsHuman), Dropping: b.Has(beadtype.DropRequested), Holder: b.Assignee,
+		Waiting: b.Status != beadtype.StatusClosed && b.Has(beadtype.NeedsHuman), Dropping: b.Has(beadtype.DropRequested), Holder: b.Assignee,
 		Ready: b.Has(beadtype.Ready), Shaped: Shaped(b), SetAside: b.Has(beadtype.SetAside), Parent: b.Parent, Created: b.CreatedAt, Updated: b.UpdatedAt,
 		Goal: GoalOf(b), Urgent: Urgent(b), Illegal: illegal(b, s)}
 	v.setSource(b)
@@ -375,7 +375,8 @@ func boardWith(b *beadtype.Bead, col string, s State, readable bool, now time.Ti
 		bq.ID = s.QuestionID()
 		v.Question = &bq
 	}
-	if unstaged(b, col) {
+	backlog := unstaged(b, col)
+	if backlog {
 		v.Questions, v.Replanning, v.ReplanFailed, v.Owner = len(s.Planning), b.Has(beadtype.Replan), s.ReplanFailed, Owner(b, s)
 		if v.Questions == 1 && !v.Replanning && !s.lastPlanRound() {
 			q := boardQuestion(s.Planning[0])
@@ -392,7 +393,7 @@ func boardWith(b *beadtype.Bead, col string, s State, readable bool, now time.Ti
 			v.CanQueue, v.ShapeFirst, v.Seen = true, m.Request, Hash(b)
 		}
 	}
-	if unstaged(b, col) && v.Ready {
+	if backlog && v.Ready {
 		if _, err := QueueStage(b); err != nil {
 			v.NotWhy = err.Error()
 		} else {
@@ -403,10 +404,10 @@ func boardWith(b *beadtype.Bead, col string, s State, readable bool, now time.Ti
 	return v
 }
 
-// unstaged reports whether b, shown in column col, has no stage yet: it is
-// shaped, waits shaped, or waits on the lead before it is queued.
+// A closed bead with leftover questions can still appear in Needs you.
+// It has left the backlog even when it never had a stage.
 func unstaged(b *beadtype.Bead, col string) bool {
-	return b.Stage() == "" && col != ColDone && col != ""
+	return b.Status != beadtype.StatusClosed && b.Stage() == "" && col != ColDone && col != ""
 }
 
 const pullRequestURL = `https?://[A-Za-z0-9.-]+(?::[0-9]+)?/[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+/pull/[0-9]+`
@@ -681,9 +682,9 @@ func Detail(b *beadtype.Bead, col string, s State, now time.Time, title func(id 
 			d.Planning = append(d.Planning, boardQuestion(q))
 		}
 		d.Answers, d.Hash, d.LastRound = s.Answer, Hash(b), len(s.Planning) > 0 && s.lastPlanRound()
-		if err := Replannable(b); err != nil {
-			d.NotReplannable = err.Error()
-		}
+	}
+	if err := Replannable(b); err != nil {
+		d.NotReplannable = err.Error()
 	}
 	return d
 }
