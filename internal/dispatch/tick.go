@@ -39,7 +39,7 @@ func (d *Dispatcher) tickRepo(ctx context.Context, r *Repo, ctrl *config.Control
 		return
 	}
 	for id := range r.pendingCleanup {
-		d.cleanClosedBead(ctx, r, id)
+		d.reconcileClosed(ctx, r, id, nil)
 	}
 	inProgress := pipeline.WithStatus(notClosed, beads.StatusInProgress)
 	d.heartbeat(ctx, r)

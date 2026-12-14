@@ -15,21 +15,17 @@ func (d *Dispatcher) closeBead(ctx context.Context, r *Repo, id, actor, reason s
 	if err != nil {
 		return err
 	}
-	if b != nil {
-		s, _, _ := pipeline.LoadState(b)
-		if _, _, pending := pipeline.ClosedLeftovers(b, s); !pending {
-			return nil
-		}
-	}
-	d.cleanClosedBead(ctx, r, id)
+	d.reconcileClosed(ctx, r, id, b)
 	return nil
 }
 
-func (d *Dispatcher) cleanClosedBead(ctx context.Context, r *Repo, id string) {
-	err := r.clearClosed(ctx, id)
+// reconcileClosed reports whether it repaired the bead. After a conflict
+// the next tick starts from a fresh read, never the rejected update.
+func (d *Dispatcher) reconcileClosed(ctx context.Context, r *Repo, id string, snapshot *beads.Bead) bool {
+	changed, err := r.repairLifecycle(ctx, id, snapshot, pipeline.ClosedLeftovers)
 	if err == nil || errors.Is(err, beads.ErrNotFound) {
 		delete(r.pendingCleanup, id)
-		return
+		return changed
 	}
 	if r.pendingCleanup == nil {
 		r.pendingCleanup = make(map[string]struct{})
@@ -38,29 +34,20 @@ func (d *Dispatcher) cleanClosedBead(ctx context.Context, r *Repo, id string) {
 		d.logf("%s %s: will retry closed bead cleanup: %v", r.Name, id, err)
 		r.pendingCleanup[id] = struct{}{}
 	}
+	return false
 }
 
-// Show supplies the revision missing from bd close. A bead reopened in
-// the meantime must keep its new work. Unreadable state permits only
-// label removal.
-func (r *Repo) clearClosed(ctx context.Context, id string) error {
-	b, err := r.BD.Show(ctx, id)
-	if err != nil || b.Status != beads.StatusClosed {
-		return err
+// Recover closes interrupted by a restart, including those made outside Factory.
+func (d *Dispatcher) clearClosedLeftovers(ctx context.Context) {
+	for _, r := range d.Repos {
+		n, err := sweep(ctx, r, beads.StatusClosed, "", func(b *beads.Bead) (bool, error) {
+			return d.reconcileClosed(ctx, r, b.ID, b), nil
+		})
+		if err != nil {
+			d.logf("%s: clearing closed beads' pending markers: %v", r.Name, err)
+		}
+		if n > 0 {
+			d.logf("%s: cleared %d closed beads of their pending markers", r.Name, n)
+		}
 	}
-	s, _, _ := pipeline.LoadState(b)
-	m, writeState, apply := pipeline.ClosedLeftovers(b, s)
-	if !apply {
-		return nil
-	}
-	u := beads.Update{
-		IfStatus:   beads.StatusClosed,
-		IfAssignee: beads.Ptr(b.Assignee),
-		IfRevision: b.Revision,
-		Remove:     m.Remove,
-	}
-	if writeState {
-		u.State = m.State
-	}
-	return r.BD.Update(ctx, id, actorDispatcher, u)
 }
