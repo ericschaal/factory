@@ -211,6 +211,11 @@ func (s *httpBeads) Comment(ctx context.Context, id, actor, text string) error {
 }
 
 func (s *httpBeads) Update(ctx context.Context, id, actor string, u beads.Update) error {
+	// The HTTP fixture's patch can guard status and assignee only. Exercise
+	// the production revision check whenever the caller supplied one.
+	if u.IfRevision != "" {
+		return s.Client.Update(ctx, id, actor, u)
+	}
 	patch := make(map[string]any)
 	if u.Status != "" {
 		patch["status"] = u.Status
@@ -461,6 +466,10 @@ func TestBDReadServerMatchesCLI(t *testing.T) {
 			!changed.Has("applied") || changed.Has("parity") ||
 			!bytes.Contains(changed.Metadata[beads.MetaKey], []byte("guarded HTTP write")) {
 			t.Fatalf("CLI read after HTTP update: %+v", changed)
+		}
+		old := beads.Update{IfRevision: assignedRating.Revision, State: map[string]string{"parity": "stale"}}
+		if err := server.Update(t.Context(), first, "worker", old); !errors.Is(err, beads.ErrGuard) {
+			t.Fatalf("stale revision: %v, want the fixture to reject the write", err)
 		}
 	})
 
