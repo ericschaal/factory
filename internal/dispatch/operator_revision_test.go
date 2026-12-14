@@ -32,13 +32,13 @@ func (s *editBeforeOperatorWrite) Update(_ context.Context, _, _ string, u beads
 	return nil
 }
 
-func TestDropCleanupRejectsConcurrentEdit(t *testing.T) {
+func TestClosedCleanupRejectsConcurrentEdit(t *testing.T) {
 	store := &editBeforeOperatorWrite{current: beads.Bead{
 		ID: "sample-a", Status: beads.StatusClosed, Revision: "3000000000000000001",
 		Labels: []string{beads.DropRequested},
 	}}
 	r := &Repo{BD: store}
-	if err := r.clearDropped(t.Context(), store.current.ID); !errors.Is(err, beads.ErrGuard) || store.wrote {
+	if err := r.clearClosed(t.Context(), store.current.ID); !errors.Is(err, beads.ErrGuard) || store.wrote {
 		t.Errorf("cleanup after concurrent edit: error %v, committed %v", err, store.wrote)
 	}
 }

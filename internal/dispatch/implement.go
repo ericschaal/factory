@@ -366,7 +366,7 @@ func (d *Dispatcher) closeAfterImplement(ctx context.Context, lr *liveRun, s pip
 	case err != nil:
 		return err
 	}
-	if err := r.BD.Close(ctx, lr.bead.ID, lr.id, c.Reason); err != nil {
+	if err := d.closeBead(ctx, r, lr.bead.ID, lr.id, c.Reason); err != nil {
 		return err
 	}
 	if err := d.removeBeadWorkspace(ctx, r, lr.bead.ID); err != nil {

@@ -275,11 +275,26 @@ func (h *harness) until(what string, ticks int, cond func() bool) {
 func (h *harness) closed(ids ...string) func() bool {
 	return func() bool {
 		for _, id := range ids {
-			if h.show(id).Status != "closed" {
+			b := h.show(id)
+			if b.Status != beads.StatusClosed {
 				return false
 			}
+			h.assertClosed(b)
 		}
 		return true
+	}
+}
+
+// Check the stored result before another tick or a restart can repair it.
+func (h *harness) assertClosed(b *beads.Bead) {
+	h.t.Helper()
+	s, _, err := pipeline.LoadState(b)
+	if err != nil {
+		h.t.Fatal(err)
+	}
+	phase, err := pipeline.Lifecycle(pipeline.LifecycleInput{Bead: *b, State: s})
+	if err != nil || phase != pipeline.LifecycleClosed {
+		h.t.Fatalf("%s closed with lifecycle %q and labels %v: %v", b.ID, phase, b.Labels, err)
 	}
 }
 

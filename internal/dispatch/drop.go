@@ -221,39 +221,11 @@ func (d *Dispatcher) dropBead(ctx context.Context, r *Repo, v pipeline.View, sta
 			return false, nil, err
 		}
 	}
-	if err := r.BD.Close(ctx, b.ID, actorDispatcher, pipeline.DroppedReason(why)); err != nil {
+	if err := d.closeBead(ctx, r, b.ID, actorDispatcher, pipeline.DroppedReason(why)); err != nil {
 		return false, nil, err
-	}
-	if err := r.clearDropped(ctx, b.ID); err != nil {
-		d.logf("%s %s: clear pending work after drop: %v", r.Name, b.ID, err)
 	}
 	_ = r.Log.Add(events.Event{Bead: b.ID, Title: b.Title, Event: events.BeadClosed, Detail: "dropped", Link: link})
 	return true, dependents, nil
-}
-
-// A drop request or a planner write may have landed since the tick's list.
-// Clear pending work from the closed revision, including the question
-// whose answer closed it. Leave unreadable metadata intact.
-func (r *Repo) clearDropped(ctx context.Context, id string) error {
-	b, err := r.BD.Show(ctx, id)
-	if err != nil || b.Status != beads.StatusClosed {
-		return err
-	}
-	u := beads.Update{
-		IfStatus:   beads.StatusClosed,
-		IfAssignee: beads.Ptr(b.Assignee),
-		IfRevision: b.Revision,
-		Remove:     pipeline.DropLabels(b),
-	}
-	if s, err := r.state(ctx, b); err == nil {
-		if cleanup, writeState, _ := pipeline.ClosedLeftovers(b, s); writeState {
-			u.State = cleanup.State
-		}
-	}
-	if len(u.Remove) == 0 && u.State == nil {
-		return nil
-	}
-	return r.BD.Update(ctx, b.ID, actorDispatcher, u)
 }
 
 // mergedFirst closes out a bead whose PR merged before its drop: the drop

@@ -81,6 +81,48 @@ func TestE2EDropStripsRequestLandedAfterList(t *testing.T) {
 	h.assertDropped(id)
 }
 
+func TestE2EClosedCleanupRetriesOnlyTheGuardedWrite(t *testing.T) {
+	h := newHarness(t, 0, false)
+	ids, err := h.apply(contract.Plan{Beads: []contract.PlannedBead{asking("x", "Export run history")}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	id := ids["Export run history"]
+	h.request(id)
+	b, s, err := h.r.read(h.ctx, id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	h.setBD(&changedAfterShow{beadStore: h.bd, change: func() {
+		edit := s
+		edit.Answer = "New history"
+		if err := h.bd.Update(h.ctx, id, "eric", beads.Update{State: edit}); err != nil {
+			t.Fatal(err)
+		}
+	}})
+	dropped, _, err := h.d.dropBead(h.ctx, h.r, pipeline.View{Bead: b, State: s}, nil, pipeline.LeadDrop)
+	if err != nil || !dropped {
+		t.Fatalf("drop = %v, %v", dropped, err)
+	}
+	h.setBD(h.bd)
+	before := h.show(id)
+	if before.Status != beads.StatusClosed || !before.Has(beads.DropRequested) {
+		t.Fatalf("expected a committed close and rejected cleanup: %s %v", before.Status, before.Labels)
+	}
+	h.tick()
+	after, state, err := h.r.read(h.ctx, id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	h.assertClosed(after)
+	if state.Answer != "New history" || len(state.Planning) != 0 || after.Has(beads.DropRequested) {
+		t.Fatalf("after retry: answer %q, questions %d, labels %v", state.Answer, len(state.Planning), after.Labels)
+	}
+	if !after.ClosedAt.Equal(before.ClosedAt) || h.closedEvents(id, "dropped") != 1 || h.dropNotices() != 0 {
+		t.Error("cleanup replayed the drop")
+	}
+}
+
 // A bead that waits on the lead at review is closed out all the same when its
 // PR is closed (a drop) or merged on GitHub meanwhile.
 func TestE2EWaitingBeadClosedOutWhenPRCloses(t *testing.T) {
@@ -112,8 +154,10 @@ func TestE2EWaitingBeadClosedOutWhenPRCloses(t *testing.T) {
 			}
 			c.close(h)
 			h.tick()
-			if b := h.show(id); b.Status != "closed" {
-				t.Fatalf("bead status %s after the PR was %s, want closed", b.Status, c.name)
+			b := h.show(id)
+			h.assertClosed(b)
+			if c.name == "merged" && b.Stage() != beads.StageReview {
+				t.Errorf("merge lost review history: %v", b.Labels)
 			}
 			c.check(h, id)
 		})
