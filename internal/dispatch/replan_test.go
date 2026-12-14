@@ -251,6 +251,14 @@ func TestE2EReplan(t *testing.T) {
 		if b := h.show(id); !b.Has(beads.DropRequested) || b.Has(beads.Replan) {
 			t.Errorf("closed by answer: labels %v", b.Labels)
 		}
+		h.tick()
+		closed, err := board.Bead(h.ctx, id, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if closed.Column != pipeline.ColDone || closed.PlanQuestion != nil || len(closed.Planning) != 0 {
+			t.Errorf("after closing: column %q, signal %q, questions %d", closed.Column, closed.Signal, len(closed.Planning))
+		}
 	})
 
 	t.Run("Not now on a bead filed by hand", func(t *testing.T) {

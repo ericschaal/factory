@@ -149,6 +149,17 @@ func TestDropLabels(t *testing.T) {
 	})
 }
 
+func TestDropClearsPlanEditOnlyAfterClose(t *testing.T) {
+	b := beadtype.Bead{Status: beadtype.StatusOpen, Labels: []string{PlanEditPending, beadtype.DropRequested, "size:s"}}
+	if got := DropLabelsBeforeClose(&b); len(got) != 0 {
+		t.Fatalf("removed before closing: %v", got)
+	}
+	b.Status = beadtype.StatusClosed
+	if got := DropLabels(&b); !slices.Equal(got, []string{PlanEditPending, beadtype.DropRequested}) {
+		t.Fatalf("labels to remove on close: %v", got)
+	}
+}
+
 func TestDropLabelsBeforeClose(t *testing.T) {
 	cases := []struct {
 		name   string

@@ -72,7 +72,8 @@ func DropRequests(bs []beadtype.Bead) []beadtype.Bead {
 func DropLabels(b *beadtype.Bead) []string {
 	var out []string
 	for _, l := range b.Labels {
-		if strings.HasPrefix(l, "stage:") || slices.Contains(lifecycleMarkers, l) {
+		if strings.HasPrefix(l, "stage:") || slices.Contains(lifecycleMarkers, l) ||
+			b.Status == beadtype.StatusClosed && slices.Contains(pendingLabels, l) {
 			out = append(out, l)
 		}
 	}
