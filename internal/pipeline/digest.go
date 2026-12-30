@@ -118,7 +118,7 @@ func buildSpend(runs []UsageRun) Spend {
 			byBead[r.Bead] += t.USD
 			titles[r.Bead] = cmp.Or(r.Title, titles[r.Bead])
 		}
-		if r.Outcome == "interrupted" || r.Outcome == "stopped" {
+		if r.stop != "" {
 			sp.Stopped += t.USD
 		}
 	}

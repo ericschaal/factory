@@ -74,7 +74,7 @@ func TestClaimLostBeforeEscalation(t *testing.T) {
 			case "crash":
 				d.finishFailed(ctx, lr, pipeline.State{Failures: 1}, pipeline.Exit{}, "stopped")
 			case "infrastructure":
-				d.infraInterrupted(ctx, lr, pipeline.State{Infra: pipeline.MaxInfra - 1}, "docker unavailable")
+				d.finishInterrupted(ctx, lr, pipeline.State{Infra: pipeline.MaxInfra - 1}, nil, true)
 			case "implement":
 				j := &implementJob{In: contract.ImplementInput{Mode: contract.ModeNew}, out: contract.Implement{
 					Outcome: contract.Outcome{Kind: contract.OutcomeEscalate, Question: &contract.Question{Proposal: "Try again."}},
@@ -193,5 +193,88 @@ func TestRecoveryKeepsClaimWhenCleanupIsUncertain(t *testing.T) {
 	b := beads.Bead{ID: "test-1", Status: beads.StatusInProgress, Assignee: run, Labels: []string{beads.StageImplement}}
 	if d.recover(t.Context(), r, []beads.Bead{b}) {
 		t.Error("recovery advanced despite an unreadable PID record")
+	}
+}
+
+func TestInterruptedRunSessionAndLimitPause(t *testing.T) {
+	t.Parallel()
+	now := time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC)
+	reset := now.Add(time.Hour)
+	for _, tc := range []struct {
+		name        string
+		skill       string
+		stage       string
+		exit        pipeline.Exit
+		wantSession string
+		wantPaused  bool
+	}{
+		{
+			name:        "non-implement interruption clears saved session",
+			skill:       runrec.SkillReview,
+			stage:       beads.StageReview,
+			exit:        pipeline.Exit{Lost: true, Result: agentrun.Result{SessionID: "s-review"}},
+			wantSession: "",
+		},
+		{
+			name:        "implement interruption keeps saved session",
+			skill:       runrec.SkillImplement,
+			stage:       beads.StageImplement,
+			exit:        pipeline.Exit{Lost: true, Result: agentrun.Result{SessionID: "s-impl"}},
+			wantSession: "s-impl",
+		},
+		{
+			name:  "usage limit pauses affected model even when infra flag is set",
+			skill: runrec.SkillReview,
+			stage: beads.StageReview,
+			exit: pipeline.Exit{
+				Infra: true,
+				Result: agentrun.Result{
+					SessionID: "s-limit",
+					Err:       &agentrun.LimitError{Line: "Claude usage limit reached", Reset: reset},
+				},
+			},
+			wantSession: "",
+			wantPaused:  true,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			b := &beads.Bead{ID: "b-1", Status: beads.StatusInProgress, Assignee: "factory-test", Labels: []string{tc.stage}}
+			r := NewRepo(t.TempDir(), nil)
+			r.BD = completionStore{bead: b}
+			var record runrec.Doc
+			r.onRecord = func(_ string, doc runrec.Doc) { record = doc }
+			d := New(&config.Global{}, []*Repo{r}, nil, nil, nil)
+			d.Control = config.ControlFile(filepath.Join(t.TempDir(), "state.json"))
+			d.SetNow(func() time.Time { return now })
+			lr := &liveRun{
+				id:      b.Assignee,
+				repo:    r,
+				bead:    b,
+				started: now,
+				start:   pipeline.Start{Skill: tc.skill, Model: "claude:claude-sonnet-5-5"},
+			}
+			d.finish(t.Context(), lr, tc.exit)
+			if record.Mode != runrec.ModeInterrupted {
+				t.Fatalf("record mode = %q, want %q", record.Mode, runrec.ModeInterrupted)
+			}
+			if record.Session != tc.wantSession {
+				t.Errorf("record session = %q, want %q", record.Session, tc.wantSession)
+			}
+			if record.Infra {
+				t.Errorf("record infra = true, want false")
+			}
+			c, err := d.Control.Load()
+			if err != nil {
+				t.Fatal(err)
+			}
+			paused := !c.Limits["claude"].Until.IsZero()
+			if paused != tc.wantPaused {
+				t.Errorf("claude paused = %v (limits %v), want %v", paused, c.Limits, tc.wantPaused)
+			}
+			if tc.wantPaused && !c.Limits["claude"].Until.Equal(reset) {
+				t.Errorf("claude pause until = %v, want %v", c.Limits["claude"].Until, reset)
+			}
+		})
 	}
 }

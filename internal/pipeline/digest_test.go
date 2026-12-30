@@ -366,3 +366,33 @@ func TestBuildSpend(t *testing.T) {
 		})
 	}
 }
+
+// Stopped spend is what restarts and usage limits cost: a lead's drop and a
+// planning session that ended in an error are spend, not stopped runs.
+func TestBuildSpendStopped(t *testing.T) {
+	t.Parallel()
+	today := digestNow.Local()
+	startOfDay := DayStart(today)
+	end := func(event, run, detail string, usd float64) events.Event {
+		return events.Event{Time: today, Event: event, Run: run, Detail: detail, Usage: &agentrun.Usage{CostUSD: usd, CacheRead: 1}}
+	}
+	refineLimit := end(events.RefineEnded, "refine-limit", NotApplied, 16)
+	refineLimit.Stop = events.StopUsageLimit
+	evs := []events.Event{
+		end(events.RunEnded, "drop", "stopped: the lead asked to drop it", 1),
+		end(events.PlanEnded, "plan", "stopped", 2),
+		end(events.RunEnded, "restart", "interrupted: the dispatcher stopped while it ran", 4),
+		end(events.ReplanEnded, "replan-limit", "usage limit", 8),
+		refineLimit,
+		end(events.RunEnded, "run-limit", "interrupted: usage limit: Claude usage limit reached", 32),
+		end(events.ReplanEnded, "replan-restart", "interrupted", 64),
+		end(events.RefineEnded, "refine-failed", NotApplied, 128),
+	}
+	got := buildSpend(UsageWindow(UsageRuns(evs), startOfDay, startOfDay.AddDate(0, 0, 1)))
+	if got.USD != 255 || got.Stopped != 4+8+16+32+64 {
+		t.Errorf("buildSpend: USD %v, Stopped %v; want 255 and 124", got.USD, got.Stopped)
+	}
+	if want := "$124.00 on runs that were stopped"; !strings.Contains(got.Line(), want) {
+		t.Errorf("Line = %q, want it to contain %q", got.Line(), want)
+	}
+}
