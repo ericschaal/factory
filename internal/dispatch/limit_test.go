@@ -3,6 +3,7 @@ package dispatch
 import (
 	"context"
 	"io"
+	"maps"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -85,6 +86,54 @@ func TestRecoveryKeepsReportedLimit(t *testing.T) {
 	}
 	if got := state.Limits["claude"]; got.Model != "claude:opus" || got.Until.Unix() != 1796314200 {
 		t.Errorf("recovered limit = %+v", got)
+	}
+}
+
+// A live session's limit is kept as a run's is: on its provider, until its
+// reset time, never over a later one, and only while it holds.
+func TestRecordSessionLimit(t *testing.T) {
+	now := time.Date(2026, 12, 3, 12, 0, 0, 0, time.UTC)
+	hit := now.Add(-10 * time.Minute)
+	later := config.Limit{Until: now.Add(5 * time.Hour), Model: "codex:other"}
+	for name, c := range map[string]struct {
+		err    error
+		before map[string]config.Limit
+		want   map[string]config.Limit
+		logged int
+	}{
+		"no limit":         {},
+		"in force":         {err: &agentrun.LimitError{At: hit, Reset: now.Add(time.Hour)}, want: map[string]config.Limit{"codex": {Until: now.Add(time.Hour), Model: "codex:m"}}, logged: 1},
+		"no reset time":    {err: &agentrun.LimitError{At: hit}, want: map[string]config.Limit{"codex": {Until: hit.Add(time.Hour), Model: "codex:m"}}, logged: 1},
+		"over":             {err: &agentrun.LimitError{At: hit, Reset: now.Add(-time.Minute)}},
+		"over, no reset":   {err: &agentrun.LimitError{At: now.Add(-2 * time.Hour)}},
+		"a later one held": {err: &agentrun.LimitError{At: hit, Reset: now.Add(time.Hour)}, before: map[string]config.Limit{"codex": later}, want: map[string]config.Limit{"codex": later}, logged: 1},
+	} {
+		t.Run(name, func(t *testing.T) {
+			dir := t.TempDir()
+			control := config.ControlFile(filepath.Join(t.TempDir(), "state.json"))
+			if err := control.Save(&config.Control{Limits: c.before}); err != nil {
+				t.Fatal(err)
+			}
+			r := &Repo{Name: "r", Path: dir, Log: events.Open(dir, "r")}
+			if err := RecordSessionLimit(control, r, "codex:m", agentrun.Result{Err: c.err}, now); err != nil {
+				t.Fatal(err)
+			}
+			got, err := control.Load()
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !maps.EqualFunc(got.Limits, c.want, func(a, b config.Limit) bool { return a.Until.Equal(b.Until) && a.Model == b.Model }) {
+				t.Errorf("limits %+v, want %+v", got.Limits, c.want)
+			}
+			// What the dispatcher's runs, and the next factory plan, go by.
+			if scope := pipeline.PausedBy(pipeline.InForce(got.Limits, now), "codex:any"); (scope != "") != (len(c.want) > 0) {
+				t.Errorf("a codex run is stopped by %q", scope)
+			}
+			evs, err := r.Log.Read()
+			if err != nil || len(evs) != c.logged || (c.logged > 0 && evs[0].Event != events.FactoryPaused) {
+				t.Errorf("journal %+v, %v; want %d pauses", evs, err, c.logged)
+			}
+		})
 	}
 }
 

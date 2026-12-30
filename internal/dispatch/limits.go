@@ -14,21 +14,15 @@ import (
 	"github.com/ericschaal/factory/internal/pipeline"
 )
 
-const (
-	LimitProbe = time.Hour       // retry after a usage limit with no reset time
-	LimitCheck = 5 * time.Minute // probe a provider at its usage limit for an early reset
-)
+// LimitCheck is how often a provider at its usage limit is probed for an
+// early reset.
+const LimitCheck = 5 * time.Minute
 
 // pauseForLimit stops new runs on the models limit's scopes cover (see
-// pipeline.ScopeLimits) until it resets, or for an hour when the reset time
-// is unknown (the next start is the probe). Runs on other scopes go on
-// starting.
+// pipeline.ScopeLimits) until it ends (pipeline.LimitEnd; the next start is
+// the probe). Runs on other scopes go on starting.
 func (d *Dispatcher) pauseForLimit(model string, limit *agentrun.LimitError) {
-	until := limit.Reset
-	if until.IsZero() || until.Before(d.Now()) {
-		until = d.Now().Add(LimitProbe)
-	}
-	set := pipeline.ScopeLimits(model, limit, until)
+	set := pipeline.ScopeLimits(model, limit, pipeline.LimitEnd(limit, d.Now()))
 	// A probe going for one of these scopes asked before this run's answer:
 	// stopped before the update below, it cannot lift what the run found.
 	d.mu.Lock()
@@ -38,31 +32,54 @@ func (d *Dispatcher) pauseForLimit(model string, limit *agentrun.LimitError) {
 		}
 	}
 	d.mu.Unlock()
-	c, err := d.Control.Update(func(c *config.Control) {
+	if err := recordLimits(d.Control, set, d.Repos); err != nil {
+		d.logf("control state: %v", err)
+		return
+	}
+	d.mu.Lock()
+	for s := range set {
+		d.probedAt[s] = d.Now()
+	}
+	d.mu.Unlock()
+}
+
+// recordLimits keeps set, limits by scope, in control, where a later limit
+// already on a scope stands, and says so in each repo's journal.
+func recordLimits(control config.ControlFile, set map[string]config.Limit, repos []*Repo) error {
+	c, err := control.Update(func(c *config.Control) {
 		if c.Limits == nil {
 			c.Limits = map[string]config.Limit{}
 		}
 		for s, l := range set {
-			if c.Limits[s].Until.Before(until) {
+			if c.Limits[s].Until.Before(l.Until) {
 				c.Limits[s] = l
 			}
 		}
 	})
 	if err != nil {
-		d.logf("control state: %v", err)
-		return
+		return err
 	}
-	scopes := slices.Sorted(maps.Keys(set))
-	d.mu.Lock()
-	for _, s := range scopes {
-		d.probedAt[s] = d.Now()
-	}
-	d.mu.Unlock()
-	for _, s := range scopes {
-		for _, r := range d.Repos {
+	for _, s := range slices.Sorted(maps.Keys(set)) {
+		for _, r := range repos {
 			_ = r.Log.Add(events.Event{Event: events.FactoryPaused, Detail: s + " usage limit until " + c.Limits[s].Until.Local().Format("15:04")})
 		}
 	}
+	return nil
+}
+
+// RecordSessionLimit records in control the usage limit that a live session
+// of r on model ended at, res's, as a run's is recorded, unless it is over
+// by now.
+func RecordSessionLimit(control config.ControlFile, r *Repo, model string, res agentrun.Result, now time.Time) error {
+	limit, ok := errors.AsType[*agentrun.LimitError](res.Err)
+	if !ok {
+		return nil
+	}
+	set := pipeline.InForce(pipeline.ScopeLimits(model, limit, pipeline.LimitEnd(limit, now)), now)
+	if len(set) == 0 {
+		return nil
+	}
+	return recordLimits(control, set, []*Repo{r})
 }
 
 // resumeAfterLimit clears each scope's usage limit once it has reset. The
