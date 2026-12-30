@@ -38,14 +38,19 @@ func TestInteractiveBackends(t *testing.T) {
 
 // standInDocker is a docker CLI that logs each command line to dir/log and
 // plays a session: its container runs until it is removed by name, or ends
-// at once when dir/exit exists; a transcript step prints dir/transcript;
-// with dir/down the daemon does not answer.
+// at once when dir/exit exists, and exists only a second after docker run
+// started when dir/late does, so that a removal before then finds none;
+// with dir/fail docker run fails as docker itself does; a transcript step
+// prints dir/transcript; with dir/down the daemon does not answer.
 const standInDocker = `#!/bin/sh
 d=%s
-echo "$*" >> "$d/log"
+printf '%%s\n' "$*" >> "$d/log"
 [ -f "$d/down" ] && { echo "cannot connect to the docker daemon" >&2; exit 1; }
 case "$*" in
   "run --rm --init "*)
+    [ -f "$d/fail" ] && { echo "docker: Error response from daemon" >&2; exit 125; }
+    touch "$d/starting"
+    [ -f "$d/late" ] && sleep 1
     rm -f "$d/removed"; touch "$d/running"
     [ -f "$d/exit" ] && exit 0
     while [ ! -f "$d/removed" ]; do sleep 0.05; done; exit 137 ;;
@@ -227,40 +232,98 @@ func TestPlanSessionRunsInAContainer(t *testing.T) {
 }
 
 // Ctrl-C does not end the session; a SIGTERM sent to factory plan does, and
-// leaves no container, volume or door process. A second session of the repo
-// is refused while the first runs.
-func TestPlanSessionStopsOnSIGTERM(t *testing.T) {
-	r, c, dir, door := planFixture(t)
-	var second error
-	var early bool
-	signalled := make(chan struct{})
-	go func() {
-		defer close(signalled)
-		for range 400 {
-			if _, err := os.Stat(filepath.Join(dir, "running")); err == nil {
-				break
+// so does the SIGHUP of a closed terminal, even before docker has made the
+// container: each leaves no container, volume or door process, and the
+// session's end is still recorded. A second session of the repo is refused
+// while the first runs.
+func TestPlanSessionStopsOnASignal(t *testing.T) {
+	for name, tc := range map[string]struct {
+		sig  syscall.Signal
+		late bool
+	}{
+		"SIGTERM":                             {sig: syscall.SIGTERM},
+		"SIGHUP":                              {sig: syscall.SIGHUP},
+		"SIGTERM before the container exists": {sig: syscall.SIGTERM, late: true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			r, c, dir, door := planFixture(t)
+			wait := "running"
+			if tc.late {
+				wait = "starting"
+				if err := os.WriteFile(filepath.Join(dir, "late"), nil, 0o644); err != nil {
+					t.Fatal(err)
+				}
 			}
-			time.Sleep(50 * time.Millisecond)
-		}
-		second = (planCmd{}).planSession(context.Background(), r, c, agent.Backends(), nil, door, ready)
-		_ = syscall.Kill(os.Getpid(), syscall.SIGINT)
-		time.Sleep(300 * time.Millisecond)
-		_, err := os.Stat(filepath.Join(dir, "removed"))
-		early = err == nil
-		_ = syscall.Kill(os.Getpid(), syscall.SIGTERM)
-	}()
+			var second error
+			var early bool
+			signalled := make(chan struct{})
+			go func() {
+				defer close(signalled)
+				for range 400 {
+					if _, err := os.Stat(filepath.Join(dir, wait)); err == nil {
+						break
+					}
+					time.Sleep(50 * time.Millisecond)
+				}
+				if !tc.late {
+					second = (planCmd{}).planSession(context.Background(), r, c, agent.Backends(), nil, door, ready)
+					_ = syscall.Kill(os.Getpid(), syscall.SIGINT)
+					time.Sleep(300 * time.Millisecond)
+					_, err := os.Stat(filepath.Join(dir, "removed"))
+					early = err == nil
+				}
+				_ = syscall.Kill(os.Getpid(), tc.sig)
+			}()
+			start := time.Now()
+			err := (planCmd{}).planSession(context.Background(), r, c, agent.Backends(), nil, door, ready)
+			<-signalled
+			if err == nil || !strings.Contains(err.Error(), "stopped by a signal") {
+				t.Fatalf("planSession = %v, want stopped by a signal", err)
+			}
+			if took := time.Since(start); took > stopDeadline/2 {
+				t.Errorf("the session took %s to stop", took)
+			}
+			if early {
+				t.Error("Ctrl-C removed the session's container")
+			}
+			if !tc.late && !errors.Is(second, dispatch.ErrPlanRunning) {
+				t.Errorf("second session = %v, want %v", second, dispatch.ErrPlanRunning)
+			}
+			checkNothingLeft(t, dir)
+			if log, err := r.Log.Read(); err != nil || len(log) != 2 || log[1].Event != events.PlanEnded || log[1].Detail != "stopped" {
+				t.Errorf("planning journal = %+v, %v; want the session's end recorded as stopped", log, err)
+			}
+		})
+	}
+}
+
+// A signal that arrived while the container was being readied starts no
+// session, and what was made is removed.
+func TestRunOwnerDoesNotStartOnceStopped(t *testing.T) {
+	stopped, cancel := context.WithCancel(context.Background())
+	cancel()
+	cmd := exec.Command(filepath.Join(t.TempDir(), "never-run"))
+	if terminated, err := runOwner(stopped, cmd, "factory-app.plan-agent-00000000", nil); !terminated || err != nil || cmd.Process != nil {
+		t.Errorf("runOwner = %v, %v, started %v; want it stopped before it starts", terminated, err, cmd.Process != nil)
+	}
+}
+
+// When docker cannot start the container, factory plan fails: docker run's
+// own exit codes are not the session's.
+func TestPlanFailsWhenDockerCannotRun(t *testing.T) {
+	r, c, dir, door := planFixture(t)
+	if err := os.WriteFile(filepath.Join(dir, "fail"), nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
 	err := (planCmd{}).planSession(context.Background(), r, c, agent.Backends(), nil, door, ready)
-	<-signalled
-	if err == nil || !strings.Contains(err.Error(), "SIGTERM") {
-		t.Fatalf("planSession = %v, want stopped by SIGTERM", err)
+	if err == nil || !strings.Contains(err.Error(), "did not run") {
+		t.Fatalf("planSession = %v, want an error saying the session did not run", err)
 	}
-	if early {
-		t.Error("Ctrl-C removed the session's container")
+	for code, want := range map[int]bool{0: false, 1: false, 124: false, 125: true, 126: true, 127: true, 137: false} {
+		if dockerFailed(code) != want {
+			t.Errorf("dockerFailed(%d) = %v", code, !want)
+		}
 	}
-	if !errors.Is(second, dispatch.ErrPlanRunning) {
-		t.Errorf("second session = %v, want %v", second, dispatch.ErrPlanRunning)
-	}
-	checkNothingLeft(t, dir)
 }
 
 // With docker not working, factory plan stops before any session and

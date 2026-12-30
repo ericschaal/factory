@@ -148,10 +148,11 @@ func (c *Container) PrepareSession(ctx context.Context) error {
 }
 
 // EndSession saves what a live session in c leaves, once its container is
-// gone: the Codex sign-in it refreshed, as runs do, and the transcript of
-// Claude Code's session, written to the host files main and subagents,
-// which it makes.
-func (c *Container) EndSession(session, main, subagents string) error {
+// gone: the Codex sign-in it refreshed, as runs do, and the transcripts of
+// every Claude Code session in its volume (a /clear goes on under a new
+// session id), written to the host files main and subagents, which it
+// makes.
+func (c *Container) EndSession(main, subagents string) error {
 	var errs []error
 	if c.CodexAuth != "" {
 		if err := c.saveCodex(); err != nil {
@@ -161,7 +162,7 @@ func (c *Container) EndSession(session, main, subagents string) error {
 	ctx, cancel := context.WithTimeout(context.Background(), 2*(stepDeadline+removeTimeout))
 	defer cancel()
 	for file, sub := range map[string]bool{main: false, subagents: true} {
-		args, err := container.TranscriptArgs(c.step(), session, sub)
+		args, err := container.TranscriptArgs(c.step(), sub)
 		if err == nil {
 			err = os.MkdirAll(filepath.Dir(file), 0o755)
 		}

@@ -3,6 +3,7 @@ package dispatch
 import (
 	"context"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -10,6 +11,7 @@ import (
 	factory "github.com/ericschaal/factory"
 	"github.com/ericschaal/factory/internal/config"
 	"github.com/ericschaal/factory/internal/container"
+	"github.com/ericschaal/factory/internal/filelock"
 )
 
 type imageKey struct {
@@ -150,8 +152,14 @@ func (w *DockerWorkspace) build(ctx context.Context, r *Repo, head string) (stri
 		img, err := w.Docker.Build(ctx, repoImage(r), dockerfile, factoryCtx, nil, "default")
 		return img, w.stepInfra(ctx, "building the default image", err)
 	}
-	w.baseMu.Lock()
-	defer w.baseMu.Unlock()
+	// BaseImage is a tag every repo's recipe shares, on a docker that
+	// `factory plan` builds on too, in its own process: the lock holds other
+	// builds of it until this recipe's own build is done with it.
+	lock, err := filelock.LockContext(ctx, filepath.Join(config.Home(), "base-image.lock"))
+	if err != nil {
+		return "", fmt.Errorf("waiting for other builds of %s: %w", BaseImage, err)
+	}
+	defer lock.Close()
 	if _, err := w.Docker.Build(ctx, BaseImage, dockerfile, factoryCtx, nil, "base"); err != nil {
 		return "", w.stepInfra(ctx, "building "+BaseImage, err)
 	}

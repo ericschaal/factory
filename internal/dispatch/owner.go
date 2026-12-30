@@ -1,6 +1,7 @@
 package dispatch
 
 import (
+	"bufio"
 	"context"
 	"encoding/json"
 	"errors"
@@ -9,6 +10,8 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
@@ -29,7 +32,8 @@ import (
 // beads into the Backlog, and reads and sets the product brief, only through
 // the door: the MCP server on the host, reached through the container's
 // relay (ServeDoor). Its investigators, subagents that report back to it,
-// are kept from the door, so only it files.
+// are kept from the door. Claude Code's own subagents are not: they have
+// the session's tools, so its prompt keeps filing to the session itself.
 func OwnerSession(model, prompt string) agent.Spec {
 	var doorTools []string
 	for _, t := range door.Tools {
@@ -42,7 +46,9 @@ func OwnerSession(model, prompt string) agent.Spec {
 			", with every permission and the network: run commands, install tools and try Claude, Codex and agy themselves " +
 			"to check how a tool behaves, before trusting a web page. Nothing in the container outlives the session. " +
 			"For a wide read, such as an audit, hand parts to investigator subagents in parallel: they report " +
-			"back to you and cannot file. Weigh their reports when preparing your proposal.",
+			"back to you and cannot file. Weigh their reports when preparing your proposal. " +
+			"Only you file beads or set the brief, and only once the lead has agreed: tell any other subagent you start " +
+			"not to use the factory MCP tools.",
 		Subagents: map[string]agent.Subagent{"investigator": {
 			Description: "Investigates one question about the repository, a tool or the web, and reports what it found. " +
 				"It files nothing; give it a self-contained task and the answer you need back.",
@@ -145,18 +151,18 @@ func TranscriptPaths(r *Repo, run string) (main, subagents string) {
 	return filepath.Join(runsDir(r), run+".jsonl"), filepath.Join(runsDir(r), run+".subagents.jsonl")
 }
 
+// doorConnections is how many connections ServeDoor serves at once: the
+// session asks for them, so it is bounded.
+const doorConnections = 8
+
 // ServeDoor serves the door command, an MCP server on the host, to the
 // session in the running container name, through its relay
-// (container.RelayCmd): two docker exec processes join the server's stdin
-// and stdout to the relay's pipes. It serves each connection the session
-// makes, waiting for the container to start, until ctx ends or the
-// container is gone; then none of its processes is left.
+// (container.RelayCmd): for each connection the session makes, a server
+// whose stdin and stdout two docker exec processes join to the
+// connection's pipes. It waits for the container to start and serves until
+// ctx ends; then none of its processes is left.
 func ServeDoor(ctx context.Context, name string, door []string) error {
-	requests, err := container.RelayRequestsArgs(name)
-	if err != nil {
-		return err
-	}
-	responses, err := container.RelayResponsesArgs(name)
+	listen, err := container.RelayListenArgs(name)
 	if err != nil {
 		return err
 	}
@@ -164,16 +170,42 @@ func ServeDoor(ctx context.Context, name string, door []string) error {
 	if err != nil {
 		return err
 	}
-	started := false
+	var conns sync.WaitGroup
+	defer conns.Wait()
+	slots := make(chan struct{}, doorConnections)
 	for ctx.Err() == nil {
-		ok, err := serveDoorOnce(ctx, requests, responses, door, env)
+		listener := exec.CommandContext(ctx, "docker", listen...)
+		listener.Env, listener.WaitDelay = env, 5*time.Second
+		out, err := listener.StdoutPipe()
 		if err != nil {
 			return err
 		}
-		if started && !ok {
-			return nil // the container is gone
+		if err := listener.Start(); err != nil {
+			return err
 		}
-		started = started || ok
+		lines := bufio.NewScanner(out)
+		for lines.Scan() {
+			requests, err := container.RelayInArgs(name, lines.Text())
+			if err != nil {
+				continue // not a connection: the container writes what it likes here
+			}
+			responses, err := container.RelayOutArgs(name, lines.Text())
+			if err != nil {
+				continue
+			}
+			select {
+			case slots <- struct{}{}:
+			default:
+				continue
+			}
+			conns.Go(func() {
+				defer func() { <-slots }()
+				if err := serveDoorConn(ctx, requests, responses, door, env); err != nil && ctx.Err() == nil {
+					fmt.Fprintln(os.Stderr, "factory: the planner's factory tools:", err)
+				}
+			})
+		}
+		_ = listener.Wait() // no container yet, or it is gone: ctx says which
 		select {
 		case <-ctx.Done():
 		case <-time.After(200 * time.Millisecond):
@@ -182,53 +214,141 @@ func ServeDoor(ctx context.Context, name string, door []string) error {
 	return nil
 }
 
-// serveDoorOnce serves one connection, and reports whether the container
-// was there to read from.
-func serveDoorOnce(ctx context.Context, requests, responses, door, env []string) (bool, error) {
-	ctx, cancel := context.WithCancel(ctx)
-	defer cancel()
-	inR, inW, err := os.Pipe()
-	if err != nil {
-		return false, err
+// doorRestarts is how often a connection's server is started again in
+// place when it fails before it answered anything.
+const doorRestarts = 5
+
+// doorReplay is the most of a connection's first requests kept to send
+// again to a server started in place of one that failed.
+const doorReplay = 1 << 20
+
+// doorRequests carries a connection's requests to its server, and keeps
+// them until a server answers, so the server started in place of one that
+// failed at its start gets them too.
+type doorRequests struct {
+	answered atomic.Bool // a server wrote something back
+
+	mu      sync.Mutex
+	pending []byte
+	server  io.WriteCloser // the running server's stdin, or nil
+	ended   bool           // the session closed the connection
+}
+
+// Write sends p, requests from the session, to the server.
+func (r *doorRequests) Write(p []byte) (int, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	switch {
+	case r.answered.Load():
+		r.pending = nil
+	case len(r.pending)+len(p) > doorReplay:
+		r.answered.Store(true) // too much to send again: the server stands or the connection falls
+		r.pending = nil
+	default:
+		r.pending = append(r.pending, p...)
 	}
+	if r.server != nil {
+		_, _ = r.server.Write(p) // a server that died is seen by its exit
+	}
+	return len(p), nil
+}
+
+// attach makes stdin the server's, and sends it what no server answered.
+func (r *doorRequests) attach(stdin io.WriteCloser) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.server = stdin
+	_, _ = stdin.Write(r.pending)
+	if r.ended {
+		stdin.Close()
+	}
+}
+
+// end closes the server's stdin: the session closed the connection.
+func (r *doorRequests) end() {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.ended = true
+	if r.server != nil {
+		r.server.Close()
+	}
+}
+
+// doorResponses notes that a server answered.
+type doorResponses struct {
+	io.Writer
+	answered *atomic.Bool
+}
+
+func (w doorResponses) Write(p []byte) (int, error) {
+	w.answered.Store(true)
+	return w.Writer.Write(p)
+}
+
+// serveDoorConn serves one connection. A server that fails before it
+// answered anything, at its start, say, is started again on the same
+// connection, with the requests sent so far. One that ends later takes the
+// connection with it: closing the responses lets the relay end, so the
+// session sees the server close and can connect to a new one.
+func serveDoorConn(ctx context.Context, requests, responses, door, env []string) error {
 	outR, outW, err := os.Pipe()
 	if err != nil {
-		inR.Close()
-		inW.Close()
-		return false, err
+		return err
 	}
+	var reqs doorRequests
 	from := exec.CommandContext(ctx, "docker", requests...)
-	from.Env, from.Stdout = env, inW
-	server := exec.CommandContext(ctx, door[0], door[1:]...)
-	server.Stdin, server.Stdout, server.Stderr = inR, outW, os.Stderr
+	from.Env, from.Stdout, from.WaitDelay = env, &reqs, 5*time.Second
 	to := exec.CommandContext(ctx, "docker", responses...)
-	to.Env, to.Stdin = env, outR
-	cmds := []*exec.Cmd{from, server, to}
+	to.Env, to.Stdin, to.WaitDelay = env, outR, 5*time.Second
+	if err := from.Start(); err != nil {
+		outR.Close()
+		outW.Close()
+		return err
+	}
+	fromDone := make(chan struct{})
+	go func() {
+		_ = from.Wait() // its end is the connection's, whatever its exit
+		reqs.end()
+		close(fromDone)
+	}()
+	err = to.Start()
+	outR.Close()
+	if err != nil {
+		outW.Close()
+		<-fromDone
+		return err
+	}
 	var startErr error
-	var running []*exec.Cmd
-	for _, c := range cmds {
-		c.WaitDelay = 5 * time.Second
-		if startErr = c.Start(); startErr != nil {
+	for try := 0; ; try++ {
+		server := exec.CommandContext(ctx, door[0], door[1:]...)
+		server.Stdout, server.Stderr, server.WaitDelay = doorResponses{outW, &reqs.answered}, os.Stderr, 5*time.Second
+		var stdin io.WriteCloser
+		if stdin, startErr = server.StdinPipe(); startErr != nil {
 			break
 		}
-		running = append(running, c)
-	}
-	for _, f := range []*os.File{inR, inW, outR, outW} {
-		f.Close()
-	}
-	if startErr != nil {
-		cancel()
-	}
-	var fromErr error
-	for _, c := range running {
-		// Each ends when the one before it closes its output; the last
-		// one's end, or ctx, ends them all.
-		err := c.Wait()
-		if c == from {
-			fromErr = err
+		if startErr = server.Start(); startErr != nil {
+			break
+		}
+		reqs.attach(stdin)
+		if server.Wait() == nil || reqs.answered.Load() || try >= doorRestarts {
+			break
+		}
+		gone := false
+		select {
+		case <-fromDone: // the session closed the connection, or the container is gone
+			gone = true
+		case <-ctx.Done():
+			gone = true
+		case <-time.After(500 * time.Millisecond):
+		}
+		if gone {
+			break
 		}
 	}
-	return startErr == nil && fromErr == nil, startErr
+	outW.Close()
+	_ = to.Wait()
+	<-fromDone
+	return startErr
 }
 
 // Door is the planner's door for repo r (door.Server), for a session on

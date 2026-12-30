@@ -120,6 +120,13 @@ func (c planCmd) planSession(ctx context.Context, r *dispatch.Repo, containers c
 	if err != nil {
 		return err
 	}
+	// From here on a SIGTERM, or the SIGHUP of a closed terminal, stops the
+	// session and still cleans up after it: neither may end the process.
+	stopped, release := signal.NotifyContext(context.Background(), syscall.SIGTERM, syscall.SIGHUP)
+	defer release()
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	defer context.AfterFunc(stopped, cancel)()
 	if err := ready(ctx); err != nil {
 		return err
 	}
@@ -152,13 +159,13 @@ func (c planCmd) planSession(ctx context.Context, r *dispatch.Repo, containers c
 		fmt.Fprintln(os.Stderr, "factory: recording planning start:", err)
 	}
 	fmt.Fprintln(os.Stderr, "Planning with", id)
-	terminated, err := runOwner(cmd, name, []string{self, "mcp", "--repo", r.Path, "--model", id})
+	terminated, err := runOwner(stopped, cmd, name, []string{self, "mcp", "--repo", r.Path, "--model", id})
 	ev.Event = events.PlanEnded
 	if terminated || err != nil {
 		ev.Detail = "stopped"
 	}
 	main, subagents := dispatch.TranscriptPaths(r, run)
-	if saveErr := place.Container.EndSession(session, main, subagents); saveErr != nil {
+	if saveErr := place.Container.EndSession(main, subagents); saveErr != nil {
 		fmt.Fprintln(os.Stderr, "factory: keeping what the session left:", saveErr)
 	}
 	res, readErr := agent.InteractiveUsage(main, subagents)
@@ -169,28 +176,44 @@ func (c planCmd) planSession(ctx context.Context, r *dispatch.Repo, containers c
 	if logErr := r.Log.Add(ev); logErr != nil {
 		fmt.Fprintln(os.Stderr, "factory: recording planning end:", logErr)
 	}
-	var exit *exec.ExitError
-	if err != nil && !errors.As(err, &exit) {
-		return fmt.Errorf("the %s session did not run: %w", id, err)
-	}
 	if terminated {
-		return errors.New("stopped by SIGTERM")
+		return errors.New("stopped by a signal")
+	}
+	if exit, ok := errors.AsType[*exec.ExitError](err); ok && !dockerFailed(exit.ExitCode()) {
+		return nil // the session's own exit
+	}
+	if err != nil {
+		return fmt.Errorf("the %s session did not run: %w", id, err)
 	}
 	return nil
 }
+
+// dockerFailed reports whether docker run's exit code is docker's own
+// failure, or a command it could not run, not the session's (notSignedIn).
+func dockerFailed(code int) bool { return code >= 125 && code <= 127 }
+
+// stopDeadline is how long a stopped session's docker CLI gets to end once
+// its container is being removed, before it is killed.
+const stopDeadline = 30 * time.Second
 
 // runOwner runs the session's docker command, for the container name, with
 // door, its tools' server, on the host (dispatch.ServeDoor), and waits for
 // it. On a terminal Ctrl-C is a key the session reads; factory catches the
 // signal too, so one sent to its process group does not end it before it
-// has cleaned up. A SIGTERM sent to factory ends the session, and runOwner
-// reports it. Signalling the docker CLI does not reliably end the
+// has cleaned up. When stopped ends, a SIGTERM or SIGHUP sent to factory,
+// the session ends, and runOwner reports it; one that was stopped already
+// does not start. Signalling the docker CLI does not reliably end the
 // container, so on every way out the container is removed by name, and then
-// the door's processes are stopped.
-func runOwner(cmd *exec.Cmd, name string, door []string) (terminated bool, err error) {
+// the door's processes are stopped. A stopped session's container may not
+// exist yet, so it is removed again until the docker CLI ends, which is
+// killed at stopDeadline.
+func runOwner(stopped context.Context, cmd *exec.Cmd, name string, door []string) (terminated bool, err error) {
 	sigs := make(chan os.Signal, 1)
-	signal.Notify(sigs, os.Interrupt, syscall.SIGTERM)
+	signal.Notify(sigs, os.Interrupt)
 	defer signal.Stop(sigs)
+	if stopped.Err() != nil {
+		return true, nil
+	}
 	if err := cmd.Start(); err != nil {
 		return false, err
 	}
@@ -199,26 +222,35 @@ func runOwner(cmd *exec.Cmd, name string, door []string) (terminated bool, err e
 	go func() { served <- dispatch.ServeDoor(ctx, name, door) }()
 	done := make(chan error, 1)
 	go func() { done <- cmd.Wait() }()
-	stop := func() {
-		if err := removeContainer(name); err != nil {
+	remove := func() {
+		if err := removeContainer(name); err != nil && !strings.Contains(strings.ToLower(err.Error()), "no such container") {
 			fmt.Fprintf(os.Stderr, "factory: removing the planner's container %s: %v\n", name, err)
 		}
+	}
+	defer func() {
+		remove()
 		cancel()
 		if err := <-served; err != nil {
 			fmt.Fprintln(os.Stderr, "factory: the planner's factory tools:", err)
 		}
+	}()
+	select {
+	case err := <-done:
+		return false, err
+	case <-stopped.Done():
 	}
+	deadline := time.After(stopDeadline)
+	again := time.NewTicker(500 * time.Millisecond)
+	defer again.Stop()
 	for {
+		remove()
 		select {
-		case s := <-sigs:
-			if s == syscall.SIGTERM {
-				terminated = true
-				stop()
-				return terminated, <-done
-			}
 		case err := <-done:
-			stop()
-			return terminated, err
+			return true, err
+		case <-deadline:
+			_ = cmd.Process.Kill()
+			return true, <-done
+		case <-again.C:
 		}
 	}
 }

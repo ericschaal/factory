@@ -41,7 +41,7 @@ of its reach. The factory drives the `docker` CLI only ([internal/container](../
   ([`PlannerSignIns`](../internal/dispatch/owner.go)). Reading beads and
   GitHub, and filing beads, stay in an MCP server on the host: the firewall
   keeps containers off the host, so the host reaches in, joining the
-  server to two named pipes in the run volume with `docker exec`
+  server to named pipes in the run volume, a pair for each connection, with `docker exec`
   ([`ServeDoor`](../internal/dispatch/owner.go)): no port, no socket mount.
   Nothing the session makes carries the factory home's label, so a starting
   dispatcher's sweep leaves it alone; the next `factory plan` removes what a

@@ -25,7 +25,8 @@ func TestOwnerSession(t *testing.T) {
 	if s.Dir != container.RepoDir {
 		t.Errorf("session in %q, want the container's clone", s.Dir)
 	}
-	for _, want := range []string{"run commands", "network"} {
+	// Claude Code's own subagents have the session's tools, the door's too.
+	for _, want := range []string{"run commands", "network", "Only you file beads or set the brief", "not to use the factory MCP tools"} {
 		if !strings.Contains(s.SystemPrompt, want) {
 			t.Errorf("the session is not told of %q: %s", want, s.SystemPrompt)
 		}

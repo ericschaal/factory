@@ -5,15 +5,18 @@ import (
 	"regexp"
 )
 
-// Where a live session (factory plan) finds its factory tools: two named
-// pipes in the run volume. The firewall keeps containers off the host, so
-// the host reaches in: the session's MCP server command is RelayCmd, and the
-// host joins the tool server's stdin and stdout to the pipes with
-// RelayRequestsArgs and RelayResponsesArgs. No port, no socket mount.
+// Where a live session (factory plan) finds its factory tools: named pipes
+// in the run volume. The firewall keeps containers off the host, so the
+// host reaches in: the session's MCP server command is RelayCmd, which
+// makes a pair of pipes for its connection and names the connection on the
+// control pipe, where the host listens (RelayListenArgs) and joins a tool
+// server's stdin and stdout to the pair (RelayInArgs, RelayOutArgs). No
+// port, no socket mount. A pair per connection keeps a session that
+// connects again from meeting what its last connection left.
 const (
-	relayDir       = WorkDir + "/.door"
-	relayRequests  = relayDir + "/requests"
-	relayResponses = relayDir + "/responses"
+	relayDir     = WorkDir + "/.door"
+	relayConnect = relayDir + "/connect"
+	relayConn    = relayDir + "/c."
 )
 
 // SessionDetachKeys replaces docker's detach keys, whose default starts
@@ -21,27 +24,59 @@ const (
 const SessionDetachKeys = "ctrl-^,ctrl-^"
 
 // RelayCmd is the MCP server command of a session in a container: it copies
-// its stdin to the requests pipe and the responses pipe to its stdout.
+// its stdin to its connection's requests pipe and the responses pipe to its
+// stdout, and exits when either ends, so the session sees a server that
+// went away on the host as closed, and can connect again.
 func RelayCmd() []string {
-	return []string{"sh", "-c", `cat ` + relayResponses + ` & cat > ` + relayRequests + `; kill $! 2>/dev/null`}
+	return []string{"sh", "-c", `exec 3<&0
+c=` + relayConn + `$$
+rm -f "$c.in" "$c.out"
+mkfifo "$c.in" "$c.out" || exit 1
+echo $$ > ` + relayConnect + `
+cat <&3 > "$c.in" & in=$!
+cat "$c.out" & out=$!
+while kill -0 "$in" 2>/dev/null && kill -0 "$out" 2>/dev/null; do sleep 0.2; done
+kill "$in" "$out" 2>/dev/null
+rm -f "$c.in" "$c.out"
+exit 0`}
 }
 
-// RelayRequestsArgs prints, from the running container name, what RelayCmd
-// was sent: the tool server's stdin.
-func RelayRequestsArgs(name string) ([]string, error) {
+var relayConnRe = regexp.MustCompile(`^[0-9]{1,10}$`)
+
+func relayExec(name string, stdin bool, script string) ([]string, error) {
 	if !IsAgentName(name) {
 		return nil, fmt.Errorf("container %q: not a run's agent container", name)
 	}
-	return []string{"exec", name, "cat", relayRequests}, nil
+	args := []string{"exec"}
+	if stdin {
+		args = append(args, "--interactive")
+	}
+	return append(args, name, "sh", "-c", script), nil
 }
 
-// RelayResponsesArgs sends its stdin, the tool server's stdout, to RelayCmd
-// in the running container name.
-func RelayResponsesArgs(name string) ([]string, error) {
-	if !IsAgentName(name) {
-		return nil, fmt.Errorf("container %q: not a run's agent container", name)
+// RelayListenArgs prints, from the running container name, the connection
+// each RelayCmd names as it starts, a line each. It holds the control pipe
+// open both ways, so it never ends while the container runs.
+func RelayListenArgs(name string) ([]string, error) {
+	return relayExec(name, false, "exec 3<>"+relayConnect+"; exec cat <&3")
+}
+
+// RelayInArgs prints what the RelayCmd of connection conn, a line
+// RelayListenArgs printed, was sent: the tool server's stdin.
+func RelayInArgs(name, conn string) ([]string, error) {
+	if !relayConnRe.MatchString(conn) {
+		return nil, fmt.Errorf("relay connection %q: not a number", conn)
 	}
-	return []string{"exec", "--interactive", name, "sh", "-c", "cat > " + relayResponses}, nil
+	return relayExec(name, false, "exec cat "+relayConn+conn+".in")
+}
+
+// RelayOutArgs sends its stdin, the tool server's stdout, to the RelayCmd
+// of connection conn.
+func RelayOutArgs(name, conn string) ([]string, error) {
+	if !relayConnRe.MatchString(conn) {
+		return nil, fmt.Errorf("relay connection %q: not a number", conn)
+	}
+	return relayExec(name, true, "exec cat > "+relayConn+conn+".out")
 }
 
 // claudeConfigDir is Claude Code's config in the run volume (CLAUDE_CONFIG_DIR).
@@ -59,12 +94,13 @@ const (
 	SessionSettingsJSON = `{"skipDangerousModePermissionPrompt":true}`
 )
 
-// sessionSeedScript makes the relay's pipes and writes Claude Code's
+// sessionSeedScript makes the relay's control pipe and writes Claude Code's
 // settings ($1 .claude.json, $2 settings.json) in the run volume.
 const sessionSeedScript = `set -eu
 mkdir -p ` + relayDir + ` ` + claudeConfigDir + `
-rm -f ` + relayRequests + ` ` + relayResponses + `
-mkfifo ` + relayRequests + ` ` + relayResponses + `
+rm -rf ` + relayDir + `
+mkdir ` + relayDir + `
+mkfifo ` + relayConnect + `
 printf '%s\n' "$1" > ` + claudeConfigDir + `/.claude.json
 printf '%s\n' "$2" > ` + claudeConfigDir + `/settings.json`
 
@@ -74,30 +110,27 @@ func SessionSeedArgs(s Step) ([]string, error) {
 	return s.args("session-seed", stepOpts{rw: true}, sessionSeedScript, SessionClaudeJSON, SessionSettingsJSON)
 }
 
-var sessionIDRe = regexp.MustCompile(`^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$`)
-
-// transcriptScript prints the transcript of Claude Code's session $1: its
-// own, or with $2 "subagents" those of its subagents, one after another.
+// transcriptScript prints the transcripts of every Claude Code session in
+// the run volume, one after another: the sessions' own, or with $1
+// "subagents" those of their subagents. The volume is new for each live
+// session, so they are all its own: a /clear goes on under a new session id.
 const transcriptScript = `set -eu
 cd ` + claudeConfigDir + `/projects 2>/dev/null || exit 0
-if [ "$2" = subagents ]; then
-  for f in ./*/"$1"/subagents/*.jsonl; do [ -f "$f" ] && [ ! -L "$f" ] && cat "$f"; done
+if [ "$1" = subagents ]; then
+  for f in ./*/*/subagents/*.jsonl; do [ -f "$f" ] && [ ! -L "$f" ] && cat "$f"; done
 else
-  for f in ./*/"$1".jsonl; do [ -f "$f" ] && [ ! -L "$f" ] && cat "$f"; done
+  for f in ./*/*.jsonl; do [ -f "$f" ] && [ ! -L "$f" ] && cat "$f"; done
 fi
 exit 0`
 
-// TranscriptArgs prints the transcript of the Claude Code session in the
-// run volume, or of its subagents, from a container with no network and the
-// volume read-only: it leaves as a stream the host writes to a file it
+// TranscriptArgs prints the transcripts of the Claude Code sessions in the
+// run volume, or of their subagents, from a container with no network and
+// the volume read-only: they leave as a stream the host writes to a file it
 // names, never as files.
-func TranscriptArgs(s Step, session string, subagents bool) ([]string, error) {
-	if !sessionIDRe.MatchString(session) {
-		return nil, fmt.Errorf("session %q: not a session id", session)
-	}
-	which := "session"
+func TranscriptArgs(s Step, subagents bool) ([]string, error) {
+	which := "sessions"
 	if subagents {
 		which = "subagents"
 	}
-	return s.args("transcript", stepOpts{}, transcriptScript, session, which)
+	return s.args("transcript", stepOpts{}, transcriptScript, which)
 }

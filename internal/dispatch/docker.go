@@ -36,9 +36,6 @@ type DockerWorkspace struct {
 
 	mu     sync.Mutex
 	images map[imageKey]*imageBuild
-	// baseMu holds builds of BaseImage, a tag every repo's recipe shares,
-	// until the recipe's own build is done with it.
-	baseMu sync.Mutex
 }
 
 // NewDockerWorkspace is a DockerWorkspace with the settings c.
