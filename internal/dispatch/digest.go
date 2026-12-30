@@ -2,7 +2,9 @@ package dispatch
 
 import (
 	"context"
+	"crypto/rand"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -163,16 +165,29 @@ func (d *Dispatcher) writeDigest(ctx context.Context, r *Repo, day time.Time) *p
 	dg.BeadsErr = beadsErr
 	text := dg.Markdown(prose, now)
 	text = fmt.Sprintf("# %s digest, %s\n\n%s\n", r.Name, day.Format("Mon Jan 2 2006"), strings.TrimSpace(text))
-	p := DigestPath(r, day)
-	if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
-		d.logf("%s digest: %v", r.Name, err)
-		return nil
-	}
-	if err := os.WriteFile(p, []byte(text), 0o644); err != nil {
+	if err := publishDigest(DigestPath(r, day), text); err != nil {
 		d.logf("%s digest: %v", r.Name, err)
 		return nil
 	}
 	return &dg
+}
+
+func publishDigest(path, text string) error {
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		return err
+	}
+	// Preserve the digest's creation mode and the caller's umask.
+	tmp := path + ".tmp-" + rand.Text()
+	f, err := os.OpenFile(tmp, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o644)
+	if err != nil {
+		return err
+	}
+	defer os.Remove(tmp)
+	_, writeErr := f.WriteString(text)
+	if err := errors.Join(writeErr, f.Close()); err != nil {
+		return err
+	}
+	return os.Rename(tmp, path)
 }
 
 // digestListed is how many waiting or stuck beads the digest notice names.
