@@ -254,7 +254,13 @@ func TestShowNotFoundRealBD(t *testing.T) {
 	if _, err := c.Show(t.Context(), "t-nope"); !errors.Is(err, ErrNotFound) {
 		t.Errorf("Show(unknown id) error = %v, want ErrNotFound", err)
 	}
-	id, err := c.Create(t.Context(), "eric", "A bead", "task", "2", "why", nil)
+	id, err := c.File(t.Context(), "eric", Spec{
+		Source:      beadtype.Planned,
+		Title:       "A bead",
+		Type:        "task",
+		Priority:    2,
+		Description: "why",
+	})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -264,7 +270,14 @@ func TestShowNotFoundRealBD(t *testing.T) {
 	if ns, err := c.Comments(t.Context(), id); err != nil || len(ns) != 1 || ns[0].Text != "line one\nline two" || ns[0].Author != "eric" {
 		t.Errorf("Comments = %+v, %v", ns, err)
 	}
-	dep, err := c.Create(t.Context(), "eric", "Blocked bead", "task", "2", "why", []string{id})
+	dep, err := c.File(t.Context(), "eric", Spec{
+		Source:      beadtype.Planned,
+		Title:       "Blocked bead",
+		Type:        "task",
+		Priority:    2,
+		Description: "why",
+		Deps:        []string{id},
+	})
 	if err != nil {
 		t.Fatal(err)
 	}
