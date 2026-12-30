@@ -168,6 +168,18 @@ func standInRelay(t *testing.T) (name, volume, connect string, client func() *ex
 	if err := syscall.Mkfifo(connect, 0o600); err != nil {
 		t.Fatal(err)
 	}
+	// A stand-in exec that is killed while it closes a connection leaves its
+	// writer waiting on a pipe for good, where a container would take it
+	// along: end what still runs on the volume.
+	t.Cleanup(func() {
+		procs, _ := filepath.Glob("/proc/[0-9]*/cmdline")
+		for _, proc := range procs {
+			pid, err := strconv.Atoi(filepath.Base(filepath.Dir(proc)))
+			if b, _ := os.ReadFile(proc); err == nil && pid != os.Getpid() && strings.Contains(string(b), volume) {
+				_ = syscall.Kill(pid, syscall.SIGKILL)
+			}
+		}
+	})
 	if err := os.WriteFile(filepath.Join(bin, "docker"), fmt.Appendf(nil, relayDocker, volume), 0o755); err != nil {
 		t.Fatal(err)
 	}
@@ -393,7 +405,8 @@ func TestServeDoorSaysNothingWhenTheContainerGoes(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if err := syscall.Kill(pid, syscall.SIGKILL); err != nil {
+			// ServeDoor ends a connection's other side once one is gone.
+			if err := syscall.Kill(pid, syscall.SIGKILL); err != nil && !errors.Is(err, syscall.ESRCH) {
 				t.Fatalf("ending exec %d: %v", pid, err)
 			}
 		}
@@ -426,11 +439,21 @@ func TestServeDoorIntoAContainer(t *testing.T) {
 		t.Skipf("no container to test in: %v\n%s", err, out)
 	}
 	t.Cleanup(func() { _ = exec.Command("docker", "rm", "--force", name).Run() })
+	// The listener must not open the control pipe before the container's
+	// shell has made it: that would leave a regular file in its place.
+	for made := time.Now().Add(30 * time.Second); ; {
+		if exec.Command("docker", "exec", name, "test", "-p", dir+"/connect").Run() == nil {
+			break
+		}
+		if time.Now().After(made) {
+			t.Fatalf("the container made no control pipe at %s/connect", dir)
+		}
+		time.Sleep(100 * time.Millisecond)
+	}
 	ctx, stop := serveTestDoorTo(t, name)
 	defer stop()
 	relay := container.RelayCmd()
-	client := exec.CommandContext(ctx, "docker", append([]string{"exec", name}, shellClient(relay[len(relay)-1])...)...)
-	answer, err := client.CombinedOutput()
+	answer, err := runShellClient(ctx, append([]string{"docker", "exec", name}, shellClient(relay[len(relay)-1])...), nil)
 	if err != nil || !strings.Contains(string(answer), "read on the host") {
 		t.Fatalf("the client in the container got %q, %v; want the host's brief", answer, err)
 	}
@@ -458,15 +481,30 @@ func shellClient(relay string) []string {
 	return []string{"sh", "-c", shellClientScript, "sh", relay}
 }
 
+// runShellClient runs argv, a shell client or the docker CLI that starts
+// one, and returns what it printed. When ctx ends it kills the client's
+// whole process group and stops waiting for its output: a relay nobody
+// serves stays blocked on its pipes with the output open.
+func runShellClient(ctx context.Context, argv, env []string) ([]byte, error) {
+	cmd := exec.CommandContext(ctx, argv[0], argv[1:]...)
+	cmd.Env = append(os.Environ(), env...)
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	cmd.Cancel = func() error { return syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL) }
+	cmd.WaitDelay = 5 * time.Second
+	return cmd.CombinedOutput()
+}
+
 // The client TestServeDoorIntoAContainer runs in its container, here
 // beside the stand-in's pipes: it is answered by the door on the host.
 func TestShellClientThroughTheRelay(t *testing.T) {
 	name, volume, _, _ := standInRelay(t)
 	ctx, stop := serveTestDoorTo(t, name)
 	defer stop()
+	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
+	defer cancel()
 	relay := container.RelayCmd()
 	argv := shellClient(strings.ReplaceAll(relay[len(relay)-1], container.WorkDir, volume))
-	answer, err := exec.CommandContext(ctx, argv[0], argv[1:]...).CombinedOutput()
+	answer, err := runShellClient(ctx, argv, []string{"TMPDIR=" + t.TempDir()})
 	if err != nil || !strings.Contains(string(answer), "read on the host") {
 		t.Fatalf("the shell client got %q, %v; want the host's brief", answer, err)
 	}
