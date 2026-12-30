@@ -674,7 +674,7 @@ func a3(f RetroFinding, cited []RetroItem) string {
 		clip(Defang(f.Problem), 1200), Defang(RetroSummary(cited)), clip(Defang(f.Check), 600))
 }
 
-var revision = regexp.MustCompile(`^[0-9a-f]{7,40}$`)
+var revision = regexp.MustCompile(`^[0-9a-f]{7,64}$`)
 
 // commits renders the factory versions as links to the source at each one.
 // A dirty build links to the commit it was based on.

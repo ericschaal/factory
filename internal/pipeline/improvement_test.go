@@ -34,6 +34,26 @@ func TestImprovementTrail(t *testing.T) {
 	}
 }
 
+func TestImprovementMergeIDs(t *testing.T) {
+	t.Parallel()
+	beads := []RetroBead{{ID: "fix", Metric: "rework"}}
+	for _, tc := range []struct {
+		id string
+		ok bool
+	}{
+		{strings.Repeat("a", 40), true},
+		{strings.Repeat("b", 64), true},
+		{strings.Repeat("a", 65), false},
+		{"123abcd+dirty", false},
+		{"--all", false},
+	} {
+		log := []events.Event{{Event: events.PRMerged, Bead: "fix", Detail: tc.id}}
+		if got := Improvements(beads, log); (len(got) == 1) != tc.ok {
+			t.Errorf("merge id %q yielded %+v", tc.id, got)
+		}
+	}
+}
+
 func TestImprovementDeployment(t *testing.T) {
 	t.Parallel()
 	day := retroNow
