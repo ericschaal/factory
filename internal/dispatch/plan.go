@@ -2,13 +2,12 @@ package dispatch
 
 import (
 	"context"
-	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"path/filepath"
 	"slices"
-	"strconv"
 	"strings"
 	"text/tabwriter"
 	"time"
@@ -42,34 +41,6 @@ func CheckPlan(ctx context.Context, r *Repo, raw []byte) (contract.Plan, error) 
 	return p, checkPlan(ctx, r, p, "")
 }
 
-const planItemMetadata = "factory.plan-item"
-
-func newPlanItem(b contract.PlannedBead) bool { return b.ID == "" }
-
-func planFingerprint(p contract.Plan) (string, error) {
-	raw, err := json.Marshal(p)
-	if err != nil {
-		return "", fmt.Errorf("fingerprint the plan: %w", err)
-	}
-	return fmt.Sprintf("%x", sha256.Sum256(raw)), nil
-}
-
-func filedPlanItems(all []beads.Bead, fingerprint string) (map[string]string, error) {
-	prefix := fingerprint + ":"
-	ids := map[string]string{}
-	for _, b := range all {
-		key, ok := strings.CutPrefix(b.MetadataString(planItemMetadata), prefix)
-		if !ok {
-			continue
-		}
-		if id, duplicate := ids[key]; duplicate {
-			return nil, fmt.Errorf("plan item %q already maps to both %s and %s", key, id, b.ID)
-		}
-		ids[key] = b.ID
-	}
-	return ids, nil
-}
-
 // checkPlan holds plan p against the repo's beads. replanning is the bead
 // the dispatcher's planner is replanning, which only that plan may change.
 func checkPlan(ctx context.Context, r *Repo, p contract.Plan, replanning string) error {
@@ -77,40 +48,16 @@ func checkPlan(ctx context.Context, r *Repo, p contract.Plan, replanning string)
 	if err != nil {
 		return err
 	}
-	replayed := map[string]bool{}
-	if slices.ContainsFunc(p.Beads, newPlanItem) {
-		fingerprint, err := planFingerprint(p)
-		if err != nil {
-			return err
-		}
-		ids, err := filedPlanItems(all, fingerprint)
-		if err != nil {
-			return err
-		}
-		for _, pb := range p.Beads {
-			if newPlanItem(pb) && ids[pb.Key] != "" {
-				replayed[planTitle(pb.Title)] = true
-			}
-		}
-	}
-	byID, byTitle := map[string]contract.Existing{}, map[string]contract.Existing{}
-	for _, b := range all {
-		e := contract.Existing{ID: b.ID, Title: b.Title, Status: b.Status, Stage: b.Stage(), Type: b.Type, Assignee: b.Assignee,
-			Parent: b.Parent, Replanning: b.Has(beads.Replan) && b.ID != replanning}
-		byID[b.ID] = e
-		key := planTitle(b.Title)
-		if b.Status != beads.StatusClosed && !replayed[key] {
-			byTitle[key] = e
-		}
+	match, err := pipeline.MatchPlan(p, all)
+	if err != nil {
+		return err
 	}
 	brief, err := LoadBrief(ctx, r)
 	if err != nil {
 		return err
 	}
-	return errors.Join(p.Check(byID, byTitle), p.CheckCovered(brief))
+	return errors.Join(p.Check(match.Existing(replanning)), p.CheckCovered(brief))
 }
-
-func planTitle(title string) string { return strings.ToLower(strings.TrimSpace(title)) }
 
 // ApplyPlan files and changes a checked plan's beads into the Backlog,
 // parents and deps first, writes a run record on each, and returns a table
@@ -118,7 +65,7 @@ func planTitle(title string) string { return strings.ToLower(strings.TrimSpace(t
 // ("interactive" when a person drove the session).
 func ApplyPlan(ctx context.Context, r *Repo, p contract.Plan, model, session string) (string, error) {
 	a := planApply{r: r, plan: p, run: newID(runrec.RunPrefix+"plan-", time.Now()), model: model, session: session, ids: map[string]string{}}
-	if slices.ContainsFunc(p.Beads, newPlanItem) {
+	if slices.ContainsFunc(p.Beads, pipeline.NewPlanItem) {
 		// Serialize create/resume across processes. Existing spec edits use
 		// the separate backlog lock while applying each change.
 		lock, err := filelock.TryLock(filepath.Join(runsDir(r), "apply-plan.lock"))
@@ -165,37 +112,21 @@ type planApply struct {
 	r              *Repo
 	plan           contract.Plan
 	run            string
-	fingerprint    string // identical plan submissions share filed item identities
+	match          pipeline.PlanMatch
 	model, session string
 	ids            map[string]string // plan key → bead id
 }
 
 func (a *planApply) resume(ctx context.Context) error {
-	fingerprint, err := planFingerprint(a.plan)
-	if err != nil {
-		return err
-	}
 	all, err := a.r.BD.List(ctx, beads.StatusAll, "")
 	if err != nil {
 		return fmt.Errorf("recover filed plan items: %w", err)
 	}
-	a.fingerprint = fingerprint
-	a.ids, err = filedPlanItems(all, fingerprint)
-	if err != nil {
+	if a.match, err = pipeline.MatchPlan(a.plan, all); err != nil {
 		return err
 	}
-	openTitles := map[string]string{}
-	for _, b := range all {
-		if b.Status != beads.StatusClosed {
-			openTitles[planTitle(b.Title)] = b.ID
-		}
-	}
-	for _, pb := range a.plan.Beads {
-		if existing := openTitles[planTitle(pb.Title)]; newPlanItem(pb) && a.ids[pb.Key] == "" && existing != "" {
-			return fmt.Errorf("%q is already filed as %s; change it (set id) instead of filing it again", pb.Title, existing)
-		}
-	}
-	return nil
+	a.ids = maps.Clone(a.match.Filed)
+	return a.match.Collision()
 }
 
 // ref is the bead id of plan key s, or s itself when it is no key applied
@@ -218,7 +149,7 @@ func (a *planApply) spec(pb contract.PlannedBead) beads.Spec {
 }
 
 func (a *planApply) apply(ctx context.Context, pb contract.PlannedBead, spec beads.Spec) (string, []string, error) {
-	if id := a.ids[pb.Key]; newPlanItem(pb) && id != "" {
+	if id := a.ids[pb.Key]; pipeline.NewPlanItem(pb) && id != "" {
 		return id, []string{id + " was filed on an earlier attempt"}, nil
 	}
 	r := a.r
@@ -308,8 +239,8 @@ func (a *planApply) file(ctx context.Context, key string, spec beads.Spec, move 
 	}
 	spec.Status, spec.Labels = u.Status, u.Add
 	spec.Metadata = map[string]json.RawMessage{
-		beads.MetaKey:    state,
-		planItemMetadata: json.RawMessage(strconv.Quote(a.fingerprint + ":" + key)),
+		beads.MetaKey:             state,
+		pipeline.PlanItemMetadata: a.match.ItemMetadata(key),
 	}
 	r := a.r
 	id, err := r.BD.File(ctx, actorDispatcher, spec)
