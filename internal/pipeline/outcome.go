@@ -3,9 +3,13 @@ package pipeline
 import (
 	"context"
 	"errors"
+	"fmt"
+	"time"
 
 	"github.com/ericschaal/factory/internal/agentrun"
 	"github.com/ericschaal/factory/internal/beads/beadtype"
+	"github.com/ericschaal/factory/internal/contract"
+	"github.com/ericschaal/factory/internal/events"
 	"github.com/ericschaal/factory/internal/runrec"
 )
 
@@ -46,6 +50,49 @@ func NextFailure(s State, timedOut bool) Failure {
 	}
 	n := s.Failures + 1
 	return Failure{Mode: mode, Count: n, Escalate: n >= 2}
+}
+
+// FailedRun is what the dispatcher saw of a run that failed.
+type FailedRun struct {
+	State   State // the bead's state while the run held it
+	Exit    Exit
+	Why     string // why the run failed; "" when all there is to go by is Exit
+	Timeout time.Duration
+	Skill   string
+	Stage   string
+	Log     string // path of the run's log
+}
+
+// Record is what the failure leaves on the bead, and the event that announces
+// it. The record asks the lead a question when NextFailure escalates.
+func (f FailedRun) Record() (w runrec.Write, event, detail string) {
+	next := NextFailure(f.State, f.Exit.TimedOut)
+	why, cause := f.Why, f.Why // cause is for the lead, without the run's last message
+	if why == "" {
+		why, cause = "the run ended without the outcome contract", "it stopped without reporting a result"
+		if f.Exit.TimedOut {
+			why = fmt.Sprintf("the run was stopped at the %s timeout; its branch is kept", f.Timeout)
+			cause = fmt.Sprintf("it ran past the %s time limit", f.Timeout)
+		}
+		if f.Exit.Result.Text != "" {
+			why += ". Its last message: " + OneLine(f.Exit.Result.Text, 300)
+		}
+	}
+	w = runrec.Write{Mode: next.Mode, Handoff: why}
+	if !next.Escalate {
+		w.Handoff += " Retrying once in a fresh run."
+		return w, events.RunRetried, fmt.Sprintf("%s, failure %d → retry", next.Mode, next.Count)
+	}
+	w.Question = &contract.Question{
+		Proposal: "It stopped twice before finishing; last time " + OneLine(cause, 120) + ". I'll try again in a fresh run.",
+		Ask:      fmt.Sprintf("%s failed twice in a row at %s: %s. The run log is %s.", f.Skill, f.Stage, OneLine(why, 300), f.Log),
+		Options: []contract.Option{
+			{Choice: "Try again in a fresh run", Consequence: "the bead goes back to work as it is."},
+			{Choice: "Read the run log, then reply with what to change", Consequence: "the next run follows your words.", Lead: contract.LeadActs},
+		},
+		Pick: "A", Why: "the cause is not known without the log, and a fresh run costs only time.",
+	}
+	return w, events.RunCrashed, fmt.Sprintf("%s, failure %d → needs-human", next.Mode, next.Count)
 }
 
 // MaxRepairs bounds the extra turns spent getting a valid result.

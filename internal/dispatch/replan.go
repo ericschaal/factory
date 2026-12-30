@@ -79,7 +79,7 @@ func RequestReplan(ctx context.Context, r *Repo, id, seen string, answers []pipe
 		text = "Sent to the planner, to plan it."
 	}
 	_ = r.BD.Comment(ctx, id, "", text)
-	_ = r.Log.Add(events.Event{Bead: id, Title: b.Title, Event: events.ReplanAsked, Detail: oneLine(text, 120)})
+	_ = r.Log.Add(events.Event{Bead: id, Title: b.Title, Event: events.ReplanAsked, Detail: pipeline.OneLine(text, 120)})
 	return id + " went to the planner: it starts when the dispatcher has a free run slot.", nil
 }
 
@@ -129,7 +129,7 @@ func (d *Dispatcher) replan(ctx context.Context, r *Repo, run, ws, bead, model s
 		return
 	}
 	if failure != "" {
-		ev.Detail = "failed: " + oneLine(failure, 200)
+		ev.Detail = "failed: " + pipeline.OneLine(failure, 200)
 		if ctx.Err() != nil {
 			ev.Detail = "interrupted"
 		} else if err := d.replanFailed(ctx, r, bead, run, model, failure); err != nil {
@@ -203,7 +203,7 @@ func (d *Dispatcher) replanRound(ctx context.Context, r *Repo, run, ws, id, mode
 		// A change whose guarded write did not hold leaves the mark on,
 		// and the next tick would plan it again.
 		if b, err := r.BD.Show(ctx, id); err == nil && b.Has(beads.Replan) {
-			return true, fmt.Errorf("its plan was filed, but the bead changed meanwhile: %s", oneLine(out, 300))
+			return true, fmt.Errorf("its plan was filed, but the bead changed meanwhile: %s", pipeline.OneLine(out, 300))
 		}
 		return true, nil
 	})
@@ -217,7 +217,7 @@ func (d *Dispatcher) replanRound(ctx context.Context, r *Repo, run, ws, id, mode
 	case planningKilled:
 		return "the planner ran past the timeout, or the dispatcher stopped", res
 	default:
-		return "the planner's plan did not hold: " + oneLine(err.Error(), 300), res
+		return "the planner's plan did not hold: " + pipeline.OneLine(err.Error(), 300), res
 	}
 }
 
@@ -280,7 +280,7 @@ func setAside(ctx context.Context, r *Repo, b *beads.Bead, s pipeline.State, why
 		return "", err
 	}
 	_ = r.BD.Comment(ctx, b.ID, "", why)
-	_ = r.Log.Add(events.Event{Bead: b.ID, Title: b.Title, Event: events.BeadParked, Detail: oneLine(why, 120)})
+	_ = r.Log.Add(events.Event{Bead: b.ID, Title: b.Title, Event: events.BeadParked, Detail: pipeline.OneLine(why, 120)})
 	return b.ID + " is set for later: nothing works on it until you queue it or send it to the planner.", nil
 }
 
