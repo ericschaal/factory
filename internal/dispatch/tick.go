@@ -2,12 +2,9 @@ package dispatch
 
 import (
 	"context"
-	"crypto/sha256"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"slices"
-	"strconv"
 	"strings"
 	"time"
 
@@ -566,89 +563,6 @@ func (d *Dispatcher) rerun(ctx context.Context, r *Repo, v pipeline.View, a pipe
 	_ = r.Log.Add(events.Event{Bead: b.ID, Title: b.Title, Event: events.CIRerun, Detail: a.Kind + ": " + strings.Join(names, ", "), Link: v.PR.URL})
 }
 
-// recordFound records on the bead the beads a found to file, and returns
-// the state after it.
-func (d *Dispatcher) recordFound(ctx context.Context, r *Repo, v pipeline.View, a pipeline.WithFollowups) (pipeline.State, error) {
-	w := d.ownRecord(runrec.ModeFound, v.Bead.Stage())
-	w.PR, w.Head, w.Found = v.State.PR, a.Head, a.Beads
-	w.Handoff = "CI passed after the rerun of checks the author judged flaky, so the flake is confirmed"
-	if v.PR != nil {
-		w.PR = v.PR.URL
-	}
-	return d.step(ctx, r, v.Bead.ID, actorDispatcher, v.State, &w, beads.Update{IfAssignee: beads.Ptr(""), IfStatus: beads.StatusOpen})
-}
-
-const followupMetadata = "factory.followup"
-
-func followupKey(source, title string) string {
-	return fmt.Sprintf("%x", sha256.Sum256([]byte(source+"\x00"+title)))
-}
-
-// foundBeads recognizes Factory's previously filed follow-ups across all
-// statuses. The original source link still identifies older, unmarked beads.
-func foundBeads(all []beads.Bead) (titles, keys map[string]bool) {
-	titles, keys = map[string]bool{}, map[string]bool{}
-	for _, b := range all {
-		if b.Status != beads.StatusClosed {
-			titles[b.Title] = true
-		}
-		if key := metadataString(b, followupMetadata); key != "" {
-			keys[key] = true
-			continue
-		}
-		for _, dep := range b.Dependencies {
-			if dep.Type == "discovered-from" {
-				keys[followupKey(dep.DependsOn, b.Title)] = true
-			}
-		}
-	}
-	return titles, keys
-}
-
-// fileFound files pending follow-ups and records their delivery in the
-// source bead's state. A later tick can recognize an earlier create even if
-// the result was lost or the follow-up has since been closed.
-func (d *Dispatcher) fileFound(ctx context.Context, r *Repo, v pipeline.View) (pipeline.State, bool) {
-	b := v.Bead
-	if len(v.State.Found) == 0 {
-		return v.State, true
-	}
-	all, err := r.BD.List(ctx, beads.StatusAll, "")
-	if err != nil {
-		d.logf("%s %s: list beads to file follow-ups: %v", r.Name, b.ID, err)
-		return v.State, false
-	}
-	titles, keys := foundBeads(all)
-	var filed []runrec.Bead
-	for _, nb := range v.State.Found {
-		key := followupKey(b.ID, nb.Title)
-		if !titles[nb.Title] && !keys[key] {
-			spec := pipeline.FoundSpec(nb)
-			spec.Metadata = map[string]json.RawMessage{followupMetadata: json.RawMessage(strconv.Quote(key))}
-			id, err := r.BD.File(ctx, actorDispatcher, spec)
-			if err != nil {
-				d.logf("%s %s: file %q: %v", r.Name, b.ID, nb.Title, err)
-				continue
-			}
-			_ = r.Log.Add(events.Event{Bead: id, Title: nb.Title, Event: events.BeadFiled, Detail: "follow-up of " + b.ID})
-			keys[key] = true
-		}
-		filed = append(filed, nb)
-	}
-	if len(filed) == 0 {
-		return v.State, false
-	}
-	w := d.ownRecord(runrec.ModeFiled, b.Stage())
-	w.PR, w.Found = v.State.PR, filed
-	s, err := d.step(ctx, r, b.ID, actorDispatcher, v.State, &w, beads.Update{IfAssignee: beads.Ptr(""), IfStatus: b.Status})
-	if err != nil {
-		// Filed all the same: the next try finds their delivery markers.
-		d.logf("%s %s: record beads filed: %v", r.Name, b.ID, err)
-		return v.State, len(filed) == len(v.State.Found)
-	}
-	return s, len(s.Found) == 0
-}
-
 // waitingApproval tells the lead, once per PR head, that checks at the head
 // wait for their approval of an environment deployment
 // (pipeline.WaitingApproval). The bead keeps waiting.
@@ -811,76 +725,4 @@ func uncoverHeld(ctx context.Context, r *Repo, b *beads.Bead, s pipeline.State) 
 	})
 	_ = r.Log.Add(events.Event{Bead: b.ID, Title: b.Title, Event: events.BeadUncovered, Detail: strings.Join(risks, ", ")})
 	return remove, nil
-}
-
-func (d *Dispatcher) queuePolicy() pipeline.QueuePolicy {
-	g := d.Global()
-	return pipeline.QueuePolicy{Slots: min(g.Cap, g.RepoCap), PathScheduling: g.PathScheduling}
-}
-
-// autoQueue puts the shaped beads that may join the queue by themselves in
-// it: first those the lead asked to queue (pipeline.Requested), at once and
-// with no turn taken; then, on a tick that queued none of those, the rest
-// (pipeline.AutoQueue) while it has room, keeping the queue's turns for the
-// next tick. A bead that falls short of the bar is logged once a day and
-// left for refinement or the lead, and takes no turn (each candidate is
-// read in full to check it). A failed join ends this tick's turns, so its
-// level is not charged for it. Without the turns, nothing joins this tick;
-// starts do not need them.
-func (d *Dispatcher) autoQueue(ctx context.Context, r *Repo, notClosed []beads.Bead) {
-	var cands []beads.Bead
-	for i := range notClosed {
-		b := &notClosed[i]
-		if !pipeline.Queueable(b) {
-			cands = append(cands, *b)
-			continue
-		}
-		full, err := r.BD.Show(ctx, b.ID) // the list leaves out the spec
-		if err == nil {
-			_, err = pipeline.QueueStage(full)
-		}
-		if err != nil {
-			day := d.Now().Format("2006-01-02")
-			if first, _ := r.Log.Once(events.Event{Bead: b.ID, Event: events.QueueRefused, Detail: err.Error() + " (" + day + ")"}); first {
-				d.logf("%s %s: %v", r.Name, b.ID, err)
-			}
-			continue
-		}
-		cands = append(cands, *b)
-	}
-	requested := false
-	for _, id := range pipeline.Requested(cands) {
-		out, err := queueBead(ctx, r, id, d.Now(), "shaped, and the lead had queued it: it joined the queue")
-		if err != nil {
-			d.logf("%s %s: %v", r.Name, id, err)
-		}
-		requested = requested || out != ""
-	}
-	if requested {
-		return // the list no longer shows what is in the queue
-	}
-	if !slices.ContainsFunc(cands, func(b beads.Bead) bool { return pipeline.Queueable(&b) }) {
-		return
-	}
-	turns, err := loadTurns(ctx, r)
-	if err != nil {
-		d.logf("%s: the queue's turns: %v", r.Name, err)
-		return
-	}
-	taken := turns
-	for _, t := range pipeline.AutoQueue(cands, d.queuePolicy(), turns) {
-		out, err := queueBead(ctx, r, t.ID, d.Now(), "shaped, with no risk: it joined the queue")
-		if err != nil {
-			d.logf("%s %s: %v", r.Name, t.ID, err)
-		}
-		if err != nil || out == "" {
-			break
-		}
-		taken = t.Turns
-	}
-	if taken != turns {
-		if err := storeTurns(ctx, r, taken); err != nil {
-			d.logf("%s: the queue's turns: %v", r.Name, err)
-		}
-	}
 }
