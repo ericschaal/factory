@@ -376,7 +376,7 @@ func (d *Dispatcher) finish(ctx context.Context, lr *liveRun, e pipeline.Exit) {
 		if isLimit {
 			why = "usage limit: " + limit.Line
 		} else if errors.Is(e.Result.Err, agentrun.ErrLogRead) || errors.Is(e.Result.Err, agentrun.ErrCleanup) {
-			why = oneLine(e.Result.Err.Error(), 300)
+			why = pipeline.OneLine(e.Result.Err.Error(), 300)
 		}
 		w := runrec.Write{Mode: runrec.ModeInterrupted, Handoff: "interrupted (" + why + "); not counted as a failure"}
 		d.releaseRun(ctx, lr, s, w, events.RunEnded, "interrupted: "+why)
@@ -448,7 +448,7 @@ func (d *Dispatcher) launchFailed(ctx context.Context, lr *liveRun, s pipeline.S
 		if s.Stopped != nil {
 			lr.start.Model, lr.session = s.Stopped.Model, s.Stopped.Session
 		}
-		d.infraInterrupted(ctx, lr, s, "docker could not ready the run: "+oneLine(err.Error(), 300))
+		d.infraInterrupted(ctx, lr, s, "docker could not ready the run: "+pipeline.OneLine(err.Error(), 300))
 		return
 	}
 	if err := d.unclaim(ctx, lr); err != nil && !errors.Is(err, beads.ErrGuard) {
@@ -456,7 +456,7 @@ func (d *Dispatcher) launchFailed(ctx context.Context, lr *liveRun, s pipeline.S
 		return
 	}
 	ev := lr.event()
-	ev.Event, ev.Detail = events.RunEnded, "not started: "+oneLine(err.Error(), 160)+"; not counted as a failure"
+	ev.Event, ev.Detail = events.RunEnded, "not started: "+pipeline.OneLine(err.Error(), 160)+"; not counted as a failure"
 	_ = r.Log.Add(ev)
 }
 
@@ -484,14 +484,14 @@ func (d *Dispatcher) finishFailed(ctx context.Context, lr *liveRun, s pipeline.S
 			cause = fmt.Sprintf("it ran past the %s time limit", d.Timeout)
 		}
 		if e.Result.Text != "" {
-			why += ". Its last message: " + oneLine(e.Result.Text, 300)
+			why += ". Its last message: " + pipeline.OneLine(e.Result.Text, 300)
 		}
 	}
 	w := runrec.Write{Mode: o.Mode, Handoff: why}
 	if o.Escalate {
 		w.Question = &contract.Question{
-			Proposal: "It stopped twice before finishing; last time " + oneLine(cause, 120) + ". I'll try again in a fresh run.",
-			Ask:      fmt.Sprintf("%s failed twice in a row at %s: %s. The run log is %s.", lr.start.Skill, after.Stage(), oneLine(why, 300), logPath(r, lr.id)),
+			Proposal: "It stopped twice before finishing; last time " + pipeline.OneLine(cause, 120) + ". I'll try again in a fresh run.",
+			Ask:      fmt.Sprintf("%s failed twice in a row at %s: %s. The run log is %s.", lr.start.Skill, after.Stage(), pipeline.OneLine(why, 300), logPath(r, lr.id)),
 			Options: []contract.Option{
 				{Choice: "Try again in a fresh run", Consequence: "the bead goes back to work as it is."},
 				{Choice: "Read the run log, then reply with what to change", Consequence: "the next run follows your words.", Lead: contract.LeadActs},
@@ -564,13 +564,4 @@ func (d *Dispatcher) Shutdown() {
 		d.logf("waiting for planning rounds to stop: %v", err)
 	}
 	d.stopProbes()
-}
-
-// oneLine collapses whitespace in s and cuts it to n runes.
-func oneLine(s string, n int) string {
-	s = strings.Join(strings.Fields(s), " ")
-	if r := []rune(s); len(r) > n {
-		s = string(r[:n]) + "…"
-	}
-	return s
 }

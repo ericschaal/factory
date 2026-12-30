@@ -259,7 +259,7 @@ func (d *Dispatcher) removeLeftover(ctx context.Context, r *Repo, id, branch str
 // read: the dispatcher leaves the bead alone until it is fixed.
 func (d *Dispatcher) unreadable(ctx context.Context, r *Repo, b *beads.Bead, err error) {
 	d.noticeOnce(ctx, r,
-		events.Event{Bead: b.ID, Title: b.Title, Event: events.StateUnreadable, Detail: oneLine(err.Error(), 160)},
+		events.Event{Bead: b.ID, Title: b.Title, Event: events.StateUnreadable, Detail: pipeline.OneLine(err.Error(), 160)},
 		notify.Notice{Kind: notify.Failed, Repo: r.Name, Bead: b.ID, Title: b.Title,
 			Line: "Its saved progress cannot be read, so the factory leaves it alone.",
 			Body: []string{fmt.Sprintf("To start it over: bd update %s --unset-metadata %s", b.ID, beads.MetaKey)}})
@@ -271,7 +271,7 @@ func (d *Dispatcher) unreadable(ctx context.Context, r *Repo, b *beads.Bead, err
 // lead gets one notice, with the way to start the bead over when its state
 // is what cannot be read.
 func (d *Dispatcher) mergeHeld(ctx context.Context, r *Repo, b *beads.Bead, err error) {
-	detail := oneLine(err.Error(), 160)
+	detail := pipeline.OneLine(err.Error(), 160)
 	fix := "Fix the cause, or drop it: factory drop " + b.ID
 	if errors.Is(err, pipeline.ErrStateUnreadable) {
 		fix = fmt.Sprintf("To start it over: bd update %s --unset-metadata %s, or drop it: factory drop %s", b.ID, beads.MetaKey, b.ID)
@@ -433,7 +433,7 @@ func (d *Dispatcher) act(ctx context.Context, r *Repo, v pipeline.View, a pipeli
 		// Such a drop is no news, unless beads built on it need the lead.
 		if dropped && len(dependents) > 0 {
 			d.send(ctx, notify.Notice{Kind: notify.Dropped, Repo: r.Name, Bead: b.ID, Title: b.Title, Link: ev.Link,
-				Line: oneLine(a.Reason, 160) + ".", Body: dependents}.Message())
+				Line: pipeline.OneLine(a.Reason, 160) + ".", Body: dependents}.Message())
 		}
 	case pipeline.UpdateBranch:
 		detail := a.Reason
@@ -503,7 +503,7 @@ func (d *Dispatcher) escalated(ctx context.Context, r *Repo, b *beads.Bead, kind
 			{Label: "Tell me more", Data: answerData(r.Name, b.ID, q.ID, "more")},
 		}
 	}
-	_ = r.Log.Add(events.Event{Bead: b.ID, Title: b.Title, Event: events.Escalated, Detail: oneLine(n.Line, 160), Link: pr})
+	_ = r.Log.Add(events.Event{Bead: b.ID, Title: b.Title, Event: events.Escalated, Detail: pipeline.OneLine(n.Line, 160), Link: pr})
 	d.send(ctx, n.Message())
 }
 
