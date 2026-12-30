@@ -76,7 +76,7 @@ func (d *Dispatcher) restartChecks(ctx context.Context, r *Repo, v pipeline.View
 		return
 	case err != nil:
 		d.logf("%s %s: %s to restart CI: %v", r.Name, b.ID, what, err)
-		d.recordRestart(ctx, r, v, a.Head, "no check running at "+a.Head+"; "+failHandoff+" to start CI failed: "+oneLine(err.Error(), 300))
+		d.recordRestart(ctx, r, v, a.Head, "no check running at "+a.Head+"; "+failHandoff+" to start CI failed: "+pipeline.OneLine(err.Error(), 300))
 		return
 	}
 	d.restarted(ctx, r, v, a, head)
@@ -165,7 +165,7 @@ func (d *Dispatcher) merge(ctx context.Context, r *Repo, v pipeline.View, m pipe
 		return
 	case err != nil:
 		d.logf("%s %s: GitHub refused the merge (%s); reading the branch rules again: %v", r.Name, b.ID, m.Method, err)
-		d.recordMerge(ctx, r, v, m, oneLine(err.Error(), 300))
+		d.recordMerge(ctx, r, v, m, pipeline.OneLine(err.Error(), 300))
 		_ = r.Log.Add(events.Event{Bead: b.ID, Title: b.Title, Event: events.MergeRefused, Detail: m.Head, Link: v.PR.URL})
 		d.loadRules(ctx, r)
 		return

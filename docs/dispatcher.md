@@ -81,7 +81,7 @@ answers, on Telegram or with `factory answer`: nothing proceeds on silence.
   [review-pr](../plugin/skills/review-pr/SKILL.md) turns its report into the
   factory's verdict, adding what only the factory knows: the criteria, the
   lead's answers, the scope and the risks
-  ([`container.AfterReview`](../internal/container/args.go)).
+  ([`container.AfterReview`](../internal/container/review.go)).
 - **The reviewer checks the risks on the real change.** It names every
   risk the change at the PR's head carries, from the [same definitions](../internal/beads/beadtype/beadtype.go) the
   planner uses; one the bead was not allowed stops the merge and asks the lead,
@@ -91,7 +91,7 @@ answers, on Telegram or with `factory answer`: nothing proceeds on silence.
   its own review's: the brief quotes `AGENTS.md` from there, and every
   rule file the agents read by themselves in its clone (`CLAUDE.md`,
   `AGENTS.md`, `REVIEW.md`, `.claude/` and the like) is put back as the
-  base has it ([`container.PinRulesScript`](../internal/container/args.go)).
+  base has it ([`container.PinRulesScript`](../internal/container/workspace.go)).
 - **Runs spread over a stage's models, across providers.** So one
   provider's usage limit slows the factory instead of stopping it, and a
   review by another model than the author's is a second opinion. On retry

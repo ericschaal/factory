@@ -66,7 +66,7 @@ func (r *Repo) needsYou(ctx context.Context, all []beads.Bead, autoMerge bool, n
 			if s, err := r.state(ctx, b); err == nil {
 				it.Link = s.PR
 				if s.Question != nil {
-					it.Detail = oneLine(s.Question.Proposal, 160)
+					it.Detail = pipeline.OneLine(s.Question.Proposal, 160)
 				}
 			}
 			items = append(items, it)

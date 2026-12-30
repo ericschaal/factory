@@ -266,7 +266,7 @@ func (d *Dispatcher) refineRound(ctx context.Context, r *Repo, clock func() time
 	case planningApplied:
 		return notice, "", res, true, w
 	case planningApplyErr:
-		return notice, "Backlog refinement could not apply all writes: " + oneLine(err.Error(), 400), res, false, w
+		return notice, "Backlog refinement could not apply all writes: " + pipeline.OneLine(err.Error(), 400), res, false, w
 	case planningLimit:
 		return nil, "", res, false, roundWrites{}
 	case planningStartErr:
@@ -274,7 +274,7 @@ func (d *Dispatcher) refineRound(ctx context.Context, r *Repo, clock func() time
 	case planningKilled:
 		return nil, "Backlog refinement stopped: it ran past the timeout, or the dispatcher stopped.", res, false, roundWrites{}
 	default:
-		return nil, "Backlog refinement failed: " + oneLine(err.Error(), 400) + "\nLog: " + spec.LogPath, res, false, roundWrites{}
+		return nil, "Backlog refinement failed: " + pipeline.OneLine(err.Error(), 400) + "\nLog: " + spec.LogPath, res, false, roundWrites{}
 	}
 }
 
@@ -316,7 +316,7 @@ func (d *Dispatcher) applyRefine(ctx context.Context, r *Repo, clock func() time
 		if m.Spec != nil {
 			title = m.Spec.Title
 		}
-		detail := m.Action + ": " + oneLine(m.Reason, 200)
+		detail := m.Action + ": " + pipeline.OneLine(m.Reason, 200)
 		if cur.Has(pipeline.QueueRequest) && slices.Contains(u.Remove, pipeline.QueueRequest) {
 			detail += pipeline.RequestCleared
 		}
@@ -340,7 +340,7 @@ func (d *Dispatcher) applyRefine(ctx context.Context, r *Repo, clock func() time
 		_ = r.Log.Add(events.Event{Bead: bid, Title: idea.Title, Event: events.RefineMove, Run: id, Detail: "idea: filed deferred"})
 	}
 	if notes := strings.TrimSpace(out.Notes); notes != "" {
-		_ = r.Log.Add(events.Event{Event: events.RefineNotes, Run: id, Detail: oneLine(notes, 1000)})
+		_ = r.Log.Add(events.Event{Event: events.RefineNotes, Run: id, Detail: pipeline.OneLine(notes, 1000)})
 	}
 	if skipped > 0 {
 		d.logf("%s: refinement %s skipped %d moves: changed since the brief, or could not be written", r.Name, id, skipped)
@@ -396,7 +396,7 @@ func (d *Dispatcher) rate(ctx context.Context, r *Repo, run string, m contract.M
 	if err := r.BD.Update(ctx, m.ID, actorDispatcher, beads.Update{IfStatus: cur.Status, IfRevision: cur.Revision, Add: add, Remove: remove}); err != nil {
 		return pipeline.RoundWrite{}, err
 	}
-	_ = r.Log.Add(events.Event{Bead: m.ID, Title: cur.Title, Event: events.RefineMove, Run: run, Detail: "rate: " + oneLine(m.Reason, 200)})
+	_ = r.Log.Add(events.Event{Bead: m.ID, Title: cur.Title, Event: events.RefineMove, Run: run, Detail: "rate: " + pipeline.OneLine(m.Reason, 200)})
 	return w, nil
 }
 
