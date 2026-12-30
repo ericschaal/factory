@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { announcedVersion, onAnnounce } from "./reads.ts";
+import { announcedVersion, onAnnounce, reflects } from "./reads.ts";
 
 const settled = (version: number) => ({ version, settled: true });
 const unsettled = (version: number) => ({ version, settled: false });
@@ -61,4 +61,13 @@ test("aborting a read aborts a response whose body stalls", async () => {
     server.closeAllConnections();
     server.close();
   }
+});
+
+test("only a settled board of the version or a later one reflects it", () => {
+  assert.equal(reflects(settled(5), 5), true);
+  assert.equal(reflects(settled(6), 5), true);
+  assert.equal(reflects(settled(4), 5), false);
+  assert.equal(reflects(unsettled(5), 5), false);
+  assert.equal(reflects(unsettled(6), 5), false);
+  assert.equal(reflects(undefined, 5), false);
 });

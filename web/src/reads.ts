@@ -20,6 +20,13 @@ export function onAnnounce(announced: number | undefined, shown: Shown | undefin
   return reading ? "after" : "read";
 }
 
+// reflects says whether the shown board has finished reading version, so it
+// shows a move the server answered with that version. An unsettled board of
+// the version may still show what the move changed as it was before.
+export function reflects(shown: Shown | undefined, version: number): boolean {
+  return !!shown && shown.settled && shown.version >= version;
+}
+
 // readTimeout is how long one board read, its body included, may take
 // before it is aborted, so a stalled read cannot hold back the reads
 // announced while it was in flight. It outlasts readDeadline in

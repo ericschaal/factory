@@ -475,3 +475,131 @@ test("bead card and detail show the same estimate, duration and model attributio
   assert.match(panel.textContent!, /codex:example \(inferred\)/);
   assert.match(panel.textContent!, /10 in · 8 out/);
 });
+
+// A board with one idle goal, whose reads and goal answers the test settles
+// one by one, in the order it chooses.
+async function showGoalAsk(t: TestContext) {
+  location.hash = "#key=test";
+  t.mock.method(window, "matchMedia", (query: string) => ({ matches: query.includes("reduce"), media: query }));
+  let stream: { onmessage: (e: MessageEvent) => void };
+  class Events {
+    onmessage = (_: MessageEvent) => {};
+    constructor() { stream = this; }
+    close() {}
+  }
+  Object.defineProperty(globalThis, "EventSource", { configurable: true, value: Events });
+  type Pending = { resolve: (r: Response) => void; reject: (e: Error) => void };
+  const reads: Pending[] = [];
+  const answers: (Pending & { body: unknown })[] = [];
+  t.mock.method(globalThis, "fetch", (path: string, init?: RequestInit) => new Promise<Response>((resolve, reject) => {
+    if (path === "/api/board") reads.push({ resolve, reject });
+    else {
+      assert.equal(path, "/api/goal");
+      answers.push({ resolve, reject, body: JSON.parse(String(init?.body)) });
+    }
+  }));
+  const app = mount(App, { target: document.body, intro: false });
+  t.after(() => unmount(app));
+  flushSync();
+
+  let revision = 0;
+  async function settle() {
+    await setImmediate();
+    flushSync();
+  }
+  // Answers the oldest read still out with a board of that version.
+  async function snapshot(version: number, settled: boolean) {
+    const read = reads.shift();
+    assert.ok(read, "no board read is out");
+    read.resolve(Response.json({ version, settled, revision: ++revision, columns: [], repos: [
+      { name: "alpha", read: version, goals: [{ id: "export", goal: "Export reports" }], idle: ["export"], beads: [] },
+    ] }));
+    await settle();
+  }
+  async function announce(version: number, settled: boolean) {
+    stream!.onmessage(new MessageEvent("message"));
+    await snapshot(version, settled);
+  }
+  const button = (name: string) => {
+    const found = [...document.querySelectorAll<HTMLButtonElement>(".goal-ask button")].find((b) => b.textContent?.trim() === name);
+    assert.ok(found, `no ${name} button`);
+    return found;
+  };
+  await snapshot(1, true);
+  return { answers, reads, snapshot, announce, settle, button };
+}
+
+for (const [chosen, other, done] of [["Done", "Not yet", true], ["Not yet", "Done", false]] as const) {
+  const marked = (ask: Awaited<ReturnType<typeof showGoalAsk>>, why: string) => {
+    assert.equal(ask.button(chosen).getAttribute("aria-busy"), "true", why);
+    assert.ok(ask.button(chosen).disabled && ask.button(other).disabled, why);
+  };
+  const unmarked = (ask: Awaited<ReturnType<typeof showGoalAsk>>, why: string) => {
+    assert.equal(ask.button(chosen).getAttribute("aria-busy"), null, why);
+    assert.ok(!ask.button(chosen).disabled && !ask.button(other).disabled, why);
+  };
+
+  test(`a goal answered ${chosen} stays marked until a settled board of the answer's version`, async (t) => {
+    const ask = await showGoalAsk(t);
+    unmarked(ask, "before the answer");
+    flushSync(() => ask.button(chosen).click());
+    marked(ask, "at once");
+    assert.deepEqual(ask.answers.map((a) => a.body), [{ repo: "alpha", id: "export", done }]);
+
+    ask.answers[0].resolve(Response.json({ version: 3, message: "Recorded" }));
+    await ask.settle();
+    marked(ask, "after the answer");
+    assert.equal(document.querySelector('.toast [role="status"]')?.textContent, "Recorded");
+    await ask.snapshot(2, true);
+    marked(ask, "on an older board");
+    await ask.announce(3, false);
+    marked(ask, "on an unsettled board of the answer's version");
+    flushSync(() => ask.button(chosen).click());
+    flushSync(() => ask.button(other).click());
+    assert.equal(ask.answers.length, 1);
+    await ask.announce(3, true);
+    unmarked(ask, "on a settled board of the answer's version");
+  });
+
+  test(`a goal answered ${chosen} loses its mark on a later settled board`, async (t) => {
+    const ask = await showGoalAsk(t);
+    flushSync(() => ask.button(chosen).click());
+    ask.answers[0].resolve(Response.json({ version: 3 }));
+    await ask.settle();
+    await ask.snapshot(4, false);
+    marked(ask, "on a later unsettled board");
+    await ask.announce(4, true);
+    unmarked(ask, "on a later settled board");
+  });
+
+  test(`a goal answered ${chosen} loses its mark with the answer when the settled board came first`, async (t) => {
+    const ask = await showGoalAsk(t);
+    flushSync(() => ask.button(chosen).click());
+    await ask.announce(3, true);
+    marked(ask, "while the answer is out");
+    ask.answers[0].resolve(Response.json({ version: 3 }));
+    await ask.settle();
+    unmarked(ask, "after the answer");
+  });
+
+  test(`a goal answer of ${chosen} the factory refuses gives the buttons back and says why`, async (t) => {
+    const ask = await showGoalAsk(t);
+    flushSync(() => ask.button(chosen).click());
+    marked(ask, "at once");
+    ask.answers[0].resolve(Response.json({ version: 3, error: "the brief changed" }, { status: 422 }));
+    await ask.settle();
+    unmarked(ask, "after the refusal");
+    assert.equal(document.querySelector('.toast [role="alert"]')?.textContent, "the brief changed");
+    assert.equal(ask.reads.length, 0);
+  });
+
+  test(`a goal answer of ${chosen} that does not arrive gives the buttons back and says why`, async (t) => {
+    const ask = await showGoalAsk(t);
+    flushSync(() => ask.button(chosen).click());
+    marked(ask, "at once");
+    ask.answers[0].reject(new Error("network down"));
+    await ask.settle();
+    unmarked(ask, "after the failure");
+    assert.equal(document.querySelector('.toast [role="alert"]')?.textContent, "Error: network down");
+  });
+}
