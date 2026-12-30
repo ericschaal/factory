@@ -224,8 +224,11 @@ With no argument, ask what to plan.
 
 ## Finish
 
-If the lead changes direction after filing, use the ids to change the beads
-you filed in this conversation. Don't add new beads to patch them.
+If the lead changes direction, update the beads you filed in this
+conversation by id wherever you still can. Don't add beads to patch them.
+If a bead is already queued, being built or closed, tell the lead you can't
+change it. Explain that only they can request a drop while it's still open.
+Agree with them on what, if anything, to file instead.
 
 After filing, show the table `file_beads` returned and any open questions.
 Tell the lead that ready beads join the queue on their turn after refinement
