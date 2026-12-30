@@ -3,7 +3,10 @@ package dispatch
 import (
 	"context"
 	"encoding/json"
+	"slices"
 
+	"github.com/ericschaal/factory/internal/beads"
+	"github.com/ericschaal/factory/internal/events"
 	"github.com/ericschaal/factory/internal/pipeline"
 )
 
@@ -31,4 +34,76 @@ func storeTurns(ctx context.Context, r *Repo, t pipeline.Turns) error {
 		return err
 	}
 	return r.BD.KVSet(ctx, TurnsKey, string(out))
+}
+
+func (d *Dispatcher) queuePolicy() pipeline.QueuePolicy {
+	g := d.Global()
+	return pipeline.QueuePolicy{Slots: min(g.Cap, g.RepoCap), PathScheduling: g.PathScheduling}
+}
+
+// autoQueue puts the shaped beads that may join the queue by themselves in
+// it: first those the lead asked to queue (pipeline.Requested), at once and
+// with no turn taken; then, on a tick that queued none of those, the rest
+// (pipeline.AutoQueue) while it has room, keeping the queue's turns for the
+// next tick. A bead that falls short of the bar is logged once a day and
+// left for refinement or the lead, and takes no turn (each candidate is
+// read in full to check it). A failed join ends this tick's turns, so its
+// level is not charged for it. Without the turns, nothing joins this tick;
+// starts do not need them.
+func (d *Dispatcher) autoQueue(ctx context.Context, r *Repo, notClosed []beads.Bead) {
+	var cands []beads.Bead
+	for i := range notClosed {
+		b := &notClosed[i]
+		if !pipeline.Queueable(b) {
+			cands = append(cands, *b)
+			continue
+		}
+		full, err := r.BD.Show(ctx, b.ID) // the list leaves out the spec
+		if err == nil {
+			_, err = pipeline.QueueStage(full)
+		}
+		if err != nil {
+			day := d.Now().Format("2006-01-02")
+			if first, _ := r.Log.Once(events.Event{Bead: b.ID, Event: events.QueueRefused, Detail: err.Error() + " (" + day + ")"}); first {
+				d.logf("%s %s: %v", r.Name, b.ID, err)
+			}
+			continue
+		}
+		cands = append(cands, *b)
+	}
+	requested := false
+	for _, id := range pipeline.Requested(cands) {
+		out, err := queueBead(ctx, r, id, d.Now(), "shaped, and the lead had queued it: it joined the queue")
+		if err != nil {
+			d.logf("%s %s: %v", r.Name, id, err)
+		}
+		requested = requested || out != ""
+	}
+	if requested {
+		return // the list no longer shows what is in the queue
+	}
+	if !slices.ContainsFunc(cands, func(b beads.Bead) bool { return pipeline.Queueable(&b) }) {
+		return
+	}
+	turns, err := loadTurns(ctx, r)
+	if err != nil {
+		d.logf("%s: the queue's turns: %v", r.Name, err)
+		return
+	}
+	taken := turns
+	for _, t := range pipeline.AutoQueue(cands, d.queuePolicy(), turns) {
+		out, err := queueBead(ctx, r, t.ID, d.Now(), "shaped, with no risk: it joined the queue")
+		if err != nil {
+			d.logf("%s %s: %v", r.Name, t.ID, err)
+		}
+		if err != nil || out == "" {
+			break
+		}
+		taken = t.Turns
+	}
+	if taken != turns {
+		if err := storeTurns(ctx, r, taken); err != nil {
+			d.logf("%s: the queue's turns: %v", r.Name, err)
+		}
+	}
 }
