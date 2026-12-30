@@ -1,13 +1,100 @@
 package dispatch
 
 import (
+	"bytes"
 	"os"
+	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/ericschaal/factory/internal/config"
 	"github.com/ericschaal/factory/internal/events"
+	"github.com/ericschaal/factory/internal/pipeline"
 )
+
+// blockJournal puts a directory where r's event log is, so reading it
+// fails, and returns the func that puts the log back.
+func blockJournal(t *testing.T, r *Repo) (restore func()) {
+	t.Helper()
+	path := events.Path(r.Path)
+	aside := filepath.Join(t.TempDir(), "events.jsonl")
+	if err := os.Rename(path, aside); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(path, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	return func() {
+		t.Helper()
+		if err := os.Remove(path); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Rename(aside, path); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+func TestRefineWaitsForAReadableJournalToEndALostRound(t *testing.T) {
+	r := NewRepo(t.TempDir(), &config.Repo{})
+	var out bytes.Buffer
+	d := New(&config.Global{}, []*Repo{r}, nil, nil, &out)
+	now := time.Now()
+	d.SetNow(func() time.Time { return now })
+	const run = "factory-refine-leftover"
+	if err := r.Log.Add(events.Event{Event: events.RefineStarted, Run: run, Time: now.Add(-2 * d.Timeout)}); err != nil {
+		t.Fatal(err)
+	}
+	restore := blockJournal(t, r)
+
+	for _, ctrl := range []*config.Control{{}, {Refine: []string{controlKey(r)}}} {
+		out.Reset()
+		if due := d.refineDue(t.Context(), r, ctrl, true); due != nil {
+			t.Errorf("refineDue with requests %v = %+v, want no round while the journal is unreadable", ctrl.Refine, due)
+		}
+		if !strings.Contains(out.String(), "refinement waits: read the event log") {
+			t.Errorf("refineDue with requests %v logged %q, want the read failure", ctrl.Refine, out.String())
+		}
+	}
+	if last, err := d.lastRefine(r); err == nil {
+		t.Fatalf("lastRefine = %+v with an unreadable journal, want an error", last)
+	}
+
+	restore()
+	d.refineDue(t.Context(), r, &config.Control{}, false)
+	last, err := d.lastRefine(r)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if last.Run != run || last.Fingerprint != pipeline.LostRound || last.Fails != 1 {
+		t.Errorf("lastRefine = %+v, want round %s ended as lost with one failure", last, run)
+	}
+}
+
+func TestNoteRefineLeavesUnreadHistoryToTheJournal(t *testing.T) {
+	r := NewRepo(t.TempDir(), &config.Repo{})
+	d := New(&config.Global{}, []*Repo{r}, nil, nil, nil)
+	now := time.Now()
+	const run = "factory-refine-earlier"
+	if err := r.Log.Add(events.Event{Event: events.RefineStarted, Run: run, Time: now.Add(-time.Minute)}); err != nil {
+		t.Fatal(err)
+	}
+
+	if !d.noteRefine(r, events.Event{Event: events.RefineEnded, Run: run, Detail: pipeline.NotApplied, Time: now}) {
+		t.Fatal("noteRefine did not record the event")
+	}
+	if l, ok := d.refineLast[r.Name]; ok {
+		t.Fatalf("noteRefine seeded the history with %+v before the journal was read", l)
+	}
+	last, err := d.lastRefine(r)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if last.Run != run || !last.Ended.Equal(now) || last.Fails != 1 {
+		t.Errorf("lastRefine = %+v, want round %s started and ended with one failure", last, run)
+	}
+}
 
 func TestRefineKeepsLostRoundUntilTeardownIsConfirmed(t *testing.T) {
 	r := NewRepo(t.TempDir(), &config.Repo{})
@@ -25,15 +112,15 @@ func TestRefineKeepsLostRoundUntilTeardownIsConfirmed(t *testing.T) {
 	if next := d.refineDue(t.Context(), r, &config.Control{}, false); next != nil {
 		t.Fatal("scheduled a new refinement while teardown was uncertain")
 	}
-	if last := d.lastRefine(r); last.Run != run || !last.Ended.IsZero() {
-		t.Fatalf("recorded the previous refinement as ended: %+v", last)
+	if last, err := d.lastRefine(r); err != nil || last.Run != run || !last.Ended.IsZero() {
+		t.Fatalf("recorded the previous refinement as ended: %+v, %v", last, err)
 	}
 
 	if err := os.Remove(pidPath(r, run)); err != nil {
 		t.Fatal(err)
 	}
 	d.refineDue(t.Context(), r, &config.Control{}, false)
-	if last := d.lastRefine(r); last.Ended.IsZero() {
-		t.Fatal("did not end the lost round after confirming teardown")
+	if last, err := d.lastRefine(r); err != nil || last.Ended.IsZero() {
+		t.Fatalf("did not end the lost round after confirming teardown: %+v, %v", last, err)
 	}
 }

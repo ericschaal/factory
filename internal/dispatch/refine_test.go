@@ -9,6 +9,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/ericschaal/factory/internal/agent"
 	"github.com/ericschaal/factory/internal/agentrun"
@@ -284,6 +285,92 @@ func TestE2ERefineForcedByCheckout(t *testing.T) {
 	}
 	if got := load().Refine; !slices.Equal(got, []string{other.Path}) {
 		t.Errorf("pending requests = %v, want [%s]", got, other.Path)
+	}
+}
+
+// While the event log cannot be read, the dispatcher does not know the last
+// round: it starts none, not even a requested one, and builds go on. Once
+// the log reads again the recorded round counts, here a failed one that
+// holds the next automatic round back.
+func TestE2ERefineWaitsForAReadableJournal(t *testing.T) {
+	h := newHarness(t, 2, false)
+	const failed = "factory-refine-failed"
+	at := time.Now().Add(-time.Minute)
+	for _, e := range []events.Event{
+		{Event: events.RefineStarted, Run: failed, Time: at},
+		{Event: events.RefineEnded, Run: failed, Detail: pipeline.NotApplied, Time: at},
+	} {
+		if err := h.r.Log.Add(e); err != nil {
+			t.Fatal(err)
+		}
+	}
+	restore := blockJournal(t, h.r)
+	request := func(keys ...string) {
+		t.Helper()
+		if _, err := h.d.Control.Update(func(c *config.Control) { c.Refine = keys }); err != nil {
+			t.Fatal(err)
+		}
+	}
+	request(controlKey(h.r))
+	if _, err := RequestRefine(h.d.Control, h.r); err == nil {
+		t.Error("RequestRefine succeeded with an unreadable journal")
+	}
+	ctrl, err := h.d.Control.Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if due := h.d.refineDue(h.ctx, h.r, ctrl, true); due != nil {
+		t.Errorf("a round is due with an unreadable journal (forced=%t)", due.forced)
+	}
+
+	id := h.bead("Build", "a.txt", "a\n")
+	h.until("the build", 20, func() bool {
+		if n := len(h.d.planningRuns()); n != 0 {
+			t.Fatalf("%d planning runs with an unreadable journal, want 0", n)
+		}
+		return len(h.records(id)) > 0
+	})
+	if !strings.Contains(h.out.String(), "refinement waits: read the event log") {
+		t.Errorf("the read failure is not logged:\n%s", h.out.String())
+	}
+
+	request()
+	restore()
+	h.tick()
+	h.waitRefine()
+	if n := len(h.refineEvents(events.RefineStarted)); n != 1 {
+		t.Fatalf("%d rounds in the journal after it reads again, want only the recorded one while it backs off", n)
+	}
+	if _, err := RequestRefine(h.d.Control, h.r); err != nil {
+		t.Fatal(err)
+	}
+	h.until("the requested round", 5, func() bool { return len(h.refineEvents(events.RefineStarted)) == 2 })
+	h.waitRefine()
+}
+
+// RequestRefine saves no request it cannot answer for: an unreadable event
+// log is an error, a missing one a repo that never ran a round.
+func TestRequestRefineReadsTheJournalFirst(t *testing.T) {
+	r := NewRepo(t.TempDir(), &config.Repo{})
+	ctrl := config.ControlFile(filepath.Join(t.TempDir(), "state.json"))
+	if err := os.MkdirAll(events.Path(r.Path), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := RequestRefine(ctrl, r); err == nil {
+		t.Error("RequestRefine succeeded with an unreadable journal")
+	}
+	if c, err := ctrl.Load(); err != nil || len(c.Refine) != 0 {
+		t.Errorf("requests saved with an unreadable journal: %v, %v", c.Refine, err)
+	}
+
+	if err := os.Remove(events.Path(r.Path)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := RequestRefine(ctrl, r); err != nil {
+		t.Fatalf("RequestRefine with no journal yet: %v", err)
+	}
+	if c, err := ctrl.Load(); err != nil || !slices.Equal(c.Refine, []string{controlKey(r)}) {
+		t.Errorf("requests = %v, %v, want [%s]", c.Refine, err, controlKey(r))
 	}
 }
 

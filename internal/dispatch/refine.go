@@ -32,42 +32,57 @@ import (
 // RefineSchema is the JSON Schema of a refinement result.
 var RefineSchema = schema.For[contract.Refine]()
 
-// lastRefine is the last round in the repo's event log, read once and then
-// kept as this dispatcher writes new rounds.
-func (d *Dispatcher) lastRefine(r *Repo) pipeline.LastRefine {
+// lastRefine is the last round in the repo's event log, read until a read
+// succeeds and then kept as this dispatcher writes new rounds. A failed read
+// is not history: the caller waits for the journal instead of taking the repo
+// for one that never ran a round.
+func (d *Dispatcher) lastRefine(r *Repo) (pipeline.LastRefine, error) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	if l, ok := d.refineLast[r.Name]; ok {
-		return l
+		return l, nil
 	}
-	l := readLastRefine(r)
+	l, err := readLastRefine(r)
+	if err != nil {
+		return pipeline.LastRefine{}, err
+	}
 	d.refineLast[r.Name] = l
-	return l
+	return l, nil
 }
 
-func readLastRefine(r *Repo) pipeline.LastRefine {
-	evs, _ := r.Log.Read()
+func readLastRefine(r *Repo) (pipeline.LastRefine, error) {
+	evs, err := r.Log.Read()
+	if err != nil {
+		return pipeline.LastRefine{}, fmt.Errorf("read the event log: %w", err)
+	}
 	var l pipeline.LastRefine
 	for _, e := range evs {
 		l = l.Next(e)
 	}
-	return l
+	return l, nil
 }
 
 // noteRefine logs e and keeps the last round up to date. e.Time is now, by
 // the dispatcher's clock unless set: a round's own goroutine sets it from
 // the clock it started with, as tests replace d.Now while it runs.
+//
+// The append and the fold share lastRefine's lock, so e reaches the history
+// exactly once: folded here when the history was read before the append, and
+// read from the journal when it is read after.
 func (d *Dispatcher) noteRefine(r *Repo, e events.Event) bool {
 	if e.Time.IsZero() {
 		e.Time = d.Now()
 	}
-	if err := r.Log.Add(e); err != nil {
+	d.mu.Lock()
+	err := r.Log.Add(e)
+	if l, ok := d.refineLast[r.Name]; ok && err == nil {
+		d.refineLast[r.Name] = l.Next(e)
+	}
+	d.mu.Unlock()
+	if err != nil {
 		d.logf("%s: record %s: %v", r.Name, e.Event, err)
 		return false
 	}
-	d.mu.Lock()
-	defer d.mu.Unlock()
-	d.refineLast[r.Name] = d.refineLast[r.Name].Next(e)
 	return true
 }
 
@@ -76,6 +91,7 @@ func (d *Dispatcher) noteRefine(r *Repo, e events.Event) bool {
 type dueRound struct {
 	forced bool
 	room   bool // it may make a bead ready, so it takes turns with builds
+	turn   pipeline.SlotTurn
 	model  string
 	all    []beads.Bead
 	brief  contract.Brief
@@ -87,14 +103,21 @@ type dueRound struct {
 // (pipeline.TakeTurns). It returns nil when no round is due.
 func (d *Dispatcher) refineDue(ctx context.Context, r *Repo, ctrl *config.Control, fetched bool) *dueRound {
 	now := d.Now()
-	last := d.lastRefine(r)
+	last, err := d.lastRefine(r)
+	if err != nil {
+		d.logf("%s: refinement waits: %v", r.Name, err)
+		return nil
+	}
 	if last.Lost(now, d.Timeout) && d.planningCount(r) == 0 {
 		if _, err := agent.CleanupStale(ctx, pidPath(r, last.Run)); err != nil {
 			d.logf("%s: waiting for refinement %s to stop: %v", r.Name, last.Run, err)
 			return nil
 		}
 		d.noteRefine(r, events.Event{Event: events.RefineEnded, Run: last.Run, Detail: pipeline.LostRound})
-		last = d.lastRefine(r)
+		if last, err = d.lastRefine(r); err != nil {
+			d.logf("%s: refinement waits: %v", r.Name, err)
+			return nil
+		}
 	}
 	model, limited := d.pickModel(ctrl, r.Config().Models.Refine, d.lastStartsOf(events.RefineStarted))
 	n := pipeline.RefineNow{
@@ -124,7 +147,7 @@ func (d *Dispatcher) refineDue(ctx context.Context, r *Repo, ctrl *config.Contro
 		return nil
 	}
 	room := pipeline.QueueRoom(all, queue) > 0 || pipeline.ApprovalRoom(all, queue.Slots) > 0
-	return &dueRound{forced: n.Forced, room: room, model: model, all: all, brief: brief, queue: queue}
+	return &dueRound{forced: n.Forced, room: room, turn: last.Turn, model: model, all: all, brief: brief, queue: queue}
 }
 
 // maybeRefine starts the due round when a slot is still free after the
@@ -459,6 +482,10 @@ func refineMessage(done map[string]int, ready []string) *notify.Notice {
 // RequestRefine asks the dispatcher for a manual refinement round in r,
 // even when the backlog is unchanged or the queue is full.
 func RequestRefine(ctrl config.ControlFile, r *Repo) (string, error) {
+	last, err := readLastRefine(r)
+	if err != nil {
+		return "", err
+	}
 	if _, err := ctrl.Update(func(c *config.Control) {
 		if !slices.Contains(c.Refine, controlKey(r)) {
 			c.Refine = append(c.Refine, controlKey(r))
@@ -467,7 +494,7 @@ func RequestRefine(ctrl config.ControlFile, r *Repo) (string, error) {
 		return "", err
 	}
 	msg := "Refinement asked for " + r.Name + ": it starts at the dispatcher's next tick with a free run slot, and reports on Telegram."
-	if readLastRefine(r).Live(time.Now(), DefaultTimeout) {
+	if last.Live(time.Now(), DefaultTimeout) {
 		msg = "A refinement round is running in " + r.Name + " now; another starts after it, at the next tick with a free run slot."
 	}
 	return msg, nil
