@@ -2,17 +2,13 @@ package dispatch
 
 import (
 	"context"
-	"crypto/sha256"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"slices"
-	"strconv"
 	"strings"
 	"time"
 
 	"github.com/ericschaal/factory/internal/beads"
-	"github.com/ericschaal/factory/internal/beads/beadtype"
 	"github.com/ericschaal/factory/internal/config"
 	"github.com/ericschaal/factory/internal/contract"
 	"github.com/ericschaal/factory/internal/events"
@@ -566,89 +562,6 @@ func (d *Dispatcher) rerun(ctx context.Context, r *Repo, v pipeline.View, a pipe
 	_ = r.Log.Add(events.Event{Bead: b.ID, Title: b.Title, Event: events.CIRerun, Detail: a.Kind + ": " + strings.Join(names, ", "), Link: v.PR.URL})
 }
 
-// recordFound records on the bead the beads a found to file, and returns
-// the state after it.
-func (d *Dispatcher) recordFound(ctx context.Context, r *Repo, v pipeline.View, a pipeline.WithFollowups) (pipeline.State, error) {
-	w := d.ownRecord(runrec.ModeFound, v.Bead.Stage())
-	w.PR, w.Head, w.Found = v.State.PR, a.Head, a.Beads
-	w.Handoff = "CI passed after the rerun of checks the author judged flaky, so the flake is confirmed"
-	if v.PR != nil {
-		w.PR = v.PR.URL
-	}
-	return d.step(ctx, r, v.Bead.ID, actorDispatcher, v.State, &w, beads.Update{IfAssignee: beads.Ptr(""), IfStatus: beads.StatusOpen})
-}
-
-const followupMetadata = "factory.followup"
-
-func followupKey(source, title string) string {
-	return fmt.Sprintf("%x", sha256.Sum256([]byte(source+"\x00"+title)))
-}
-
-// foundBeads recognizes Factory's previously filed follow-ups across all
-// statuses. The original source link still identifies older, unmarked beads.
-func foundBeads(all []beads.Bead) (titles, keys map[string]bool) {
-	titles, keys = map[string]bool{}, map[string]bool{}
-	for _, b := range all {
-		if b.Status != beads.StatusClosed {
-			titles[b.Title] = true
-		}
-		if key := metadataString(b, followupMetadata); key != "" {
-			keys[key] = true
-			continue
-		}
-		for _, dep := range b.Dependencies {
-			if dep.Type == "discovered-from" {
-				keys[followupKey(dep.DependsOn, b.Title)] = true
-			}
-		}
-	}
-	return titles, keys
-}
-
-// fileFound files pending follow-ups and records their delivery in the
-// source bead's state. A later tick can recognize an earlier create even if
-// the result was lost or the follow-up has since been closed.
-func (d *Dispatcher) fileFound(ctx context.Context, r *Repo, v pipeline.View) (pipeline.State, bool) {
-	b := v.Bead
-	if len(v.State.Found) == 0 {
-		return v.State, true
-	}
-	all, err := r.BD.List(ctx, beads.StatusAll, "")
-	if err != nil {
-		d.logf("%s %s: list beads to file follow-ups: %v", r.Name, b.ID, err)
-		return v.State, false
-	}
-	titles, keys := foundBeads(all)
-	var filed []runrec.Bead
-	for _, nb := range v.State.Found {
-		key := followupKey(b.ID, nb.Title)
-		if !titles[nb.Title] && !keys[key] {
-			spec := pipeline.FoundSpec(nb)
-			spec.Metadata = map[string]json.RawMessage{followupMetadata: json.RawMessage(strconv.Quote(key))}
-			id, err := r.BD.File(ctx, actorDispatcher, spec)
-			if err != nil {
-				d.logf("%s %s: file %q: %v", r.Name, b.ID, nb.Title, err)
-				continue
-			}
-			_ = r.Log.Add(events.Event{Bead: id, Title: nb.Title, Event: events.BeadFiled, Detail: "follow-up of " + b.ID})
-			keys[key] = true
-		}
-		filed = append(filed, nb)
-	}
-	if len(filed) == 0 {
-		return v.State, false
-	}
-	w := d.ownRecord(runrec.ModeFiled, b.Stage())
-	w.PR, w.Found = v.State.PR, filed
-	s, err := d.step(ctx, r, b.ID, actorDispatcher, v.State, &w, beads.Update{IfAssignee: beads.Ptr(""), IfStatus: b.Status})
-	if err != nil {
-		// Filed all the same: the next try finds their delivery markers.
-		d.logf("%s %s: record beads filed: %v", r.Name, b.ID, err)
-		return v.State, len(filed) == len(v.State.Found)
-	}
-	return s, len(s.Found) == 0
-}
-
 // waitingApproval tells the lead, once per PR head, that checks at the head
 // wait for their approval of an environment deployment
 // (pipeline.WaitingApproval). The bead keeps waiting.
@@ -691,124 +604,4 @@ func (d *Dispatcher) noChecks(ctx context.Context, r *Repo, v pipeline.View) {
 		notify.Notice{Kind: notify.Failed, Repo: r.Name, Bead: b.ID, Title: b.Title, Link: v.PR.URL,
 			Line: pipeline.NoChecksLine(v.CI),
 			Body: []string{"GitHub may have dropped the event that starts CI. Push to the branch to start it again; closing the PR drops the bead."}})
-}
-
-// relevel writes what a change of the product brief changes on the beads of
-// notClosed: the priority code computes (pipeline.Relevel) on each whose
-// stored one differs, guarded on its status, and the covered marks the brief
-// no longer backs (uncover). The brief is read only when a bead is rated or
-// marked covered; a failed read changes nothing this tick. The priority
-// write changes no bead's refinement hash.
-func (d *Dispatcher) relevel(ctx context.Context, r *Repo, notClosed []beads.Bead) {
-	if !slices.ContainsFunc(notClosed, func(b beads.Bead) bool {
-		return pipeline.Computed(&b) || len(beadtype.GoalCovered(b.Labels)) > 0
-	}) {
-		return
-	}
-	brief, err := LoadBrief(ctx, r)
-	if err != nil {
-		d.logf("%s: relevel: %v", r.Name, err)
-		return
-	}
-	d.mu.Lock()
-	red := d.mainRed[r.Name]
-	d.mu.Unlock()
-	moves := pipeline.Relevel(notClosed, brief.GoalIDs(), red)
-	for i := range notClosed {
-		b := &notClosed[i]
-		p, ok := moves[b.ID]
-		if !ok || b.Has(pipeline.PlanEditPending) {
-			continue
-		}
-		if err := r.BD.Update(ctx, b.ID, actorDispatcher, beads.Update{IfStatus: b.Status, Priority: &p}); err != nil {
-			if !errors.Is(err, beads.ErrGuard) {
-				d.logf("%s %s: relevel: %v", r.Name, b.ID, err)
-			}
-			continue
-		}
-		_ = r.Log.Add(events.Event{Bead: b.ID, Title: b.Title, Event: events.BeadLeveled, Detail: fmt.Sprintf("P%d → P%d", b.Priority, p)})
-		b.Priority = p
-	}
-	d.uncover(ctx, r, notClosed, brief)
-}
-
-// uncover removes the covered marks brief no longer backs
-// (pipeline.StaleCovered) from the Backlog beads of notClosed, and logs each
-// bead that lost some, so its risks wait for the lead's Approve before this
-// tick's autoQueue. The list carries no state, so each bead marked covered
-// is read for its quotes; one that cannot be read keeps its marks.
-func (d *Dispatcher) uncover(ctx context.Context, r *Repo, notClosed []beads.Bead, brief contract.Brief) {
-	var marked []beads.Bead
-	states := map[string]pipeline.State{}
-	for i := range notClosed {
-		if len(beadtype.GoalCovered(notClosed[i].Labels)) == 0 {
-			continue
-		}
-		b, s, err := r.read(ctx, notClosed[i].ID)
-		if err != nil {
-			d.logf("%s %s: uncover: %v", r.Name, notClosed[i].ID, err)
-			continue
-		}
-		marked, states[b.ID] = append(marked, *b), s
-	}
-	stale := pipeline.StaleCovered(marked, states, brief)
-	for i := range notClosed {
-		b := &notClosed[i]
-		if len(stale[b.ID]) == 0 {
-			continue
-		}
-		remove, err := d.uncoverBead(ctx, r, b.ID)
-		if err != nil {
-			if !errors.Is(err, beads.ErrGuard) {
-				d.logf("%s %s: uncover: %v", r.Name, b.ID, err)
-			}
-			continue
-		}
-		b.Labels = slices.DeleteFunc(b.Labels, func(l string) bool { return slices.Contains(remove, l) })
-	}
-}
-
-// uncoverBead removes from bead id the covered marks the stored brief no
-// longer backs, and returns them. It holds the Backlog lock from its own
-// read to the write: brief only chose the bead, and a spec that refinement
-// or the planner wrote since is judged on its own quotes.
-func (d *Dispatcher) uncoverBead(ctx context.Context, r *Repo, id string) ([]string, error) {
-	unlock, err := r.lockBacklog(ctx)
-	if err != nil {
-		return nil, err
-	}
-	defer unlock()
-	cur, s, err := r.read(ctx, id)
-	if err != nil {
-		return nil, err
-	}
-	return uncoverHeld(ctx, r, cur, s)
-}
-
-// uncoverHeld removes from b, read with its state s under the Backlog lock
-// the caller holds, the covered marks the brief as stored now no longer
-// backs (pipeline.StaleCovered), guarded on its status, logs the bead as
-// uncovered and returns the marks. The brief is read under the lock too, so
-// a spec written to the words the lead just saved is held against them.
-func uncoverHeld(ctx context.Context, r *Repo, b *beads.Bead, s pipeline.State) ([]string, error) {
-	if s.PlanEdit != nil || b.Has(pipeline.PlanEditPending) || len(beadtype.GoalCovered(b.Labels)) == 0 {
-		return nil, nil
-	}
-	brief, err := LoadBrief(ctx, r)
-	if err != nil {
-		return nil, err
-	}
-	remove := pipeline.StaleCovered([]beads.Bead{*b}, map[string]pipeline.State{b.ID: s}, brief)[b.ID]
-	if len(remove) == 0 {
-		return nil, nil
-	}
-	// bd refuses a guard on a write of labels alone: the status is written as it is.
-	if err := r.BD.Update(ctx, b.ID, actorDispatcher, beads.Update{IfStatus: b.Status, Status: b.Status, Remove: remove}); err != nil {
-		return nil, err
-	}
-	risks := slices.DeleteFunc(beadtype.GoalCovered(b.Labels), func(risk string) bool {
-		return !slices.Contains(remove, beadtype.CoveredLabel(risk))
-	})
-	_ = r.Log.Add(events.Event{Bead: b.ID, Title: b.Title, Event: events.BeadUncovered, Detail: strings.Join(risks, ", ")})
-	return remove, nil
 }

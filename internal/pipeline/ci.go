@@ -423,15 +423,6 @@ func withFlakyFollowups(v View, then Action) Action {
 	return then
 }
 
-// FoundSpec is what bd files for a bead found to file.
-func FoundSpec(b runrec.Bead) beadtype.Spec {
-	sp := beadtype.Spec{Source: beadtype.FollowUp, Title: b.Title, Type: b.Type, Priority: b.Priority, Description: b.Description}
-	if b.DiscoveredFrom != "" {
-		sp.Deps = []string{beadtype.DiscoveredFrom(b.DiscoveredFrom)}
-	}
-	return sp
-}
-
 // covers reports whether every check failed by code is in the claim.
 func covers(claimed []string, failed []ghtype.Check) bool {
 	in := map[string]bool{}
