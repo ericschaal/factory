@@ -12,7 +12,6 @@ import (
 	"github.com/ericschaal/factory/internal/agent"
 	"github.com/ericschaal/factory/internal/agentrun"
 	"github.com/ericschaal/factory/internal/beads"
-	"github.com/ericschaal/factory/internal/contract"
 	"github.com/ericschaal/factory/internal/events"
 	"github.com/ericschaal/factory/internal/notify"
 	"github.com/ericschaal/factory/internal/pipeline"
@@ -473,36 +472,11 @@ func (d *Dispatcher) infraInterrupted(ctx context.Context, lr *liveRun, s pipeli
 
 // finishFailed records a crash or timeout against the state the run holds.
 func (d *Dispatcher) finishFailed(ctx context.Context, lr *liveRun, s pipeline.State, e pipeline.Exit, why string) {
-	r := lr.repo
-	after := lr.bead
-	o := pipeline.NextFailure(s, e.TimedOut)
-	cause := why // for the lead, without the run's last message
-	if why == "" {
-		why, cause = "the run ended without the outcome contract", "it stopped without reporting a result"
-		if e.TimedOut {
-			why = fmt.Sprintf("the run was stopped at the %s timeout; its branch is kept", d.Timeout)
-			cause = fmt.Sprintf("it ran past the %s time limit", d.Timeout)
-		}
-		if e.Result.Text != "" {
-			why += ". Its last message: " + pipeline.OneLine(e.Result.Text, 300)
-		}
-	}
-	w := runrec.Write{Mode: o.Mode, Handoff: why}
-	if o.Escalate {
-		w.Question = &contract.Question{
-			Proposal: "It stopped twice before finishing; last time " + pipeline.OneLine(cause, 120) + ". I'll try again in a fresh run.",
-			Ask:      fmt.Sprintf("%s failed twice in a row at %s: %s. The run log is %s.", lr.start.Skill, after.Stage(), pipeline.OneLine(why, 300), logPath(r, lr.id)),
-			Options: []contract.Option{
-				{Choice: "Try again in a fresh run", Consequence: "the bead goes back to work as it is."},
-				{Choice: "Read the run log, then reply with what to change", Consequence: "the next run follows your words.", Lead: contract.LeadActs},
-			},
-			Pick: "A", Why: "the cause is not known without the log, and a fresh run costs only time.",
-		}
-		d.releaseRun(ctx, lr, s, w, events.RunCrashed, fmt.Sprintf("%s, failure %d → needs-human", o.Mode, o.Count))
-		return
-	}
-	w.Handoff += " Retrying once in a fresh run."
-	d.releaseRun(ctx, lr, s, w, events.RunRetried, fmt.Sprintf("%s, failure %d → retry", o.Mode, o.Count))
+	w, event, detail := pipeline.FailedRun{
+		State: s, Exit: e, Why: why, Timeout: d.Timeout,
+		Skill: lr.start.Skill, Stage: lr.bead.Stage(), Log: logPath(lr.repo, lr.id),
+	}.Record()
+	d.releaseRun(ctx, lr, s, w, event, detail)
 }
 
 // releaseRun records an interruption or failure. Only a committed question
