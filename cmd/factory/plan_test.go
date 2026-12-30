@@ -7,6 +7,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"syscall"
 	"testing"
@@ -38,11 +39,14 @@ func TestInteractiveBackends(t *testing.T) {
 
 // standInDocker is a docker CLI that logs each command line to dir/log and
 // plays a session: its container runs until it is removed by name, or ends
-// at once when dir/exit exists, and exists only a second after docker run
+// once its door runs on the host when dir/exit exists, and exists only a second after docker run
 // started when dir/late does, so that a removal before then finds none;
 // with dir/fail docker run fails as docker itself does, and with
 // dir/killed it is killed by a signal; a transcript step
-// prints dir/transcript; with dir/down the daemon does not answer.
+// prints dir/transcript; with dir/down the daemon does not answer. While
+// the container runs, a docker exec into it stays until it is removed, and
+// the one that listens for the session's connections names one, as a
+// session that started its factory tools does, so the host starts a door.
 const standInDocker = `#!/bin/sh
 d=%s
 printf '%%s\n' "$*" >> "$d/log"
@@ -54,11 +58,15 @@ case "$*" in
     touch "$d/starting"
     [ -f "$d/late" ] && sleep 1
     rm -f "$d/removed"; touch "$d/running"
-    [ -f "$d/exit" ] && exit 0
+    if [ -f "$d/exit" ]; then
+      i=0; while [ ! -s "$d/door.pids" ] && [ "$i" -lt 400 ]; do sleep 0.05; i=$((i+1)); done
+      exit 0
+    fi
     while [ ! -f "$d/removed" ]; do sleep 0.05; done; exit 137 ;;
   "rm --force "*-agent-*) touch "$d/removed" ;;
   "exec "*)
-    [ -f "$d/running" ] && [ ! -f "$d/exit" ] || exit 1
+    [ -f "$d/running" ] && [ ! -f "$d/removed" ] || exit 1
+    case "$*" in *connect*) echo 1 ;; esac
     while [ ! -f "$d/removed" ]; do sleep 0.05; done; exit 1 ;;
   "run "*-clone\ *) echo made ;;
   "run "*-save\ *) echo kept ;;
@@ -151,8 +159,9 @@ func dockerLog(t *testing.T, dir string) []string {
 
 // checkNothingLeft: the session's container was removed by name and its
 // volume after it, nothing docker was asked to make carries the label a
-// dispatcher's sweep selects on, and no door process is left.
-func checkNothingLeft(t *testing.T, dir string) {
+// dispatcher's sweep selects on, and no door process is left: with door,
+// one was started for the session's connection, and has exited.
+func checkNothingLeft(t *testing.T, dir string, door bool) {
 	t.Helper()
 	log := dockerLog(t, dir)
 	removed, volume := -1, -1
@@ -171,9 +180,16 @@ func checkNothingLeft(t *testing.T, dir string) {
 		t.Errorf("container removed at line %d, volume at %d; want the container by name, then the volume:\n%s", removed, volume, strings.Join(log, "\n"))
 	}
 	pids, _ := os.ReadFile(filepath.Join(dir, "door.pids"))
-	for _, pid := range strings.Fields(string(pids)) {
-		if err := exec.Command("kill", "-0", pid).Run(); err == nil {
-			t.Errorf("door process %s is still running", pid)
+	if door && len(strings.Fields(string(pids))) == 0 {
+		t.Error("no door process was started on the host, so its cleanup is not shown")
+	}
+	for _, field := range strings.Fields(string(pids)) {
+		pid, err := strconv.Atoi(field)
+		if err != nil {
+			t.Fatalf("door pid %q: %v", field, err)
+		}
+		if err := syscall.Kill(pid, 0); err == nil {
+			t.Errorf("door process %d is still running", pid)
 		}
 	}
 }
@@ -193,7 +209,7 @@ func TestPlanSessionRunsInAContainer(t *testing.T) {
 	if err := cmd.planSession(context.Background(), r, c, agent.Backends(), nil, door, ready); err != nil {
 		t.Fatal(err)
 	}
-	checkNothingLeft(t, dir)
+	checkNothingLeft(t, dir, true)
 	log := dockerLog(t, dir)
 	all := strings.Join(log, "\n")
 	var session string
@@ -268,6 +284,13 @@ func TestPlanSessionStopsOnASignal(t *testing.T) {
 					time.Sleep(50 * time.Millisecond)
 				}
 				if !tc.late {
+					// The session's factory tools are connected: a door runs on the host.
+					for range 400 {
+						if b, _ := os.ReadFile(filepath.Join(dir, "door.pids")); len(b) > 0 {
+							break
+						}
+						time.Sleep(50 * time.Millisecond)
+					}
 					second = (planCmd{}).planSession(context.Background(), r, c, agent.Backends(), nil, door, ready)
 					_ = syscall.Kill(os.Getpid(), syscall.SIGINT)
 					time.Sleep(300 * time.Millisecond)
@@ -291,7 +314,7 @@ func TestPlanSessionStopsOnASignal(t *testing.T) {
 			if !tc.late && !errors.Is(second, dispatch.ErrPlanRunning) {
 				t.Errorf("second session = %v, want %v", second, dispatch.ErrPlanRunning)
 			}
-			checkNothingLeft(t, dir)
+			checkNothingLeft(t, dir, !tc.late)
 			if log, err := r.Log.Read(); err != nil || len(log) != 2 || log[1].Event != events.PlanEnded || log[1].Detail != "stopped" {
 				t.Errorf("planning journal = %+v, %v; want the session's end recorded as stopped", log, err)
 			}
@@ -324,7 +347,7 @@ func TestPlanFailsWhenDockerCannotRun(t *testing.T) {
 			if err == nil || !strings.Contains(err.Error(), "did not run to its end") {
 				t.Fatalf("planSession = %v, want an error saying the session did not run to its end", err)
 			}
-			checkNothingLeft(t, dir)
+			checkNothingLeft(t, dir, false)
 		})
 	}
 	for code, want := range map[int]bool{0: false, 1: false, 124: false, 125: true, 126: true, 127: true, 137: false} {

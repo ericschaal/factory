@@ -7,6 +7,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"syscall"
 	"testing"
@@ -387,8 +388,14 @@ func TestServeDoorSaysNothingWhenTheContainerGoes(t *testing.T) {
 		if err != nil || len(strings.Fields(string(b))) != 2 {
 			t.Fatalf("the connection's execs: %q, %v; want its two", b, err)
 		}
-		if out, err := exec.Command("kill", append([]string{"-KILL"}, strings.Fields(string(b))...)...).CombinedOutput(); err != nil {
-			t.Fatalf("kill: %v\n%s", err, out)
+		for _, field := range strings.Fields(string(b)) {
+			pid, err := strconv.Atoi(field)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := syscall.Kill(pid, syscall.SIGKILL); err != nil {
+				t.Fatalf("ending exec %d: %v", pid, err)
+			}
 		}
 		_ = session.Close()
 		time.Sleep(doorEndGrace / 4)
@@ -419,7 +426,48 @@ func TestServeDoorIntoAContainer(t *testing.T) {
 		t.Skipf("no container to test in: %v\n%s", err, out)
 	}
 	t.Cleanup(func() { _ = exec.Command("docker", "rm", "--force", name).Run() })
-	callThroughRelay(t, name, func() *exec.Cmd {
-		return exec.Command("docker", append([]string{"exec", "--interactive", name}, container.RelayCmd()...)...)
-	})
+	ctx, stop := serveTestDoorTo(t, name)
+	defer stop()
+	relay := container.RelayCmd()
+	client := exec.CommandContext(ctx, "docker", append([]string{"exec", name}, shellClient(relay[len(relay)-1])...)...)
+	answer, err := client.CombinedOutput()
+	if err != nil || !strings.Contains(string(answer), "read on the host") {
+		t.Fatalf("the client in the container got %q, %v; want the host's brief", answer, err)
+	}
+}
+
+// shellClientScript is a small MCP client for a container with nothing but
+// sh: it starts the relay ($1) as its server, initializes, calls the door's
+// show_brief and prints the answer.
+const shellClientScript = `set -eu
+t=$(mktemp -d)
+mkfifo "$t/in" "$t/out"
+sh -c "$1" < "$t/in" > "$t/out" &
+exec 3> "$t/in" 4< "$t/out"
+say() { printf '%s\n' "$1" >&3; }
+say '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"session","version":"1"}}}'
+while IFS= read -r line <&4; do case "$line" in *'"id":1'*) break ;; esac; done
+say '{"jsonrpc":"2.0","method":"notifications/initialized"}'
+say '{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"show_brief","arguments":{}}}'
+while IFS= read -r line <&4; do case "$line" in *'"id":2'*) printf '%s\n' "$line"; break ;; esac; done
+exec 3>&-
+rm -rf "$t"`
+
+// shellClient is the command of shellClientScript with relay as its server.
+func shellClient(relay string) []string {
+	return []string{"sh", "-c", shellClientScript, "sh", relay}
+}
+
+// The client TestServeDoorIntoAContainer runs in its container, here
+// beside the stand-in's pipes: it is answered by the door on the host.
+func TestShellClientThroughTheRelay(t *testing.T) {
+	name, volume, _, _ := standInRelay(t)
+	ctx, stop := serveTestDoorTo(t, name)
+	defer stop()
+	relay := container.RelayCmd()
+	argv := shellClient(strings.ReplaceAll(relay[len(relay)-1], container.WorkDir, volume))
+	answer, err := exec.CommandContext(ctx, argv[0], argv[1:]...).CombinedOutput()
+	if err != nil || !strings.Contains(string(answer), "read on the host") {
+		t.Fatalf("the shell client got %q, %v; want the host's brief", answer, err)
+	}
 }
