@@ -22,18 +22,6 @@ type shellInfo struct {
 	opaque      bool
 }
 
-// texts is each command as a rule's specifier is matched against it.
-func (sh shellInfo) texts() []string {
-	if len(sh.cmds) == 0 {
-		return nil
-	}
-	texts := make([]string, len(sh.cmds))
-	for i, c := range sh.cmds {
-		texts[i] = c.text()
-	}
-	return texts
-}
-
 // shellCmd is one normalized command's words. An empty slice represents a
 // command that acts without naming a program (a redirection, an assignment,
 // a bare wrapper, or a shell compound construct like [[ ... ]]).

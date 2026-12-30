@@ -465,6 +465,9 @@ func TestLifecycleIllegal(t *testing.T) {
 func TestClosedLeftovers(t *testing.T) {
 	asks := State{Planning: []contract.Question{{}}, Answer: "A", PlanRounds: 1}
 	closed := func(labels ...string) beadtype.Bead { return lifecycleFixture(beadtype.StatusClosed, labels...) }
+	dropped := closed()
+	dropped.CloseReason = DroppedReason(LeadDrop)
+	paths := State{WritePaths: []string{"other.txt"}, ObservedPaths: []string{"shared.txt"}}
 	for _, tc := range []struct {
 		name  string
 		bead  beadtype.Bead
@@ -477,6 +480,8 @@ func TestClosedLeftovers(t *testing.T) {
 		{name: "queue-request", bead: closed(QueueRequest), left: true},
 		{name: "needs-human", bead: closed(beadtype.NeedsHuman), left: true},
 		{name: "drop-requested", bead: closed(beadtype.DropRequested), left: true},
+		{name: "dropped with only observed paths left", bead: dropped, state: paths, left: true, write: true},
+		{name: "ordinary close keeps published paths", bead: closed(beadtype.StageMerge), state: paths},
 		{name: "planning-questions", bead: closed(), state: asks, left: true, write: true},
 		{name: "interrupted plan edit", bead: closed(PlanEditPending), state: State{PlanEdit: &PlanEdit{}, Answer: "A"}, left: true, write: true},
 		{name: "replan-failed", bead: closed(), state: State{ReplanFailed: "no", Answer: "A"}, left: true, write: true},
@@ -500,11 +505,16 @@ func TestClosedLeftovers(t *testing.T) {
 				}
 				return
 			}
-			if !slices.Equal(u.Remove, pendingLabels) || len(u.Add) != 0 {
-				t.Errorf("removes %v and adds %v, want exactly %v off", u.Remove, u.Add, pendingLabels)
-			}
 			want := tc.state
 			want.Planning, want.ReplanFailed, want.PlanEdit = nil, "", nil
+			remove := pendingLabels
+			if tc.bead.CloseReason == dropped.CloseReason {
+				want.ObservedPaths = nil
+				remove = nil
+			}
+			if !slices.Equal(u.Remove, remove) || len(u.Add) != 0 {
+				t.Errorf("removes %v and adds %v, want exactly %v off", u.Remove, u.Add, remove)
+			}
 			if write == reflect.DeepEqual(u.State, tc.state) {
 				t.Errorf("write state = %v, with state %+v from %+v", write, u.State, tc.state)
 			}
@@ -512,7 +522,7 @@ func TestClosedLeftovers(t *testing.T) {
 				t.Errorf("state = %+v, want %+v", u.State, want)
 			}
 			next := replayLifecycle(in, u)
-			kept := slices.DeleteFunc(slices.Clone(tc.bead.Labels), func(l string) bool { return slices.Contains(pendingLabels, l) })
+			kept := slices.DeleteFunc(slices.Clone(tc.bead.Labels), func(l string) bool { return slices.Contains(remove, l) })
 			if !slices.Equal(next.Bead.Labels, kept) {
 				t.Errorf("labels = %v, want %v", next.Bead.Labels, kept)
 			}
