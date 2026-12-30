@@ -2,11 +2,14 @@ package dispatch
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"strings"
 	"testing"
 
 	"github.com/ericschaal/factory/internal/beads"
+	"github.com/ericschaal/factory/internal/beads/beadtype"
+	"github.com/ericschaal/factory/internal/contract"
 	"github.com/ericschaal/factory/internal/events"
 	"github.com/ericschaal/factory/internal/pipeline"
 )
@@ -16,6 +19,12 @@ type editBeforeOperatorWrite struct {
 	current beads.Bead
 	reads   int
 	wrote   bool
+	notes   []string
+}
+
+func (s *editBeforeOperatorWrite) Comment(_ context.Context, _, _, text string) error {
+	s.notes = append(s.notes, text)
+	return nil
 }
 
 func (s *editBeforeOperatorWrite) Show(context.Context, string) (*beads.Bead, error) {
@@ -65,16 +74,45 @@ func TestClosedCleanupRechecksBeforeWriting(t *testing.T) {
 	}
 }
 
+// parkOrClose is a planner question whose options set the bead for later
+// (A) or close it (B).
+var parkOrClose = contract.Question{Proposal: "I'll set it for later.", Ask: "Later or close?",
+	Options: []contract.Option{
+		{Choice: "Not now", Consequence: "nothing changes", Then: contract.ThenPark},
+		{Choice: "Close it", Consequence: "nothing to build", Then: contract.ThenClose},
+	},
+	Pick: "A", Why: "it can wait."}
+
+// answerPlanner is the lead's answer choice to the planner's question on the bead,
+// as the board sends it.
+func answerPlanner(choice string) func(context.Context, *Repo, string, string) (string, error) {
+	return func(ctx context.Context, r *Repo, id, seen string) (string, error) {
+		return RequestReplan(ctx, r, id, seen, []pipeline.LeadAnswer{{Choice: choice}}, "")
+	}
+}
+
 func TestOperatorWriteRejectsEditBetweenCheckAndWrite(t *testing.T) {
+	const edited = "Edited directly after Factory read the approval scope"
+	asked, err := json.Marshal(pipeline.State{V: pipeline.StateVersion, Planning: []contract.Question{parkOrClose}})
+	if err != nil {
+		t.Fatal(err)
+	}
 	for _, test := range []struct {
 		name   string
 		labels string
+		state  json.RawMessage
 		act    func(context.Context, *Repo, string, string) (string, error)
 	}{
-		{"approve", "ready refined size:s risk:design", Approve},
-		{"queue shaped bead", "ready refined size:s", Queue},
-		{"queue request", "", Queue},
-		{"drop", "", Drop},
+		{"approve", "ready refined size:s risk:design", nil, Approve},
+		{"queue shaped bead", "ready refined size:s", nil, Queue},
+		{"queue request", "", nil, Queue},
+		{"drop", "", nil, Drop},
+		{"later", "", nil, Later},
+		{"send to planner", "", nil, func(ctx context.Context, r *Repo, id, seen string) (string, error) {
+			return RequestReplan(ctx, r, id, seen, nil, "")
+		}},
+		{"answer that sets aside", "", asked, answerPlanner("A")},
+		{"answer that closes", "", asked, answerPlanner("B")},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			store := &editBeforeOperatorWrite{current: beads.Bead{
@@ -82,10 +120,19 @@ func TestOperatorWriteRejectsEditBetweenCheckAndWrite(t *testing.T) {
 				Type: "task", Priority: 2, AcceptanceCriteria: "- [ ] It works", Design: "Out of scope: docs",
 				Labels: strings.Fields(test.labels), Revision: "3000000000000000001",
 			}}
+			if test.state != nil {
+				store.current.Metadata = map[string]json.RawMessage{beadtype.MetaKey: test.state}
+			}
 			path := t.TempDir()
 			r := &Repo{Name: "sample", Path: path, BD: store, Log: events.Open(path, "sample")}
 			if out, err := test.act(t.Context(), r, "sample-a", pipeline.Hash(&store.current)); !errors.Is(err, pipeline.ErrStale) || store.wrote {
 				t.Fatalf("changed bead write: output %q, err %v, committed %v", out, err, store.wrote)
+			}
+			if store.current.Description != edited {
+				t.Errorf("description after the refused write = %q, want the edit %q", store.current.Description, edited)
+			}
+			if len(store.notes) != 0 {
+				t.Errorf("comments on a refused write: %q, want none", store.notes)
 			}
 		})
 	}
