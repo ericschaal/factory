@@ -29,8 +29,10 @@ func TestE2ERecoverPlanEdit(t *testing.T) {
 	for _, test := range []struct {
 		name       string
 		directEdit bool
+		questions  bool
 	}{
 		{name: "restart after a dependency write"},
+		{name: "restart while answering a question", questions: true},
 		{name: "direct spec edit causes a conflict", directEdit: true},
 	} {
 		t.Run(test.name, func(t *testing.T) {
@@ -38,8 +40,12 @@ func TestE2ERecoverPlanEdit(t *testing.T) {
 				t.Skip("git not installed")
 			}
 			h := newHarness(t, 1, false)
+			original := readyBead("old", "Old spec")
+			if test.questions {
+				original = asking("old", "Old spec")
+			}
 			ids, err := h.apply(contract.Plan{Beads: []contract.PlannedBead{
-				readyBead("old", "Old spec"),
+				original,
 				readyBead("first", "First dependency"),
 				readyBead("second", "Second dependency"),
 			}})
@@ -47,7 +53,9 @@ func TestE2ERecoverPlanEdit(t *testing.T) {
 				t.Fatal(err)
 			}
 			id, first, second := ids["Old spec"], ids["First dependency"], ids["Second dependency"]
-			h.refine(id)
+			if !test.questions {
+				h.refine(id)
+			}
 			update := readyBead("changed", "New spec")
 			update.ID, update.Deps = id, []string{first, second}
 			plan := contract.Plan{Beads: []contract.PlannedBead{update}}
@@ -59,6 +67,9 @@ func TestE2ERecoverPlanEdit(t *testing.T) {
 			old, state, err := h.r.read(h.ctx, id)
 			if err != nil {
 				t.Fatal(err)
+			}
+			if len(state.Planning) != len(original.Questions) {
+				t.Fatalf("pending questions: %+v", state.Planning)
 			}
 			if old.Title != "Old spec" || !old.Has(pipeline.PlanEditPending) || state.PlanEdit == nil ||
 				!slices.Equal(old.Dependencies, []beads.Dep{{DependsOn: first, Type: "blocks"}}) {
@@ -94,6 +105,9 @@ func TestE2ERecoverPlanEdit(t *testing.T) {
 					t.Fatalf("conflict: bead %+v, card %+v", got, card)
 				}
 				return
+			}
+			if !got.Has(beads.Ready) || len(state.Planning) != 0 {
+				t.Fatalf("after restart: labels %v, questions %+v", got.Labels, state.Planning)
 			}
 			if got.Title != update.Title || got.Has(pipeline.PlanEditPending) || state.PlanEdit != nil ||
 				len(got.Dependencies) != 2 || !slices.Contains(got.Dependencies, beads.Dep{DependsOn: first, Type: "blocks"}) ||

@@ -348,11 +348,12 @@ func TestE2EQueueAfterRefinementDefers(t *testing.T) {
 	if _, err := Queue(h.ctx, h.r, id, ""); err != nil {
 		t.Fatal(err)
 	}
-	u, _, err := refineUpdate(h.show(id), pipeline.State{}, contract.Move{ID: id, Action: "defer"}, false)
+	cur := h.show(id)
+	w, err := pipeline.RefineMove(cur, pipeline.State{}, contract.Move{ID: id, Action: "defer"}, false)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := h.bd.Update(h.ctx, id, pipeline.ActorRefine, u); err != nil {
+	if err := h.bd.Update(h.ctx, id, pipeline.ActorRefine, refineUpdate(cur, w)); err != nil {
 		t.Fatal(err)
 	}
 	if b := h.show(id); b.Status != beads.StatusDeferred || b.Has(pipeline.QueueRequest) {

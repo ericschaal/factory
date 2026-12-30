@@ -270,7 +270,7 @@ type lifecycleRule struct {
 
 var lifecycleRules = map[MoveKind]lifecycleRule{
 	MoveFile:          {[]LifecycleState{LifecycleNew}, fileLifecycle},
-	MoveChange:        {[]LifecycleState{LifecycleShaping, LifecycleShaped, LifecycleLater, LifecycleReplanning}, changeLifecycle},
+	MoveChange:        {[]LifecycleState{LifecycleShaping, LifecycleShaped, LifecycleLater, LifecyclePlanning, LifecycleReplanning}, changeLifecycle},
 	MoveRefineShape:   {[]LifecycleState{LifecycleShaping, LifecycleLater}, shapeLifecycle},
 	MoveRefineSend:    {[]LifecycleState{LifecycleShaping, LifecycleLater}, sendRefinement},
 	MoveRefineDefer:   {[]LifecycleState{LifecycleShaping}, deferLifecycle},

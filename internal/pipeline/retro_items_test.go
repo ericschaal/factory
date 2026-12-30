@@ -1,0 +1,375 @@
+package pipeline
+
+import (
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/ericschaal/factory/internal/agentrun"
+	"github.com/ericschaal/factory/internal/events"
+)
+
+func retroEv(hoursAgo int, bead, title, name, detail string) events.Event {
+	return events.Event{Time: retroNow.Add(-time.Duration(hoursAgo) * time.Hour), Bead: bead, Title: title, Event: name, Detail: detail}
+}
+
+func TestRetroItems(t *testing.T) {
+	since, last := retroNow.Add(-RetroWindow), retroNow.Add(-24*time.Hour)
+	costly := retroEv(30, "f-3", "Costly", events.RunEnded, "done after 40m")
+	costly.Usage = &agentrun.Usage{CostUSD: 6}
+	versioned := retroEv(2, "f-1", "Escalates", events.RunRetried, "timeout, failure 1 → retry")
+	versioned.Version = "abc123"
+	public := RetroRepo{Name: "factory", Public: true, Events: []events.Event{
+		retroEv(400, "f-old", "Too old", events.Escalated, "out of the window"),
+		retroEv(50, "f-1", "Escalates", events.Escalated, "I'll keep the old endpoint"),
+		versioned,
+		retroEv(30, "f-2", "Reviewed", events.ReviewVerdict, "changes (round 1)"),
+		retroEv(29, "f-2", "Reviewed", events.ReviewVerdict, "merge (round 2)"),
+		retroEv(30, "f-4", "Smooth", events.ReviewVerdict, "merge (round 1)"),
+		costly,
+		retroEv(3, "", "", events.MainRed, "abc"),
+	}}
+	private := RetroRepo{Name: "prysm", Events: []events.Event{
+		retroEv(5, "p-9", "Secret plan", events.Escalated, "secret detail"),
+		retroEv(4, "p-9", "Secret plan", events.CIFailed, "→ changes"),
+	}}
+	items := RetroItems([]RetroRepo{public, private}, since, last)
+	privID := "private-" + pseudonym("prysm") + "/" + pseudonym("prysm\x00p-9")
+	byID := map[string]RetroItem{}
+	var ids []string
+	for _, it := range items {
+		byID[it.ID] = it
+		ids = append(ids, it.ID)
+	}
+	for _, tc := range []struct {
+		name string
+		ok   bool
+	}{
+		{"f-old", false}, {"f-4", false}, {"f-1", true}, {"f-2", true}, {"f-3", true}, {"factory:main.red", true}, {privID, true}, {"p-9", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if _, ok := byID[tc.name]; ok != tc.ok {
+				t.Errorf("item %s listed: %v, want %v (items %v)", tc.name, ok, tc.ok, ids)
+			}
+		})
+	}
+	if it := byID["f-1"]; !slices.Equal(it.Versions, []string{"abc123", "unknown"}) || !it.New || it.Counts[events.Escalated] != 1 || len(it.Notes) != 2 || it.Title != "Escalates" {
+		t.Errorf("f-1 = %+v", it)
+	}
+	if it := byID["f-2"]; it.New || it.Rounds != 1 {
+		t.Errorf("f-2: a changes round a day before the last retro is old friction, got %+v", it)
+	}
+	if it := byID[privID]; it.Title != "" || len(it.Notes) != 0 || it.Repo != "private-"+pseudonym("prysm") {
+		t.Errorf("a private repo leaks text: %+v", it)
+	}
+	if s := RetroSummary(items); strings.Contains(s, "prysm") || strings.Contains(s, "ecret") {
+		t.Errorf("the summary names the private repo:\n%s", s)
+	}
+	if !items[0].New || items[len(items)-1].New {
+		t.Errorf("new items do not come first: %v", ids)
+	}
+	if it := byID["f-3"]; it.New || it.Last.IsZero() {
+		t.Errorf("a costly bead spent before the last retro is dated and not new: %+v", it)
+	}
+	if it := RetroItems([]RetroRepo{public}, since, retroNow.Add(-40*time.Hour)); !slices.ContainsFunc(it, func(i RetroItem) bool { return i.ID == "f-3" && i.New }) {
+		t.Errorf("a costly bead spent since the last retro is not new: %+v", it)
+	}
+	// An id does not depend on what else is in the window, so an issue's
+	// citations still mean the same beads tomorrow.
+	later := RetroItems([]RetroRepo{private}, retroNow.Add(-4*time.Hour-30*time.Minute), last)
+	if len(later) != 1 || later[0].ID != privID {
+		t.Errorf("a private bead's id changed with the window: %+v", later)
+	}
+	if !AnyNew(items) || AnyNew(nil) {
+		t.Error("AnyNew")
+	}
+}
+
+func TestRetroRepoName(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		repo RetroRepo
+		want string
+	}{
+		{"public", RetroRepo{Name: "factory", Public: true}, "factory"},
+		{"private", RetroRepo{Name: "prysm", Public: false}, "private-" + pseudonym("prysm")},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := retroRepoName(tc.repo); got != tc.want {
+				t.Errorf("retroRepoName(%+v) = %q, want %q", tc.repo, got, tc.want)
+			}
+		})
+	}
+}
+
+func TestRetroItemID(t *testing.T) {
+	privRepo := RetroRepo{Name: "prysm", Public: false}
+	privName := retroRepoName(privRepo)
+	pubRepo := RetroRepo{Name: "factory", Public: true}
+
+	for _, tc := range []struct {
+		name     string
+		repo     RetroRepo
+		repoName string
+		event    events.Event
+		want     string
+	}{
+		{"public bead", pubRepo, "factory", events.Event{Bead: "f-1", Event: events.Escalated}, "f-1"},
+		{"public repowide", pubRepo, "factory", events.Event{Event: events.MainRed}, "factory:main.red"},
+		{"private bead", privRepo, privName, events.Event{Bead: "p-9", Event: events.Escalated}, privName + "/" + pseudonym("prysm\x00p-9")},
+		{"private repowide", privRepo, privName, events.Event{Event: events.MainRed}, privName + ":main.red"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := retroItemID(tc.repo, tc.repoName, tc.event); got != tc.want {
+				t.Errorf("retroItemID = %q, want %q", got, tc.want)
+			}
+		})
+	}
+}
+
+func TestIsChangesVerdict(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		event events.Event
+		want  bool
+	}{
+		{"changes prefix", events.Event{Event: events.ReviewVerdict, Detail: "changes (round 1)"}, true},
+		{"exact changes", events.Event{Event: events.ReviewVerdict, Detail: "changes"}, true},
+		{"merge verdict", events.Event{Event: events.ReviewVerdict, Detail: "merge (round 1)"}, false},
+		{"empty detail", events.Event{Event: events.ReviewVerdict}, false},
+		{"other event with changes detail", events.Event{Event: events.CIFailed, Detail: "changes"}, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := isChangesVerdict(tc.event); got != tc.want {
+				t.Errorf("isChangesVerdict(%+v) = %v, want %v", tc.event, got, tc.want)
+			}
+		})
+	}
+}
+
+func TestRetroItemRecordUsage(t *testing.T) {
+	last := retroNow.Add(-24 * time.Hour)
+	for _, tc := range []struct {
+		name         string
+		initial      RetroItem
+		ev           events.Event
+		wantUSD      float64
+		wantSpentNew bool
+		wantLast     time.Time
+	}{
+		{
+			name:         "usage before last",
+			initial:      RetroItem{USD: 1.5},
+			ev:           events.Event{Time: retroNow.Add(-30 * time.Hour), Usage: &agentrun.Usage{CostUSD: 2.5}},
+			wantUSD:      4.0,
+			wantSpentNew: false,
+			wantLast:     retroNow.Add(-30 * time.Hour),
+		},
+		{
+			name:         "usage after last marks spentNew",
+			initial:      RetroItem{USD: 1.0, Last: retroNow.Add(-48 * time.Hour)},
+			ev:           events.Event{Time: retroNow.Add(-2 * time.Hour), Usage: &agentrun.Usage{CostUSD: 3.0}},
+			wantUSD:      4.0,
+			wantSpentNew: true,
+			wantLast:     retroNow.Add(-2 * time.Hour),
+		},
+		{
+			name:         "older event keeps newer Last and spentNew",
+			initial:      RetroItem{USD: 2.0, spentNew: true, Last: retroNow.Add(-1 * time.Hour)},
+			ev:           events.Event{Time: retroNow.Add(-30 * time.Hour), Usage: &agentrun.Usage{CostUSD: 1.0}},
+			wantUSD:      3.0,
+			wantSpentNew: true,
+			wantLast:     retroNow.Add(-1 * time.Hour),
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			it := tc.initial
+			tc.ev.Event = events.RunEnded
+			it.recordUsage(UsageRuns([]events.Event{tc.ev})[0], last)
+			if it.USD != tc.wantUSD || it.spentNew != tc.wantSpentNew || !it.Last.Equal(tc.wantLast) {
+				t.Errorf("got USD=%v spentNew=%v Last=%v, want USD=%v spentNew=%v Last=%v",
+					it.USD, it.spentNew, it.Last, tc.wantUSD, tc.wantSpentNew, tc.wantLast)
+			}
+		})
+	}
+}
+
+func TestRetroItemRecordFriction(t *testing.T) {
+	last := retroNow.Add(-24 * time.Hour)
+	longDetail := strings.Repeat("x", 210)
+	for _, tc := range []struct {
+		name         string
+		initial      RetroItem
+		ev           events.Event
+		public       bool
+		wantRounds   int
+		wantCountKey string
+		wantCount    int
+		wantNew      bool
+		wantVersions []string
+		wantNotes    []string
+	}{
+		{
+			name:         "changes verdict increments rounds",
+			ev:           events.Event{Time: retroNow.Add(-2 * time.Hour), Event: events.ReviewVerdict, Detail: "changes (round 1)", Version: "v2"},
+			public:       true,
+			wantRounds:   1,
+			wantNew:      true,
+			wantVersions: []string{"v2"},
+		},
+		{
+			name:         "public noted event clips detail and sorts versions",
+			initial:      RetroItem{Versions: []string{"v2"}},
+			ev:           events.Event{Time: retroNow.Add(-30 * time.Hour), Event: events.Escalated, Detail: longDetail, Version: "v1"},
+			public:       true,
+			wantCountKey: events.Escalated,
+			wantCount:    1,
+			wantNew:      false,
+			wantVersions: []string{"v1", "v2"},
+			wantNotes:    []string{events.Escalated + ": " + strings.Repeat("x", 200) + "…"},
+		},
+		{
+			name:         "private repo drops notes and defaults empty version to unknown",
+			ev:           events.Event{Time: retroNow.Add(-1 * time.Hour), Event: events.Escalated, Detail: "secret"},
+			public:       false,
+			wantCountKey: events.Escalated,
+			wantCount:    1,
+			wantNew:      true,
+			wantVersions: []string{"unknown"},
+		},
+		{
+			name:         "notes cap at three",
+			initial:      RetroItem{Notes: []string{"a", "b", "c"}, Versions: []string{"v1"}},
+			ev:           events.Event{Time: retroNow.Add(-1 * time.Hour), Event: events.RunRetried, Detail: "fourth", Version: "v1"},
+			public:       true,
+			wantCountKey: events.RunRetried,
+			wantCount:    1,
+			wantNew:      true,
+			wantVersions: []string{"v1"},
+			wantNotes:    []string{"a", "b", "c"},
+		},
+		{
+			name:         "unnoted friction event does not add note",
+			ev:           events.Event{Time: retroNow.Add(-1 * time.Hour), Event: events.CIFailed, Detail: "red", Version: "v1"},
+			public:       true,
+			wantCountKey: events.CIFailed,
+			wantCount:    1,
+			wantNew:      true,
+			wantVersions: []string{"v1"},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			it := tc.initial
+			it.recordFriction(tc.ev, last, tc.public)
+			if it.Rounds != tc.wantRounds {
+				t.Errorf("Rounds = %d, want %d", it.Rounds, tc.wantRounds)
+			}
+			if tc.wantCountKey != "" && it.Counts[tc.wantCountKey] != tc.wantCount {
+				t.Errorf("Counts[%q] = %d, want %d", tc.wantCountKey, it.Counts[tc.wantCountKey], tc.wantCount)
+			}
+			if it.New != tc.wantNew {
+				t.Errorf("New = %v, want %v", it.New, tc.wantNew)
+			}
+			if !slices.Equal(it.Versions, tc.wantVersions) {
+				t.Errorf("Versions = %v, want %v", it.Versions, tc.wantVersions)
+			}
+			if !slices.Equal(it.Notes, tc.wantNotes) {
+				t.Errorf("Notes = %v, want %v", it.Notes, tc.wantNotes)
+			}
+		})
+	}
+}
+
+func TestRetroItemQualify(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		item    RetroItem
+		wantOK  bool
+		wantNew bool
+	}{
+		{"neither friction nor costly", RetroItem{USD: RetroCostly - 0.01, spentNew: true}, false, false},
+		{"costly without new spend", RetroItem{USD: RetroCostly, spentNew: false}, true, false},
+		{"costly with new spend becomes new", RetroItem{USD: RetroCostly, spentNew: true}, true, true},
+		{"friction below costly stays old despite spentNew", RetroItem{Rounds: 1, USD: RetroCostly - 0.01, spentNew: true}, true, false},
+		{"old friction plus costly new spend becomes new", RetroItem{Rounds: 1, USD: RetroCostly, spentNew: true}, true, true},
+		{"new friction stays new", RetroItem{Counts: map[string]int{events.CIFailed: 1}, New: true}, true, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			it := tc.item
+			if ok := it.qualify(); ok != tc.wantOK || it.New != tc.wantNew {
+				t.Errorf("qualify() = %v (New=%v), want %v (New=%v)", ok, it.New, tc.wantOK, tc.wantNew)
+			}
+		})
+	}
+}
+
+func TestCompareRetroItems(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		a, b RetroItem
+		want int
+	}{
+		{"new before old", RetroItem{New: true}, RetroItem{New: false, Rounds: 5}, -1},
+		{"old after new", RetroItem{New: false, Rounds: 5}, RetroItem{New: true}, 1},
+		{"heavier weight first", RetroItem{New: true, Rounds: 3}, RetroItem{New: true, Rounds: 1, USD: 100}, -1},
+		{"higher USD breaks weight tie", RetroItem{Rounds: 1, USD: 10}, RetroItem{Rounds: 1, USD: 5}, -1},
+		{"equal", RetroItem{New: true, Rounds: 2, USD: 5}, RetroItem{New: true, Rounds: 2, USD: 5}, 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := compareRetroItems(tc.a, tc.b); got != tc.want {
+				t.Errorf("compareRetroItems = %d, want %d", got, tc.want)
+			}
+		})
+	}
+}
+
+func TestRepoRetroItems(t *testing.T) {
+	since, last := retroNow.Add(-48*time.Hour), retroNow.Add(-24*time.Hour)
+	for _, tc := range []struct {
+		name      string
+		repo      RetroRepo
+		wantIDs   []string
+		wantTitle string
+	}{
+		{
+			name: "window boundary includes events at since and skips older",
+			repo: RetroRepo{Name: "factory", Public: true, Events: []events.Event{
+				{Time: since.Add(-time.Second), Bead: "f-before", Event: events.Escalated},
+				{Time: since, Bead: "f-at", Title: "At since", Event: events.Escalated},
+			}},
+			wantIDs:   []string{"f-at"},
+			wantTitle: "At since",
+		},
+		{
+			name: "usage without bead is ignored",
+			repo: RetroRepo{Name: "factory", Public: true, Events: []events.Event{
+				{Time: retroNow, Event: events.RunEnded, Usage: &agentrun.Usage{CostUSD: 20}},
+			}},
+			wantIDs: nil,
+		},
+		{
+			name: "later empty title preserves earlier public title",
+			repo: RetroRepo{Name: "factory", Public: true, Events: []events.Event{
+				{Time: retroNow.Add(-2 * time.Hour), Bead: "f-1", Title: "First", Event: events.CIFailed},
+				{Time: retroNow.Add(-1 * time.Hour), Bead: "f-1", Title: "", Event: events.CIFailed},
+			}},
+			wantIDs:   []string{"f-1"},
+			wantTitle: "First",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got := repoRetroItems(tc.repo, since, last)
+			var ids []string
+			for _, it := range got {
+				ids = append(ids, it.ID)
+			}
+			if !slices.Equal(ids, tc.wantIDs) {
+				t.Fatalf("ids = %v, want %v", ids, tc.wantIDs)
+			}
+			if len(got) > 0 && got[0].Title != tc.wantTitle {
+				t.Errorf("title = %q, want %q", got[0].Title, tc.wantTitle)
+			}
+		})
+	}
+}
