@@ -210,9 +210,12 @@ func (d *Dispatcher) refine(ctx context.Context, r *Repo, clock func() time.Time
 	now := pipeline.RoundFingerprint(all, w.writes, queue, briefPrint(brief))
 	ev := events.Event{Event: events.RefineEnded, Run: id, Detail: pipeline.EndFingerprint(applied, w.outdated, now), Time: clock()}
 	ev.Measure(model, res)
+	limit, limited := errors.AsType[*agentrun.LimitError](res.Err)
+	if limited {
+		ev.Stop = events.StopUsageLimit
+	}
 	d.noteRefine(r, ev)
-	var limit *agentrun.LimitError
-	if errors.As(res.Err, &limit) {
+	if limited {
 		d.pauseForLimit(model, limit)
 	}
 	if failure != "" {
