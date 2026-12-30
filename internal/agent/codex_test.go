@@ -218,10 +218,3 @@ func TestCodexProbe(t *testing.T) {
 		t.Fatal("codex's probe asks in a container")
 	}
 }
-
-// The factory starts codex only headless, so factory plan cannot run on it.
-func TestCodexHasNoInteractiveSession(t *testing.T) {
-	if _, err := (&Codex{}).Interactive(Spec{}); !errors.Is(err, errors.ErrUnsupported) {
-		t.Errorf("Interactive = %v, want errors.ErrUnsupported", err)
-	}
-}

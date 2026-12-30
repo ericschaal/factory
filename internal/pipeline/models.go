@@ -3,7 +3,10 @@ package pipeline
 import (
 	"fmt"
 	"slices"
+	"strings"
 	"time"
+
+	"mvdan.cc/sh/v3/syntax"
 
 	"github.com/ericschaal/factory/internal/agentrun"
 	"github.com/ericschaal/factory/internal/beads/beadtype"
@@ -49,6 +52,47 @@ func PickModel(list []string, paused map[string]config.Limit, history ModelHisto
 		}
 	}
 	return model, ok
+}
+
+// PlanModel picks a live planner or explains how to choose another.
+// live maps each known provider to whether it supports interactive sessions.
+func PlanModel(list config.ModelList, override *string, paused map[string]config.Limit, live map[string]bool) (string, error) {
+	id := list.First()
+	if override != nil {
+		id = *override
+	}
+	provider, _ := agentrun.Split(id)
+	interactive, known := live[provider]
+	if provider != "" && !known {
+		return "", fmt.Errorf("unknown provider %q for %s", provider, id)
+	}
+	if err := agentrun.CheckModel(id); err != nil {
+		return "", err
+	}
+	var reasons []string
+	if !interactive {
+		reasons = append(reasons, fmt.Sprintf("%s has no interactive session for %s", provider, id))
+	}
+	if scope := PausedBy(paused, id); scope != "" {
+		reasons = append(reasons, fmt.Sprintf("%s is at the %s usage limit until %s", id, scope, paused[scope].Until.Format(time.RFC3339)))
+	}
+	if len(reasons) == 0 {
+		return id, nil
+	}
+	reason := strings.Join(reasons, ". ")
+	var commands []string
+	for _, candidate := range list {
+		p, _ := agentrun.Split(candidate)
+		if live[p] && PausedBy(paused, candidate) == "" {
+			if arg, err := syntax.Quote(candidate, syntax.LangBash); err == nil {
+				commands = append(commands, "factory plan --model "+arg)
+			}
+		}
+	}
+	if len(commands) == 0 {
+		return "", fmt.Errorf("%s. No model in models.plan is available for a live session", reason)
+	}
+	return "", fmt.Errorf("%s. Try:\n  %s", reason, strings.Join(commands, "\n  "))
 }
 
 // A stopped run can continue in either mode. Only a changes run may
