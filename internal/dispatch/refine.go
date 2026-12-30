@@ -113,7 +113,9 @@ func (d *Dispatcher) refineDue(ctx context.Context, r *Repo, ctrl *config.Contro
 			d.logf("%s: waiting for refinement %s to stop: %v", r.Name, last.Run, err)
 			return nil
 		}
-		d.noteRefine(r, events.Event{Event: events.RefineEnded, Run: last.Run, Detail: pipeline.LostRound})
+		if !d.noteRefine(r, events.Event{Event: events.RefineEnded, Run: last.Run, Detail: pipeline.LostRound}) {
+			return nil
+		}
 		if last, err = d.lastRefine(r); err != nil {
 			d.logf("%s: refinement waits: %v", r.Name, err)
 			return nil

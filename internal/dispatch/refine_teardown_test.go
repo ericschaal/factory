@@ -2,12 +2,14 @@ package dispatch
 
 import (
 	"bytes"
+	"context"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/ericschaal/factory/internal/beads"
 	"github.com/ericschaal/factory/internal/config"
 	"github.com/ericschaal/factory/internal/events"
 	"github.com/ericschaal/factory/internal/filelock"
@@ -70,6 +72,66 @@ func TestRefineWaitsForAReadableJournalToEndALostRound(t *testing.T) {
 	}
 	if last.Run != run || last.Fingerprint != pipeline.LostRound || last.Fails != 1 {
 		t.Errorf("lastRefine = %+v, want round %s ended as lost with one failure", last, run)
+	}
+}
+
+type emptyRefineStore struct{ beadStore }
+
+func (emptyRefineStore) ListFull(context.Context, string, string) ([]beads.Bead, error) {
+	return nil, nil
+}
+
+func (emptyRefineStore) KVGet(context.Context, string) (string, bool, error) {
+	return "", false, nil
+}
+
+func TestRefineWaitsForAWritableJournalToEndALostRound(t *testing.T) {
+	r := NewRepo(t.TempDir(), &config.Repo{})
+	r.BD = emptyRefineStore{}
+	var out bytes.Buffer
+	d := New(&config.Global{Cap: 1, RepoCap: 1}, []*Repo{r}, nil, nil, &out)
+	now := time.Now()
+	d.SetNow(func() time.Time { return now })
+	ctrl := &config.Control{Refine: []string{controlKey(r)}}
+	const run = "factory-refine-leftover"
+	started := now.Add(-2 * d.Timeout)
+	if err := r.Log.Add(events.Event{Event: events.RefineStarted, Run: run, Time: started}); err != nil {
+		t.Fatal(err)
+	}
+	lock := events.Path(r.Path) + ".lock"
+	if err := os.Remove(lock); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(lock, 0o700); err != nil {
+		t.Fatal(err)
+	}
+
+	if due := d.refineDue(t.Context(), r, ctrl, true); due != nil {
+		t.Error("requested round was due before the lost round was recorded")
+	}
+	if !strings.Contains(out.String(), "record "+events.RefineEnded) {
+		t.Errorf("logged %q, want the failed append", out.String())
+	}
+	last, err := d.lastRefine(r)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if last.Run != run || !last.Started.Equal(started) || !last.Ended.IsZero() {
+		t.Fatalf("lastRefine = %+v, want round %s still open", last, run)
+	}
+
+	if err := os.Remove(lock); err != nil {
+		t.Fatal(err)
+	}
+	if due := d.refineDue(t.Context(), r, ctrl, true); due == nil || !due.forced {
+		t.Error("requested round was not due after restoring writes")
+	}
+	last, err = readLastRefine(r)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if last.Run != run || !last.Ended.Equal(now) || last.Fingerprint != pipeline.LostRound || last.Fails != 1 {
+		t.Errorf("journal = %+v, want round %s ended as lost with one failure", last, run)
 	}
 }
 
