@@ -106,6 +106,7 @@ type LimitError struct {
 	// names one, as Claude does; it does not narrow what the limit stops.
 	Model string
 	Reset time.Time // when the limit resets, zero if unknown
+	At    time.Time // when it was hit, zero when the log it was read from does not say
 	Line  string    // the raw line the limit was read from
 }
 

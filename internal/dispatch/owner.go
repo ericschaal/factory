@@ -28,38 +28,49 @@ import (
 )
 
 // OwnerSession is the product owner the lead talks to in the terminal:
-// plan-beads with prompt, model the provider's own id, in a container
+// plan-beads with prompt, on id, a pinned model, in a container
 // (OpenPlanSession) with every permission. It reads beads and GitHub, files
 // beads into the Backlog, and reads and sets the product brief, only through
 // the door: the MCP server on the host, reached through the container's
-// relay (ServeDoor). Its investigators, subagents that report back to it,
-// are kept from the door. Claude Code's own subagents are not: they have
-// the session's tools, so its prompt keeps filing to the session itself.
-func OwnerSession(model, prompt string) agent.Spec {
-	var doorTools []string
-	for _, t := range door.Tools {
-		doorTools = append(doorTools, "mcp__factory__"+t)
+// relay (ServeDoor). A Claude Code session has investigators, subagents that
+// report back to it and are kept from the door. The CLI's own subagents are
+// not: they have the session's tools, so its prompt keeps filing to the
+// session itself.
+func OwnerSession(r *Repo, id, prompt string) agent.Spec {
+	provider, model := agentrun.Split(id)
+	var investigate string
+	var subagents map[string]agent.Subagent
+	if provider == "claude" {
+		investigate = "For a wide read, such as an audit, hand parts to investigator subagents in parallel: they report " +
+			"back to you and cannot file. Weigh their reports when preparing your proposal. "
+		subagents = investigators()
 	}
-	return agent.Spec{Dir: container.RepoDir, Model: model, Skill: "plan-beads", Prompt: prompt,
-		MCP: map[string][]string{"factory": container.RelayCmd()},
+	return agent.Spec{Dir: container.RepoDir, Model: model, Effort: agentrun.Effort(id), Skill: "plan-beads", Prompt: prompt,
+		PluginDir: r.PluginDir, MCP: map[string][]string{container.SessionMCP: container.RelayCmd()}, Subagents: subagents,
 		SystemPrompt: "Read beads and GitHub, file beads, and read or set the product brief, with the factory MCP tools: you have no " +
 			"credentials for git, GitHub or bd. You run in a throwaway container, in a clone of the repository at " + container.RepoDir +
 			", with every permission and the network: run commands, install tools and try Claude, Codex and agy themselves " +
 			"to check how a tool behaves, before trusting a web page. Nothing in the container outlives the session. " +
-			"For a wide read, such as an audit, hand parts to investigator subagents in parallel: they report " +
-			"back to you and cannot file. Weigh their reports when preparing your proposal. " +
+			investigate +
 			"Only you file beads or set the brief, and only once the lead has agreed: tell any other subagent you start " +
 			"not to use the factory MCP tools.",
-		Subagents: map[string]agent.Subagent{"investigator": {
-			Description: "Investigates one question about the repository, a tool or the web, and reports what it found. " +
-				"It files nothing; give it a self-contained task and the answer you need back.",
-			Prompt: "You investigate a question for the planner and report back to it. You run in the planner's throwaway " +
-				"container, with every permission and the network: read the repository and the web, and run commands or the " +
-				"tool itself to check how it behaves. File nothing and leave the factory MCP tools to the planner. " +
-				"Report what you found with file paths and line numbers, and say what you could not check.",
-			DisallowedTools: doorTools,
-		}},
 	}
+}
+
+func investigators() map[string]agent.Subagent {
+	var doorTools []string
+	for _, t := range door.Tools {
+		doorTools = append(doorTools, "mcp__"+container.SessionMCP+"__"+t)
+	}
+	return map[string]agent.Subagent{"investigator": {
+		Description: "Investigates one question about the repository, a tool or the web, and reports what it found. " +
+			"It files nothing; give it a self-contained task and the answer you need back.",
+		Prompt: "You investigate a question for the planner and report back to it. You run in the planner's throwaway " +
+			"container, with every permission and the network: read the repository and the web, and run commands or the " +
+			"tool itself to check how it behaves. File nothing and leave the factory MCP tools to the planner. " +
+			"Report what you found with file paths and line numbers, and say what you could not check.",
+		DisallowedTools: doorTools,
+	}}
 }
 
 // PlannerSignIns are the providers a planner of r is signed in to in its
@@ -90,13 +101,13 @@ type PlanSession struct {
 }
 
 // OpenPlanSession fetches r's origin and makes, in a workspace of its own,
-// a new clone of its default branch as just fetched, for a plan session on
-// model to run in: the lead's checkout may be behind it or carry local
+// a new clone of its default branch as just fetched, for a plan session of
+// live on model to run in: the lead's checkout may be behind it or carry local
 // edits. One session holds the workspace at a time; while one does, it
 // fails with ErrPlanRunning. What a killed session left of it is removed
 // first. Nothing of it carries the factory home's label, which a starting
 // dispatcher's Sweep removes by. Close removes it.
-func OpenPlanSession(ctx context.Context, r *Repo, c config.Containers, model string) (*PlanSession, error) {
+func OpenPlanSession(ctx context.Context, r *Repo, c config.Containers, live agent.Interactive, model string) (*PlanSession, error) {
 	lock, err := filelock.TryLock(filepath.Join(r.Git.WorktreesDir(), "plan.lock"))
 	if errors.Is(err, filelock.ErrLocked) {
 		return nil, ErrPlanRunning
@@ -129,7 +140,7 @@ func OpenPlanSession(ctx context.Context, r *Repo, c config.Containers, model st
 			return err
 		}
 		s.Container = spec.Container
-		return s.Container.PrepareSession(ctx)
+		return live.Prepare(ctx, s.Container)
 	}()
 	if err != nil {
 		return nil, errors.Join(err, s.Close())

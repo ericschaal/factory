@@ -79,14 +79,7 @@ func (c planCmd) Run(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	// An unreadable control state is no reason to block a conversation.
-	ctrl, err := config.LoadControl()
-	if err != nil {
-		fmt.Fprintf(os.Stderr, "factory: control state: %v\n", err)
-		ctrl = &config.Control{}
-	}
-	paused := pipeline.InForce(ctrl.Limits, time.Now())
-	if err := c.planSession(ctx, r, g.Containers, agent.Backends(), paused, self, dockerReady); err != nil {
+	if err := c.planSession(ctx, r, g.Containers, agent.Backends(), config.DefaultControl(), self, isTerminal(os.Stdin), dockerReady); err != nil {
 		return err
 	}
 	ready, err := dispatch.ReadyBeads(ctx, r)
@@ -106,19 +99,32 @@ func dockerReady(ctx context.Context) error {
 	return nil
 }
 
-// planSession runs the planner on the terminal, in a container
-// (dispatch.OpenPlanSession) removed when it ends; its door, self's MCP
-// server on the host, reads and files r's beads. It starts no session
-// unless ready passes.
+// planSession runs the planner on standard input, a terminal when tty, in a
+// container (dispatch.OpenPlanSession) removed when it ends; its door,
+// self's MCP server on the host, reads and files r's beads. It keeps in
+// control the usage limit the session ends at. It starts no session on a
+// model at a limit there, on a provider that needs a terminal without one,
+// or unless ready passes.
 func (c planCmd) planSession(ctx context.Context, r *dispatch.Repo, containers config.Containers, backends map[string]agent.Backend,
-	paused map[string]config.Limit, self string, ready func(context.Context) error) error {
+	control config.ControlFile, self string, tty bool, ready func(context.Context) error) error {
 	live := make(map[string]bool, len(backends))
 	for provider, backend := range backends {
-		_, live[provider] = backend.(interactiveBackend)
+		_, live[provider] = backend.(agent.Interactive)
 	}
-	id, err := pipeline.PlanModel(r.Config().Models.Plan, c.Model, paused, live)
+	// An unreadable control state is no reason to block a conversation.
+	ctrl, err := control.Load()
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "factory: control state: %v\n", err)
+		ctrl = &config.Control{}
+	}
+	id, err := pipeline.PlanModel(r.Config().Models.Plan, c.Model, pipeline.InForce(ctrl.Limits, time.Now()), live)
 	if err != nil {
 		return err
+	}
+	provider, _ := agentrun.Split(id)
+	backend := backends[provider].(agent.Interactive)
+	if !tty && backend.NeedsTerminal() {
+		return fmt.Errorf("a live %s session needs a terminal, and standard input is not one: run factory plan in a terminal, with the goal on its command line", provider)
 	}
 	// From here on a SIGTERM, or the SIGHUP of a closed terminal, stops the
 	// session and still cleans up after it: neither may end the process.
@@ -131,7 +137,7 @@ func (c planCmd) planSession(ctx context.Context, r *dispatch.Repo, containers c
 		return err
 	}
 	fmt.Fprintln(os.Stderr, "Starting the planner's container.")
-	place, err := dispatch.OpenPlanSession(ctx, r, containers, id)
+	place, err := dispatch.OpenPlanSession(ctx, r, containers, backend, id)
 	if err != nil {
 		return fmt.Errorf("readying the planner's container with origin's %s: %w", r.Branch(), err)
 	}
@@ -141,14 +147,12 @@ func (c planCmd) planSession(ctx context.Context, r *dispatch.Repo, containers c
 		}
 	}()
 	session := agent.NewSessionID()
-	provider, model := agentrun.Split(id)
 	goal := strings.TrimSpace(strings.Join(c.Goal, " "))
-	spec := dispatch.OwnerSession(model, planPrompt(goal))
+	spec := dispatch.OwnerSession(r, id, planPrompt(goal))
 	spec.SessionID = session
-	spec.Effort = agentrun.Effort(id)
 	spec.Container = place.Container
 	name := container.AgentName(place.Container.RunID)
-	cmd, err := backends[provider].(interactiveBackend).Interactive(spec, name, isTerminal(os.Stdin))
+	cmd, err := backend.Interactive(spec, name, tty)
 	if err != nil {
 		return err
 	}
@@ -165,12 +169,15 @@ func (c planCmd) planSession(ctx context.Context, r *dispatch.Repo, containers c
 		ev.Detail = "stopped"
 	}
 	main, subagents := dispatch.TranscriptPaths(r, run)
-	if saveErr := place.Container.EndSession(main, subagents); saveErr != nil {
+	if saveErr := backend.End(place.Container, main, subagents); saveErr != nil {
 		fmt.Fprintln(os.Stderr, "factory: keeping what the session left:", saveErr)
 	}
-	res, readErr := agent.InteractiveUsage(main, subagents)
+	res, readErr := backend.ReadSession(main, subagents)
 	if readErr != nil {
-		fmt.Fprintln(os.Stderr, "factory: reading planning usage:", readErr)
+		fmt.Fprintln(os.Stderr, "factory: reading what the session used:", readErr)
+	}
+	if limitErr := dispatch.RecordSessionLimit(control, r, id, res, time.Now()); limitErr != nil {
+		fmt.Fprintln(os.Stderr, "factory: recording the session's usage limit:", limitErr)
 	}
 	ev.Measure(id, res)
 	if logErr := r.Log.Add(ev); logErr != nil {
@@ -256,10 +263,6 @@ func runOwner(stopped context.Context, cmd *exec.Cmd, name string, door []string
 		case <-again.C:
 		}
 	}
-}
-
-type interactiveBackend interface {
-	Interactive(s agent.Spec, name string, tty bool) (*exec.Cmd, error)
 }
 
 // planPrompt is plan-beads' arguments: plan the goal, or no mode so it asks
