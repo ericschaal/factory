@@ -253,7 +253,10 @@ func (d *Dispatcher) startRuns(ctx context.Context, r *Repo, ctrl *config.Contro
 	slots := d.freeSlots(r)
 	p := d.policy(r)
 	free, refine, room := min(slots.Global, slots.Repo), due != nil, due != nil && due.room
-	turn := d.lastRefine(r).Turn
+	var turn pipeline.SlotTurn // TakeTurns reads it only for a due round
+	if due != nil {
+		turn = due.turn
+	}
 	picks, took := pipeline.TakeTurns(pipeline.Schedule(ok, busy, slots), free, refine, room, turn)
 	pathPicks, waits := pipeline.SchedulePaths(ok, busy, slots)
 	for _, c := range picks {
