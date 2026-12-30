@@ -206,7 +206,7 @@ func answered(ctx context.Context, r *Repo, b *beads.Bead, u beads.Update, s pip
 	if r.onAnswerWritten != nil {
 		r.onAnswerWritten(b.ID)
 	}
-	ev := events.Event{Time: at, Bead: b.ID, Title: b.Title, Event: events.Answered, Detail: oneLine(text, 120), Text: text}
+	ev := events.Event{Time: at, Bead: b.ID, Title: b.Title, Event: events.Answered, Detail: pipeline.OneLine(text, 120), Text: text}
 	if err := r.Log.Add(ev); err != nil {
 		slog.Warn("write committed answer event", "repo", r.Name, "bead", b.ID, "error", err)
 	}
