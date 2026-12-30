@@ -17,11 +17,16 @@ import (
 	"github.com/ericschaal/factory/internal/agentrun"
 )
 
-// Parse reads a run's log.
+// Parse recovers a dispatcher's container run. Codex reports reset times
+// in the container's local time, which defaults to UTC.
 func (c *Codex) Parse(logPath string, now time.Time) agentrun.Result {
 	var r agentrun.Result
-	parseCodexFile(logPath, &r, now)
+	parseCodexContainerFile(logPath, &r, now)
 	return r
+}
+
+func parseCodexContainerFile(path string, r *agentrun.Result, now time.Time) {
+	parseCodexFile(path, r, now.UTC())
 }
 
 func parseCodexFile(path string, r *agentrun.Result, now time.Time) {
@@ -288,8 +293,8 @@ var (
 )
 
 // codexReset reads when a usage limit resets from Codex's message, which
-// gives the local time of the machine codex runs on: a date and time, or a
-// time of day within the next 24 hours. Zero if it says neither.
+// gives a date and time or a time of day within the next 24 hours. Pass
+// now in the zone where Codex ran. Zero if the message gives neither.
 func codexReset(s string, now time.Time) time.Time {
 	if m := codexDateRE.FindStringSubmatch(s); m != nil {
 		t, err := time.ParseInLocation("Jan 2 2006 3:04 PM", m[1]+" "+m[2]+" "+m[3]+" "+m[4], now.Location())
