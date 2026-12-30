@@ -361,25 +361,13 @@ func (d *Dispatcher) finish(ctx context.Context, lr *liveRun, e pipeline.Exit) {
 		_ = r.Log.Add(ev)
 		return // the new process owns the pid file
 	case pipeline.Interrupted:
-		limit, isLimit := errors.AsType[*agentrun.LimitError](e.Result.Err)
 		// The record's session is what the next run resumes: only an
 		// implement run's, whose work is in the bead's workspace.
 		if lr.start.Skill != runrec.SkillImplement {
 			lr.session = ""
 		}
-		if e.Infra && !isLimit {
-			d.infraInterrupted(ctx, lr, s, "docker could not run the agent (exit 125); see "+logPath(r, lr.id))
-			break
-		}
-		why := "the dispatcher stopped while it ran"
-		if isLimit {
-			why = "usage limit: " + limit.Line
-		} else if errors.Is(e.Result.Err, agentrun.ErrLogRead) || errors.Is(e.Result.Err, agentrun.ErrCleanup) {
-			why = pipeline.OneLine(e.Result.Err.Error(), 300)
-		}
-		w := runrec.Write{Mode: runrec.ModeInterrupted, Handoff: "interrupted (" + why + "); not counted as a failure"}
-		d.releaseRun(ctx, lr, s, w, events.RunEnded, "interrupted: "+why)
-		if isLimit {
+		d.finishInterrupted(ctx, lr, s, e.Result.Err, e.Infra)
+		if limit, ok := errors.AsType[*agentrun.LimitError](e.Result.Err); ok {
 			d.pauseForLimit(lr.start.Model, limit)
 		}
 	case pipeline.Failed:
@@ -428,8 +416,8 @@ func (d *Dispatcher) unclaim(ctx context.Context, lr *liveRun) error {
 // no fault of the run, the claim is freed with no record, so the state
 // (failures, the session to resume) stays as it was and a later tick starts
 // the bead again; a claim bd could not free is left for recover. A failure
-// of the container runtime is recorded, so infraInterrupted can count it.
-// Otherwise the run failed: why says what the dispatcher was doing.
+// of the container runtime is recorded, so consecutive runtime failures are
+// counted. Otherwise the run failed: why says what the dispatcher was doing.
 func (d *Dispatcher) launchFailed(ctx context.Context, lr *liveRun, s pipeline.State, why string, err error) {
 	r := lr.repo
 	d.logf("%s %s: could not start: %v", r.Name, lr.bead.ID, err)
@@ -447,7 +435,7 @@ func (d *Dispatcher) launchFailed(ctx context.Context, lr *liveRun, s pipeline.S
 		if s.Stopped != nil {
 			lr.start.Model, lr.session = s.Stopped.Model, s.Stopped.Session
 		}
-		d.infraInterrupted(ctx, lr, s, "docker could not ready the run: "+pipeline.OneLine(err.Error(), 300))
+		d.finishInterrupted(ctx, lr, s, err, true)
 		return
 	}
 	if err := d.unclaim(ctx, lr); err != nil && !errors.Is(err, beads.ErrGuard) {
@@ -459,15 +447,12 @@ func (d *Dispatcher) launchFailed(ctx context.Context, lr *liveRun, s pipeline.S
 	_ = r.Log.Add(ev)
 }
 
-func (d *Dispatcher) infraInterrupted(ctx context.Context, lr *liveRun, s pipeline.State, why string) {
-	w := runrec.Write{Mode: runrec.ModeInterrupted, Infra: true, Question: pipeline.InfraQuestion(s.Infra+1, why)}
-	w.Handoff = "interrupted (" + why + "); not counted as a failure"
-	detail := "interrupted: " + why + "; not counted as a failure"
-	if w.Question != nil {
-		w.Handoff = why
-		detail = fmt.Sprintf("interrupted: %s; %d in a row → needs-human", why, s.Infra+1)
-	}
-	d.releaseRun(ctx, lr, s, w, events.RunEnded, detail)
+// finishInterrupted records an interruption against the state the run holds.
+func (d *Dispatcher) finishInterrupted(ctx context.Context, lr *liveRun, s pipeline.State, err error, infra bool) {
+	w, event, detail := pipeline.InterruptedRun{
+		State: s, Err: err, Infra: infra, Log: logPath(lr.repo, lr.id),
+	}.Record()
+	d.releaseRun(ctx, lr, s, w, event, detail)
 }
 
 // finishFailed records a crash or timeout against the state the run holds.
