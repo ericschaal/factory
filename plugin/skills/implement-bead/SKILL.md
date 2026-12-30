@@ -148,6 +148,12 @@ it and no other kind's.
   way the base branch does, given in `base_fails`). Give the PR `title`
   when there is no PR yet, a two or three line `summary`, evidence for every
   numbered criterion (or the `derived` ones), and your reversible `choices`.
+  Once these conditions hold and the lead has nothing to decide, return
+  `done`: being ready for review is not a question, and the dispatcher sends
+  the change on. For example, with the change committed, the test command
+  passing at the head and evidence for every criterion, return `done`; do
+  not return `escalate` with "I'll send the finished change to review". An
+  actual decision or blocker is still `escalate`, below.
 - **flaky**: as above; nothing committed.
 - **reshape**: only before a PR is open, when the spec has gone stale against
   the base branch — files, types, functions or structures the spec names have

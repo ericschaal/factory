@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	"github.com/ericschaal/factory/internal/beads"
+	"github.com/ericschaal/factory/internal/beads/beadtype"
 	"github.com/ericschaal/factory/internal/pipeline"
 )
 
@@ -34,7 +35,7 @@ func TestActionUpdate(t *testing.T) {
 		{
 			name: "reshape",
 			act:  pipeline.Reshape{Stage: beads.StageImplement, Reason: "spec is stale"},
-			want: beads.Update{Status: "open", Remove: append([]string{beads.StageImplement, pipeline.Refined}, beads.Settled()...)},
+			want: beads.Update{Status: "open", Remove: append([]string{beads.StageImplement, pipeline.Refined}, beadtype.Settled()...)},
 		},
 	}
 	for _, c := range cases {
