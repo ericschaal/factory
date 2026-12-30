@@ -9,9 +9,11 @@ agents run (`plugin/skills/`, `plugin/shared/`). How it fits together is in
   `go test -timeout 25m ./...` pass. golangci-lint is a binary, not a
   `go tool`: install the version `.github/workflows/ci.yml` pins.
   The end-to-end tests in `internal/dispatch` need `bd` on PATH, run in
-  parallel and can take about 20 minutes on a busy host. Set the command
-  runner's timeout to at least 30 minutes so Go can report any package
-  that exceeds its 25-minute limit.
+  parallel and can take about 20 minutes on a busy host. Allow at least
+  30 minutes for the whole command so Go can report hung tests at its
+  25-minute package limit. If your runner caps foreground commands below
+  30 minutes, run the command in the background with the timeout explicitly
+  set to at least 30 minutes.
 - The board's page is Svelte in `web/`, built into `web/dist`, which is
   committed so `go install` needs no Node: after changing `web/src`, run
   `npm run check` and `npm run build` there and commit `dist`.
