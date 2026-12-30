@@ -31,14 +31,25 @@ type httpBeads struct {
 
 func startBDServer(t *testing.T, repo string) *httpBeads {
 	t.Helper()
-	cmd := exec.Command("bd", "serve", "--addr", "127.0.0.1:0")
-	cmd.Dir = repo
-	cmd.Env = append(cmd.Environ(), "BEADS_SERVE_TOKEN_FILE=")
-	server, err := tryBDServer(t, cmd)
+	server, err := launchBDServer(t, func() *exec.Cmd {
+		cmd := exec.Command("bd", "serve", "--addr", "127.0.0.1:0")
+		cmd.Dir = repo
+		cmd.Env = append(cmd.Environ(), "BEADS_SERVE_TOKEN_FILE=")
+		return cmd
+	})
 	if err != nil {
 		t.Fatal(err)
 	}
 	return server
+}
+
+func launchBDServer(t *testing.T, newCmd func() *exec.Cmd) (*httpBeads, error) {
+	t.Helper()
+	server, err := tryBDServer(t, newCmd())
+	if errors.Is(err, errBDServeExited) && strings.Contains(err.Error(), "timeout waiting for proxy to become ready") {
+		return tryBDServer(t, newCmd())
+	}
+	return server, err
 }
 
 func tryBDServer(t *testing.T, cmd *exec.Cmd) (*httpBeads, error) {
@@ -57,8 +68,8 @@ func tryBDServer(t *testing.T, cmd *exec.Cmd) (*httpBeads, error) {
 	address, err := bdServeAddress(output)
 	if err != nil {
 		_ = cmd.Process.Kill()
-		waitErr := cmd.Wait()
-		return nil, fmt.Errorf("%w (%v)\n%s", err, waitErr, log.String())
+		err = errors.Join(err, cmd.Wait())
+		return nil, fmt.Errorf("%w\n%s", err, log.String())
 	}
 
 	server := &httpBeads{
@@ -84,6 +95,8 @@ func tryBDServer(t *testing.T, cmd *exec.Cmd) (*httpBeads, error) {
 	return server, nil
 }
 
+var errBDServeExited = errors.New("bd serve exited before listening")
+
 func bdServeAddress(output io.ReadCloser) (string, error) {
 	address := make(chan string, 1)
 	go func() {
@@ -99,13 +112,88 @@ func bdServeAddress(output io.ReadCloser) (string, error) {
 	select {
 	case addr := <-address:
 		if addr == "" {
-			return "", errors.New("bd serve exited before listening")
+			return "", errBDServeExited
 		}
 		return addr, nil
 	case <-time.After(30 * time.Second):
 		_ = output.Close()
 		<-address
 		return "", errors.New("timed out starting bd serve")
+	}
+}
+
+func TestStartBDServer(t *testing.T) {
+	if _, err := exec.LookPath("sh"); err != nil {
+		t.Skip("sh not installed")
+	}
+	const (
+		proxyTimeout = "echo 'timeout waiting for proxy to become ready on 127.0.0.1:1234' >&2; exit 1"
+		listen       = `trap 'exit 0' INT
+echo 'bd serve: listening on http://127.0.0.1:4321'
+read -r line`
+	)
+	for _, tc := range []struct {
+		name    string
+		scripts []string
+		wantErr string
+	}{
+		{
+			name:    "proxy timeout then success",
+			scripts: []string{proxyTimeout, listen},
+		},
+		{
+			name:    "permanent error",
+			scripts: []string{"echo 'permission denied' >&2; exit 1"},
+			wantErr: "permission denied",
+		},
+		{
+			name:    "second proxy timeout",
+			scripts: []string{proxyTimeout, "echo 'second attempt' >&2; " + proxyTimeout},
+			wantErr: "second attempt\ntimeout waiting for proxy to become ready",
+		},
+		{
+			name:    "stdout closed while still running",
+			scripts: []string{"exec >&-; read -r line"},
+			wantErr: "bd serve exited before listening",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var cmd *exec.Cmd
+			attempts := 0
+			server, err := launchBDServer(t, func() *exec.Cmd {
+				if cmd != nil && cmd.ProcessState == nil {
+					t.Fatal("previous attempt was not reaped before retry")
+				}
+				if attempts >= len(tc.scripts) {
+					t.Fatal("unexpected startup attempt")
+				}
+				cmd = exec.Command("sh", "-c", tc.scripts[attempts])
+				attempts++
+				// Keep read blocked until the server is stopped.
+				if _, err := cmd.StdinPipe(); err != nil {
+					t.Fatal(err)
+				}
+				return cmd
+			})
+			if attempts != len(tc.scripts) {
+				t.Fatalf("got %d attempts, want %d: %v", attempts, len(tc.scripts), err)
+			}
+			if tc.wantErr != "" {
+				if server != nil || err == nil || !strings.Contains(err.Error(), tc.wantErr) {
+					t.Fatalf("got server %v, error %v, want failure containing %q", server, err, tc.wantErr)
+				}
+				if cmd.ProcessState == nil {
+					t.Fatal("failed attempt was not reaped before return")
+				}
+				return
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			if server.address != "http://127.0.0.1:4321" {
+				t.Fatalf("got address %q, want second server", server.address)
+			}
+		})
 	}
 }
 
