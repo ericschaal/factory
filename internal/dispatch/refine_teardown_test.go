@@ -10,6 +10,7 @@ import (
 
 	"github.com/ericschaal/factory/internal/config"
 	"github.com/ericschaal/factory/internal/events"
+	"github.com/ericschaal/factory/internal/filelock"
 	"github.com/ericschaal/factory/internal/pipeline"
 )
 
@@ -122,5 +123,42 @@ func TestRefineKeepsLostRoundUntilTeardownIsConfirmed(t *testing.T) {
 	d.refineDue(t.Context(), r, &config.Control{}, false)
 	if last, err := d.lastRefine(r); err != nil || last.Ended.IsZero() {
 		t.Fatalf("did not end the lost round after confirming teardown: %+v, %v", last, err)
+	}
+}
+
+// A refinement event waiting for the journal's file lock leaves the run
+// registry free, so runs in every repo stay supervised meanwhile.
+func TestNoteRefineWaitingForTheJournalLeavesRunsReadable(t *testing.T) {
+	r := NewRepo(t.TempDir(), &config.Repo{})
+	d := New(&config.Global{}, []*Repo{r}, nil, nil, nil)
+	lock, err := filelock.Lock(events.Path(r.Path) + ".lock")
+	if err != nil {
+		t.Fatal(err)
+	}
+	noted := make(chan bool, 1)
+	go func() { noted <- d.noteRefine(r, events.Event{Event: events.RefineWaited}) }()
+	for d.refineMu.TryLock() { // until noteRefine holds it, on its way to the journal
+		d.refineMu.Unlock()
+		time.Sleep(time.Millisecond)
+	}
+
+	listed := make(chan struct{})
+	go func() { d.liveRuns(); close(listed) }()
+	select {
+	case <-listed:
+	case <-time.After(5 * time.Second):
+		t.Error("liveRuns waits for a refinement event that waits for the journal")
+	}
+	select {
+	case ok := <-noted:
+		t.Fatalf("noteRefine = %t while the journal was locked, want it to wait", ok)
+	default:
+	}
+
+	if err := lock.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if !<-noted {
+		t.Error("noteRefine did not record the event once the journal was free")
 	}
 }

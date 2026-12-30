@@ -37,8 +37,8 @@ var RefineSchema = schema.For[contract.Refine]()
 // is not history: the caller waits for the journal instead of taking the repo
 // for one that never ran a round.
 func (d *Dispatcher) lastRefine(r *Repo) (pipeline.LastRefine, error) {
-	d.mu.Lock()
-	defer d.mu.Unlock()
+	d.refineMu.Lock()
+	defer d.refineMu.Unlock()
 	if l, ok := d.refineLast[r.Name]; ok {
 		return l, nil
 	}
@@ -73,12 +73,12 @@ func (d *Dispatcher) noteRefine(r *Repo, e events.Event) bool {
 	if e.Time.IsZero() {
 		e.Time = d.Now()
 	}
-	d.mu.Lock()
+	d.refineMu.Lock()
 	err := r.Log.Add(e)
 	if l, ok := d.refineLast[r.Name]; ok && err == nil {
 		d.refineLast[r.Name] = l.Next(e)
 	}
-	d.mu.Unlock()
+	d.refineMu.Unlock()
 	if err != nil {
 		d.logf("%s: record %s: %v", r.Name, e.Event, err)
 		return false
