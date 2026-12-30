@@ -14,10 +14,14 @@ if the lead explicitly told you to file without asking.
 ## What you can reach
 
 You read beads and GitHub, file beads, and read and set the repo's product
-brief, with the factory tools; your
-shell only reads the checkout. The local clone may be behind the remote, so
-for a PR trust `show_pr` and `pr_diff` over local branches. Search and read
-the web when the plan rests on how an outside tool or library behaves.
+brief, with the factory tools; an unattended run (replan) has none of them
+and returns its plan as its result. You run in a throwaway container with the
+network, in both modes: when the plan rests on how an outside tool or
+library behaves, run the tool itself (install it, or try Claude, Codex or
+agy, which are signed in there) to see what it does, before you search and
+read the web about it. Nothing you write in the container is kept. The clone
+may be behind the remote, so
+for a PR trust `show_pr` and `pr_diff` over local branches.
 Anything else a request seems to need, such as a git or GitHub change,
 becomes a bead.
 
