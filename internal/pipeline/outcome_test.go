@@ -4,11 +4,15 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"reflect"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/ericschaal/factory/internal/agentrun"
 	"github.com/ericschaal/factory/internal/beads/beadtype"
+	"github.com/ericschaal/factory/internal/contract"
+	"github.com/ericschaal/factory/internal/events"
 	"github.com/ericschaal/factory/internal/runrec"
 )
 
@@ -109,6 +113,101 @@ func TestNextFailure(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			if got := NextFailure(tc.state, tc.timeout); got != tc.want {
 				t.Errorf("got %+v, want %+v", got, tc.want)
+			}
+		})
+	}
+}
+
+func TestFailedRunRecord(t *testing.T) {
+	t.Parallel()
+	question := func(proposal, ask string) *contract.Question {
+		return &contract.Question{
+			Proposal: proposal,
+			Ask:      ask,
+			Options: []contract.Option{
+				{Choice: "Try again in a fresh run", Consequence: "the bead goes back to work as it is."},
+				{Choice: "Read the run log, then reply with what to change", Consequence: "the next run follows your words.", Lead: contract.LeadActs},
+			},
+			Pick: "A", Why: "the cause is not known without the log, and a fresh run costs only time.",
+		}
+	}
+	said := func(text string) agentrun.Result { return agentrun.Result{Text: text} }
+	once := State{Failures: 1}
+	long := strings.Repeat("é", 301)
+	for _, tc := range []struct {
+		name          string
+		state         State
+		exit          Exit
+		why           string
+		want          runrec.Write
+		event, detail string
+	}{
+		{
+			name:  "first crash",
+			want:  runrec.Write{Mode: runrec.ModeCrash, Handoff: "the run ended without the outcome contract Retrying once in a fresh run."},
+			event: events.RunRetried, detail: "crash, failure 1 → retry",
+		},
+		{
+			name: "first crash with a last message", exit: Exit{Result: said("  I am\n\tstuck ")},
+			want:  runrec.Write{Mode: runrec.ModeCrash, Handoff: "the run ended without the outcome contract. Its last message: I am stuck Retrying once in a fresh run."},
+			event: events.RunRetried, detail: "crash, failure 1 → retry",
+		},
+		{
+			name: "first timeout", exit: Exit{TimedOut: true},
+			want:  runrec.Write{Mode: runrec.ModeTimeout, Handoff: "the run was stopped at the 45m0s timeout; its branch is kept Retrying once in a fresh run."},
+			event: events.RunRetried, detail: "timeout, failure 1 → retry",
+		},
+		{
+			name: "an explicit reason is kept as given, without the last message", exit: Exit{Result: said("oops")}, why: "push refused:\n  behind",
+			want:  runrec.Write{Mode: runrec.ModeCrash, Handoff: "push refused:\n  behind Retrying once in a fresh run."},
+			event: events.RunRetried, detail: "crash, failure 1 → retry",
+		},
+		{
+			name: "second crash", state: once,
+			want: runrec.Write{Mode: runrec.ModeCrash, Handoff: "the run ended without the outcome contract", Question: question(
+				"It stopped twice before finishing; last time it stopped without reporting a result. I'll try again in a fresh run.",
+				"implement-bead failed twice in a row at stage:implement: the run ended without the outcome contract. The run log is /runs/r.log.")},
+			event: events.RunCrashed, detail: "crash, failure 2 → needs-human",
+		},
+		{
+			name: "second timeout keeps the last message out of the proposal", state: once, exit: Exit{TimedOut: true, Result: said("still\ntesting")},
+			want: runrec.Write{Mode: runrec.ModeTimeout, Handoff: "the run was stopped at the 45m0s timeout; its branch is kept. Its last message: still testing", Question: question(
+				"It stopped twice before finishing; last time it ran past the 45m0s time limit. I'll try again in a fresh run.",
+				"implement-bead failed twice in a row at stage:implement: the run was stopped at the 45m0s timeout; its branch is kept. Its last message: still testing. The run log is /runs/r.log.")},
+			event: events.RunCrashed, detail: "timeout, failure 2 → needs-human",
+		},
+		{
+			name: "third failure, explicit reason on one line for the lead", state: State{Failures: 2}, why: "push refused:\n  behind",
+			want: runrec.Write{Mode: runrec.ModeCrash, Handoff: "push refused:\n  behind", Question: question(
+				"It stopped twice before finishing; last time push refused: behind. I'll try again in a fresh run.",
+				"implement-bead failed twice in a row at stage:implement: push refused: behind. The run log is /runs/r.log.")},
+			event: events.RunCrashed, detail: "crash, failure 3 → needs-human",
+		},
+		{
+			name: "long last message cut by runes", exit: Exit{Result: said(long)},
+			want: runrec.Write{Mode: runrec.ModeCrash, Handoff: "the run ended without the outcome contract. Its last message: " +
+				strings.Repeat("é", 300) + "… Retrying once in a fresh run."},
+			event: events.RunRetried, detail: "crash, failure 1 → retry",
+		},
+		{
+			name: "long explicit reason cut by runes in the question only", state: once, why: long,
+			want: runrec.Write{Mode: runrec.ModeCrash, Handoff: long, Question: question(
+				"It stopped twice before finishing; last time "+strings.Repeat("é", 120)+"…. I'll try again in a fresh run.",
+				"implement-bead failed twice in a row at stage:implement: "+strings.Repeat("é", 300)+"…. The run log is /runs/r.log.")},
+			event: events.RunCrashed, detail: "crash, failure 2 → needs-human",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			got, event, detail := FailedRun{
+				State: tc.state, Exit: tc.exit, Why: tc.why, Timeout: 45 * time.Minute,
+				Skill: runrec.SkillImplement, Stage: beadtype.StageImplement, Log: "/runs/r.log",
+			}.Record()
+			if !reflect.DeepEqual(got, tc.want) {
+				t.Errorf("record = %+v\nwant %+v\nquestion = %+v\nwant %+v", got, tc.want, got.Question, tc.want.Question)
+			}
+			if event != tc.event || detail != tc.detail {
+				t.Errorf("event = %s %q, want %s %q", event, detail, tc.event, tc.detail)
 			}
 		})
 	}
