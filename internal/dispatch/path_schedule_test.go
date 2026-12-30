@@ -1,7 +1,9 @@
 package dispatch
 
 import (
+	"encoding/json"
 	"errors"
+	"os"
 	"os/exec"
 	"path/filepath"
 	"slices"
@@ -171,40 +173,69 @@ func TestE2ERepublishReplacesObservedPaths(t *testing.T) {
 }
 
 func TestE2EObservedPathsOnPublicationRetry(t *testing.T) {
-	h := newHarness(t, 1, false)
-	h.tweak = func(_ contract.ImplementInput, s agent.Spec, out *contract.Implement) {
-		run(t, s.Dir, "git", "mv", "README", "GUIDE")
-		run(t, s.Dir, "git", "commit", "-qm", "rename README")
-		out.Tested = run(t, s.Dir, "git", "rev-parse", "HEAD")
-	}
-	id := h.bead("Publish two commits", "shared.txt", "first commit\n")
-	h.tick()
-	h.setBD(failingAnswerUpdate{beadStore: h.bd, err: errors.New("write unavailable")})
-	h.d.reapRuns(h.ctx)
-	h.setBD(h.bd)
-	pr, err := h.gh.FindPR(h.ctx, "bead/"+id)
-	if err != nil || pr == nil {
-		t.Fatalf("publication before failed write: %v, %v", pr, err)
-	}
-	b := h.show(id)
-	lr := h.d.runOf(h.r, b)
-	if lr == nil || lr.pending == nil || len(h.records(id)) != 0 {
-		t.Fatal("failed write did not leave the original claim pending")
-	}
+	for _, tc := range []struct {
+		name       string
+		moveBase   bool
+		truncateTo int64
+	}{
+		{name: "merge base moved", moveBase: true},
+		{name: "empty saved paths", truncateTo: 0},
+		{name: "truncated saved paths", truncateTo: 4},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h := newHarness(t, 1, false)
+			h.tweak = func(_ contract.ImplementInput, s agent.Spec, out *contract.Implement) {
+				run(t, s.Dir, "git", "mv", "README", "GUIDE")
+				run(t, s.Dir, "git", "commit", "-qm", "rename README")
+				out.Tested = run(t, s.Dir, "git", "rev-parse", "HEAD")
+			}
+			id := h.bead("Publish two commits", "shared.txt", "first commit\n")
+			h.tick()
+			h.setBD(failingAnswerUpdate{beadStore: h.bd, err: errors.New("write unavailable")})
+			h.d.reapRuns(h.ctx)
+			h.setBD(h.bd)
+			pr, err := h.gh.FindPR(h.ctx, "bead/"+id)
+			if err != nil || pr == nil {
+				t.Fatalf("publication before failed write: %v, %v", pr, err)
+			}
+			b := h.show(id)
+			lr := h.d.runOf(h.r, b)
+			if lr == nil || lr.pending == nil || len(h.records(id)) != 0 {
+				t.Fatal("failed write did not leave the original claim pending")
+			}
 
-	if s, _, err := pipeline.LoadState(b); err != nil || s.PR != "" || len(s.ObservedPaths) != 0 {
-		t.Fatalf("paths written before claim release: %+v, %v", s, err)
-	}
+			if s, _, err := pipeline.LoadState(b); err != nil || s.PR != "" || len(s.ObservedPaths) != 0 {
+				t.Fatalf("paths written before claim release: %+v, %v", s, err)
+			}
 
-	// Main has taken the first commit by the time the dispatcher retries.
-	run(t, h.repo, "git", "update-ref", "refs/remotes/origin/main", pr.HeadRefOid+"^")
-	lr.job, _ = loadJob(h.r, lr.id)
-	h.d.reapRuns(h.ctx)
-	next, _, err := pipeline.LoadState(h.show(id))
-	if err != nil || next.PR != pr.URL || next.Author == nil || next.Author.Head != pr.HeadRefOid {
-		t.Fatalf("retried publication: %+v, %v", next, err)
-	}
-	if want := []string{"GUIDE", "README", "shared.txt"}; !slices.Equal(next.ObservedPaths, want) {
-		t.Errorf("retry recorded paths %v, want the published diff %v", next.ObservedPaths, want)
+			path := filepath.Join(runDir(h.r, lr.id), "paths-"+pr.HeadRefOid+".json")
+			if tc.moveBase {
+				// Main has taken the first commit by the time the dispatcher retries.
+				run(t, h.repo, "git", "update-ref", "refs/remotes/origin/main", pr.HeadRefOid+"^")
+			} else if err := os.Truncate(path, tc.truncateTo); err != nil {
+				t.Fatal(err)
+			}
+			lr.job, _ = loadJob(h.r, lr.id)
+			h.d.reapRuns(h.ctx)
+			b = h.show(id)
+			if b.Stage() != beads.StageCI || b.Status != beads.StatusOpen || b.Assignee != "" {
+				t.Fatalf("after retry got %s %s assigned to %q, want unclaimed at CI", b.Stage(), b.Status, b.Assignee)
+			}
+			next, _, err := pipeline.LoadState(b)
+			if err != nil || next.PR != pr.URL || next.Author == nil || next.Author.Head != pr.HeadRefOid {
+				t.Fatalf("retried publication: %+v, %v", next, err)
+			}
+			if want := []string{"GUIDE", "README", "shared.txt"}; !slices.Equal(next.ObservedPaths, want) {
+				t.Errorf("retry recorded paths %v, want the published diff %v", next.ObservedPaths, want)
+			}
+			raw, err := os.ReadFile(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var saved []string
+			if err := json.Unmarshal(raw, &saved); err != nil || !slices.Equal(saved, next.ObservedPaths) {
+				t.Errorf("saved paths %v, error %v, want %v", saved, err, next.ObservedPaths)
+			}
+		})
 	}
 }

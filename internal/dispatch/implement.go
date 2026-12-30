@@ -396,12 +396,10 @@ func (j *implementJob) publicationPaths(lr *liveRun, touched []string) ([]string
 	raw, err := os.ReadFile(path)
 	if err == nil {
 		var paths []string
-		if err := json.Unmarshal(raw, &paths); err != nil {
-			return nil, err
+		if json.Unmarshal(raw, &paths) == nil {
+			return paths, nil
 		}
-		return paths, nil
-	}
-	if !errors.Is(err, os.ErrNotExist) {
+	} else if !errors.Is(err, os.ErrNotExist) {
 		return nil, err
 	}
 	raw, err = json.Marshal(touched)
