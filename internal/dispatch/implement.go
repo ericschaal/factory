@@ -2,8 +2,11 @@ package dispatch
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 
@@ -297,13 +300,13 @@ func (j *implementJob) apply(ctx context.Context, d *Dispatcher, lr *liveRun, b 
 	if in.PR != nil {
 		prURL = in.PR.URL
 	}
-	var held []string
+	var held, touched []string
 	if out.Outcome.Kind == contract.OutcomeDone {
 		from, err := r.Git.PRBase(ctx, j.wt.Head, "refs/remotes/origin/"+in.Base)
 		if err != nil {
 			return err
 		}
-		touched, err := r.Git.Touched(ctx, from, j.wt.Head)
+		touched, err = r.Git.Touched(ctx, from, j.wt.Head)
 		if err != nil {
 			return err
 		}
@@ -326,13 +329,20 @@ func (j *implementJob) apply(ctx context.Context, d *Dispatcher, lr *liveRun, b 
 	if e, ok := act.(pipeline.Escalate); ok {
 		question = e.Question
 	}
+	var published []string
 	if _, moves := act.(pipeline.Move); moves {
+		if out.Outcome.Kind == contract.OutcomeDone {
+			published, err = j.publicationPaths(lr, touched)
+			if err != nil {
+				return err
+			}
+		}
 		if prURL, err = j.handOver(ctx, lr, filed, prURL); err != nil {
 			return err
 		}
 	}
 	w := runrec.Write{Run: lr.id, Skill: runrec.SkillImplement, Mode: in.Mode, Model: lr.start.Model, Session: lr.session,
-		Started: lr.started, Ended: d.Now(), Outcome: outcome, PR: prURL, Head: j.wt.Head,
+		Started: lr.started, Ended: d.Now(), Outcome: outcome, PR: prURL, Head: j.wt.Head, ObservedPaths: published,
 		Handoff: handoff, Question: question, Implement: &out, Discovered: discovered}
 	if c, ok := act.(pipeline.Close); ok {
 		return d.closeAfterImplement(ctx, lr, s, c, w)
@@ -375,6 +385,31 @@ func (d *Dispatcher) closeAfterImplement(ctx context.Context, lr *liveRun, s pip
 	_ = r.Log.Add(events.Event{Bead: lr.bead.ID, Title: lr.bead.Title, Run: lr.id, Model: lr.start.Model, Event: events.BeadClosed, Detail: c.Detail})
 	d.ended(ctx, lr, w, "")
 	return nil
+}
+
+// publicationPaths pins the diff before pushing. If the claim release fails,
+// even a restarted dispatcher needs the original paths for this head after
+// another fetch moves the merge base. The workflow guard uses fresh Git data.
+func (j *implementJob) publicationPaths(lr *liveRun, touched []string) ([]string, error) {
+	name := "paths-" + j.wt.Head + ".json"
+	path := filepath.Join(runDir(lr.repo, lr.id), name)
+	raw, err := os.ReadFile(path)
+	if err == nil {
+		var paths []string
+		if json.Unmarshal(raw, &paths) == nil {
+			return paths, nil
+		}
+	} else if !errors.Is(err, os.ErrNotExist) {
+		return nil, err
+	}
+	raw, err = json.Marshal(touched)
+	if err != nil {
+		return nil, err
+	}
+	if err := writeRunFiles(lr.repo, lr.id, map[string]string{name + ".tmp": string(raw)}); err != nil {
+		return nil, err
+	}
+	return touched, os.Rename(path+".tmp", path)
 }
 
 // handOver updates the PR, at prURL so far, for a result that moves the

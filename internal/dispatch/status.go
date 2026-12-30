@@ -1,0 +1,206 @@
+package dispatch
+
+import (
+	"context"
+	"fmt"
+	"maps"
+	"slices"
+	"strings"
+	"time"
+
+	"github.com/ericschaal/factory/internal/beads"
+	"github.com/ericschaal/factory/internal/config"
+	"github.com/ericschaal/factory/internal/events"
+	"github.com/ericschaal/factory/internal/pipeline"
+)
+
+// leadItem is one thing that needs the lead, with the one action it needs.
+type leadItem struct {
+	Bead, Title string
+	Action      string // "answer", "merge #N" or "goal done?", whose Bead is the goal's id
+	Detail      string // the question's first line, for an answer
+	Link        string
+}
+
+// renderNeedsYou is the section that opens Status.
+func renderNeedsYou(items []leadItem) string {
+	if len(items) == 0 {
+		return "Nothing needs you\n"
+	}
+	actionW, beadW := 0, 0
+	for _, it := range items {
+		actionW = max(actionW, len(it.Action))
+		beadW = max(beadW, len(it.Bead))
+	}
+	var b strings.Builder
+	b.WriteString("Needs you\n")
+	for _, it := range items {
+		fmt.Fprintf(&b, "  %-*s %-*s %q", actionW, it.Action, beadW, it.Bead, it.Title)
+		if it.Detail != "" {
+			fmt.Fprintf(&b, ": %s", it.Detail)
+		}
+		if it.Link != "" {
+			fmt.Fprintf(&b, "  %s", it.Link)
+		}
+		b.WriteString("\n")
+	}
+	return b.String()
+}
+
+// needsYou lists what waits on the lead in one repo: beads blocked on a
+// question, and the PR at the head of the merge line when it is ready and
+// auto-merge is off (the same two cases the lead is notified about).
+func (r *Repo) needsYou(ctx context.Context, all []beads.Bead, autoMerge bool, now time.Time) []leadItem {
+	var items []leadItem
+	var merge []pipeline.View
+	for i := range all {
+		b := &all[i]
+		switch {
+		case b.Has(beads.DropRequested) && r.Log.SeenEvent(b.ID, events.DropFailed):
+			items = append(items, leadItem{Bead: b.ID, Title: b.Title, Action: "drop failed",
+				Detail: "the factory tries again each tick; look at why (factory logs)"})
+		case b.Has(beads.DropRequested):
+			// listed as dropping: nothing to answer or merge any more
+		case b.Has(beads.NeedsHuman):
+			it := leadItem{Bead: b.ID, Title: b.Title, Action: "answer"}
+			if s, err := r.state(ctx, b); err == nil {
+				it.Link = s.PR
+				if s.Question != nil {
+					it.Detail = oneLine(s.Question.Proposal, 160)
+				}
+			}
+			items = append(items, it)
+		case b.Stage() == beads.StageMerge && b.Status == beads.StatusOpen && !autoMerge:
+			if v, err := r.observe(ctx, b, true); err == nil && v.PR != nil {
+				merge = append(merge, v)
+			}
+		}
+	}
+	if len(merge) == 0 {
+		return items
+	}
+	mainCI, _, age, _ := r.mainChecks(ctx, now) // unread: red PRs wait, as in a tick
+	for i := range merge {
+		merge[i].Main, merge[i].MainAge = mainCI, age
+	}
+	acts := pipeline.MergeLine(merge, nil, r.policy(autoMerge), now)
+	for _, v := range merge {
+		if _, ok := pipeline.Final(acts[v.Bead.ID]).(pipeline.ReadyToMerge); ok {
+			items = append(items, leadItem{Bead: v.Bead.ID, Title: v.Bead.Title,
+				Action: fmt.Sprintf("merge #%d", v.PR.Number), Link: v.PR.URL})
+		}
+	}
+	return items
+}
+
+// Status opens with what needs the lead, then describes live runs and the
+// merge line. It reads beads, GitHub and the control state, so the CLI and the
+// bot share it, each with its clock's now. The caller loads each repo's
+// branch rules first (LoadRules).
+func Status(ctx context.Context, g *config.Global, ctrl config.ControlFile, repos []*Repo, now time.Time) string {
+	var items []leadItem
+	var rest strings.Builder
+	for _, r := range repos {
+		fmt.Fprintf(&rest, "\n%s\n", r.Name)
+		its, err := r.status(ctx, &rest, g, now)
+		if err != nil {
+			fmt.Fprintf(&rest, "  bd unavailable: %v\n", err)
+			continue
+		}
+		items = append(items, its...)
+	}
+	out := statusHeader(g, ctrl, now) + "\n" + renderNeedsYou(items) + rest.String()
+	return strings.TrimSpace(out)
+}
+
+// statusHeader is the line on the factory itself.
+func statusHeader(g *config.Global, ctrl config.ControlFile, now time.Time) string {
+	c, err := ctrl.Load()
+	if err != nil {
+		return fmt.Sprintf("factory: control state unreadable, new runs held (%v)\n", err)
+	}
+	state := "running"
+	switch {
+	case !Running():
+		state = "stopped (no factory run)"
+	case c.Paused:
+		state = "paused"
+	}
+	var limits []string
+	for s, l := range pipeline.InForce(c.Limits, now) {
+		limits = append(limits, s+" usage limit until "+l.Until.Local().Format("Mon 15:04"))
+	}
+	slices.Sort(limits)
+	if len(limits) > 0 {
+		state += "; " + strings.Join(limits, ", ")
+	}
+	return fmt.Sprintf("factory: %s, cap %d, auto-merge %v\n", state, g.Cap, g.AutoMerge)
+}
+
+// status writes the repo's beads in the pipeline to w and returns what
+// needs the lead there. On an error, bd could not list the beads and nothing
+// was written.
+func (r *Repo) status(ctx context.Context, w *strings.Builder, g *config.Global, now time.Time) ([]leadItem, error) {
+	all, err := r.BD.List(ctx, "open,in_progress,blocked", "")
+	if err != nil {
+		return nil, err
+	}
+	// Include the reservations of runs claimed since the last tick.
+	holders := pipeline.WorkHolders(all)
+	// The tick drops deferred beads too, so they show while dropping.
+	deferred, err := r.BD.List(ctx, beads.StatusDeferred, beads.DropRequested)
+	if err != nil {
+		return nil, err
+	}
+	all = append(all, deferred...)
+	items := r.needsYou(ctx, all, g.AutoMerge, now)
+	// A goal the brief can no longer be read for is asked about on the next status.
+	idle, _ := IdleGoals(ctx, r, now)
+	for _, g := range idle {
+		items = append(items, leadItem{Bead: g.ID, Title: g.Goal, Action: "goal done?",
+			Detail: fmt.Sprintf("its work has all closed, none for a week; factory goal done %s, or factory goal not-yet %s", g.ID, g.ID)})
+	}
+	prs := make(map[string]string, len(all))
+	for i := range all {
+		if s, err := r.state(ctx, &all[i]); err == nil && s.PR != "" {
+			prs[all[i].ID] = s.PR
+		}
+	}
+	// Only the beads bd ready returns can start (startRuns); the rest of the
+	// queue waits on an open blocker. If the query fails, isReady is nil.
+	var isReady map[string]bool
+	if ready, err := r.BD.Ready(ctx, []string{beads.StageImplement, beads.StageChanges, beads.StageReview}); err == nil {
+		isReady = make(map[string]bool, len(ready))
+		for _, x := range ready {
+			isReady[x.ID] = true
+		}
+	}
+	renderStatus(w, pipeline.Status(all, prs, isReady, holders, g.PathScheduling), holders)
+	return items, nil
+}
+
+// renderStatus writes one repo's listed beads, then the counts of the rest.
+func renderStatus(w *strings.Builder, st pipeline.RepoStatus, holders map[string]string) {
+	for _, row := range st.Listed {
+		fmt.Fprintf(w, "  %-8s %-9s %-14s %q", strings.TrimPrefix(row.Stage, "stage:"), row.Word, row.ID, row.Title)
+		if row.PR != "" {
+			fmt.Fprintf(w, "  %s", row.PR)
+		}
+		w.WriteString("\n")
+	}
+	if st.Slot > 0 {
+		fmt.Fprintf(w, "  %d more bead(s) waiting for an agent slot\n", st.Slot)
+	}
+	if st.Dep > 0 {
+		fmt.Fprintf(w, "  %d bead(s) waiting on a dependency\n", st.Dep)
+	}
+	for _, a := range slices.Sorted(maps.Keys(st.Work)) {
+		fmt.Fprintf(w, "  %d bead(s) waiting on %s, held by %s\n", st.Work[a], a, holders[a])
+	}
+	if st.ToApprove > 0 {
+		fmt.Fprintf(w, "  %d bead(s) ready in the Backlog name a risk and wait for you to approve them (factory approve <id>)\n", st.ToApprove)
+	}
+	if st.Unplanned > 0 {
+		fmt.Fprintf(w, "  %d bead(s) with no stage, waiting for planning\n", st.Unplanned)
+	}
+}

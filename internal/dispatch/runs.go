@@ -4,17 +4,14 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"maps"
 	"os"
 	"path/filepath"
-	"slices"
 	"strings"
 	"time"
 
 	"github.com/ericschaal/factory/internal/agent"
 	"github.com/ericschaal/factory/internal/agentrun"
 	"github.com/ericschaal/factory/internal/beads"
-	"github.com/ericschaal/factory/internal/config"
 	"github.com/ericschaal/factory/internal/contract"
 	"github.com/ericschaal/factory/internal/events"
 	"github.com/ericschaal/factory/internal/notify"
@@ -538,52 +535,6 @@ func (d *Dispatcher) releaseRun(ctx context.Context, lr *liveRun, s pipeline.Sta
 	_ = r.Log.Add(ev)
 	if w.Question != nil {
 		d.escalated(ctx, r, lr.bead, notify.Failed, w.Question, s.PR)
-	}
-}
-
-// pauseForLimit stops new runs on the models limit's scopes cover (see
-// pipeline.ScopeLimits) until it resets, or for an hour when the reset time
-// is unknown (the next start is the probe). Runs on other scopes go on
-// starting.
-func (d *Dispatcher) pauseForLimit(model string, limit *agentrun.LimitError) {
-	until := limit.Reset
-	if until.IsZero() || until.Before(d.Now()) {
-		until = d.Now().Add(LimitProbe)
-	}
-	set := pipeline.ScopeLimits(model, limit, until)
-	// A probe going for one of these scopes asked before this run's answer:
-	// stopped before the update below, it cannot lift what the run found.
-	d.mu.Lock()
-	for s := range set {
-		if cancel := d.probes[s]; cancel != nil {
-			cancel()
-		}
-	}
-	d.mu.Unlock()
-	c, err := d.Control.Update(func(c *config.Control) {
-		if c.Limits == nil {
-			c.Limits = map[string]config.Limit{}
-		}
-		for s, l := range set {
-			if c.Limits[s].Until.Before(until) {
-				c.Limits[s] = l
-			}
-		}
-	})
-	if err != nil {
-		d.logf("control state: %v", err)
-		return
-	}
-	scopes := slices.Sorted(maps.Keys(set))
-	d.mu.Lock()
-	for _, s := range scopes {
-		d.probedAt[s] = d.Now()
-	}
-	d.mu.Unlock()
-	for _, s := range scopes {
-		for _, r := range d.Repos {
-			_ = r.Log.Add(events.Event{Event: events.FactoryPaused, Detail: s + " usage limit until " + c.Limits[s].Until.Local().Format("15:04")})
-		}
 	}
 }
 
