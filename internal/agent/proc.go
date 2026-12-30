@@ -21,7 +21,7 @@ import (
 // pid file. When the run exits, parse reads the log. ctr, unless it is "",
 // is the run's container, which bin (the docker CLI) runs: the run's exit
 // and Kill remove it, so it never outlives the CLI, and the pid file names
-// it for KillStale.
+// it for CleanupStale.
 func start(bin string, args []string, s Spec, env []string, parse func(path string, r *agentrun.Result, now time.Time), ctr string) (*proc, error) {
 	if err := os.MkdirAll(filepath.Dir(s.LogPath), 0o755); err != nil {
 		return nil, err

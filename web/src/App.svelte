@@ -31,7 +31,7 @@
   import { fly } from "svelte/transition";
   import { toastTimeout } from "./toast";
   import { boardTitle, connectionLabel, outdated } from "./board-status";
-  import { announcedVersion, onAnnounce, readTimeout } from "./reads";
+  import { announcedVersion, onAnnounce, goalAnswerShown, readTimeout } from "./reads";
   import { inTextField, matches } from "./search";
 
   import { format, parse, type BoardView, type Stage } from "./route";
@@ -251,6 +251,7 @@
       view = v;
       now = Date.now();
       marks = shownMarks(marks, readVersions);
+      dropShownGoalMarks(v);
       if (n === reads) failed = "";
     } catch (e) {
       if (n === reads) failed = String(e);
@@ -334,21 +335,34 @@
   $effect(() => {
     document.title = boardTitle(allNeedsYouCount);
   });
-  // The goals answered from the board, by repo and id, until the board drops them.
-  let answeringGoal = $state<Record<string, boolean>>({});
+  // The goals answered from the board, by markKey: the answer, and once the
+  // server took it, the board version that shows it.
+  type GoalMark = { repo: string; id: string; done: boolean; version?: number };
+  let goalMarks = $state<Record<string, GoalMark>>({});
 
   async function goalAnswer(r: string, g: Goal, done: boolean) {
-    const k = r + "/" + g.id;
-    answeringGoal[k] = done;
+    const k = markKey(r, g.id);
+    if (k in goalMarks) return;
+    goalMarks[k] = { repo: r, id: g.id, done };
     let res: Result;
     try {
       res = await answerGoal(r, g.id, done);
     } catch (e) {
       res = { error: String(e) };
     }
-    delete answeringGoal[k];
+    if (res.error || res.version === undefined) delete goalMarks[k];
+    else {
+      goalMarks[k] = { repo: r, id: g.id, done, version: res.version };
+      dropShownGoalMarks(view);
+    }
     say(res.message ?? res.error ?? "", !!res.error);
     if (!res.error) load();
+  }
+
+  function dropShownGoalMarks(v: View | null) {
+    for (const [k, m] of Object.entries(goalMarks)) {
+      if (m.version !== undefined && goalAnswerShown({ ...m, version: m.version }, v)) delete goalMarks[k];
+    }
   }
   const networks = $derived(shown.map((r) => ({ repo: r.name, ...dependencies(r.beads) })));
   const graphs = $derived(networks.flatMap(({ repo, nodes, groups }) => {
@@ -614,8 +628,8 @@
   {:else}
     {#if mergeActions.length}{@render mergeRequests()}{/if}
     {#each needsYou as it (markKey(it.repo, it.bead.id))}{@render youCard(it)}{/each}
-    {#each idleGoals as it (it.repo + "/" + it.goal.id)}
-      {@const confirming = answeringGoal[it.repo + "/" + it.goal.id]}
+    {#each idleGoals as it (markKey(it.repo, it.goal.id))}
+      {@const answered = goalMarks[markKey(it.repo, it.goal.id)]}
       <div class="goal-ask" role="group" aria-label="Is goal {it.goal.id} done?">
         <p class="head-row">
           {#if showRepo}<span class="repo">{it.repo}</span>{/if}
@@ -624,8 +638,8 @@
         <p class="title">{it.goal.goal}</p>
         <p class="why">Its work has all closed, and none was filed for a week.</p>
         <div class="actions">
-          <Button loading={confirming === true} disabled={confirming !== undefined} onclick={() => goalAnswer(it.repo, it.goal, true)}>Done</Button>
-          <Button variant="quiet" loading={confirming === false} disabled={confirming !== undefined} onclick={() => goalAnswer(it.repo, it.goal, false)}>Not yet</Button>
+          <Button loading={answered?.done === true} disabled={!!answered} onclick={() => goalAnswer(it.repo, it.goal, true)}>Done</Button>
+          <Button variant="quiet" loading={answered?.done === false} disabled={!!answered} onclick={() => goalAnswer(it.repo, it.goal, false)}>Not yet</Button>
         </div>
       </div>
     {/each}

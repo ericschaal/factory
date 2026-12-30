@@ -220,7 +220,7 @@ func TestJudge(t *testing.T) {
 	}
 }
 
-func TestCommandMatch(t *testing.T) {
+func TestBashSpecMatchesText(t *testing.T) {
 	cases := []struct {
 		spec, cmd string
 		want      bool
@@ -246,8 +246,8 @@ func TestCommandMatch(t *testing.T) {
 	}
 	for _, c := range cases {
 		t.Run(c.spec+"/"+c.cmd, func(t *testing.T) {
-			if got := commandMatch(c.spec, c.cmd); got != c.want {
-				t.Fatalf("commandMatch(%q, %q) = %v", c.spec, c.cmd, got)
+			if got := parseBashSpec(c.spec).matchesText(c.cmd, false); got != c.want {
+				t.Fatalf("parseBashSpec(%q).matchesText(%q, false) = %v, want %v", c.spec, c.cmd, got, c.want)
 			}
 		})
 	}
