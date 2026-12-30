@@ -5,7 +5,6 @@ package agent
 
 import (
 	"context"
-	"os/exec"
 	"time"
 
 	"github.com/ericschaal/factory/internal/agentrun"
@@ -93,11 +92,6 @@ type Backend interface {
 	// A *agentrun.LimitError means the limit holds. Any other error means
 	// the probe was inconclusive.
 	Probe(ctx context.Context, s Spec) error
-	// Interactive builds the command for a session the lead talks to in the
-	// terminal, started in s.Dir with s.Env, its skill and prompt. The caller
-	// connects the terminal and runs it. errors.Is finds
-	// errors.ErrUnsupported when the provider has no such session.
-	Interactive(s Spec) (*exec.Cmd, error)
 }
 
 // ProbeContained reports whether provider's Probe asks in a container:
