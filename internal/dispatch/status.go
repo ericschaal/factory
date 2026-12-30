@@ -47,21 +47,19 @@ func renderNeedsYou(items []leadItem) string {
 	return b.String()
 }
 
-// needsYou lists what waits on the lead in one repo: beads blocked on a
-// question, and the PR at the head of the merge line when it is ready and
-// auto-merge is off (the same two cases the lead is notified about).
+// needsYou lists what waits on the lead in one repo: what pipeline.NeedOf
+// says of each bead, with the PRs to merge by hand after the rest.
 func (r *Repo) needsYou(ctx context.Context, all []beads.Bead, autoMerge bool, now time.Time) []leadItem {
 	var items []leadItem
 	var merge []pipeline.View
 	for i := range all {
 		b := &all[i]
-		switch {
-		case b.Has(beads.DropRequested) && r.Log.SeenEvent(b.ID, events.DropFailed):
+		dropFailed := b.Has(beads.DropRequested) && r.Log.SeenEvent(b.ID, events.DropFailed)
+		switch pipeline.NeedOf(b, dropFailed, autoMerge) {
+		case pipeline.NeedDropFailed:
 			items = append(items, leadItem{Bead: b.ID, Title: b.Title, Action: "drop failed",
 				Detail: "the factory tries again each tick; look at why (factory logs)"})
-		case b.Has(beads.DropRequested):
-			// listed as dropping: nothing to answer or merge any more
-		case b.Has(beads.NeedsHuman):
+		case pipeline.NeedAnswer:
 			it := leadItem{Bead: b.ID, Title: b.Title, Action: "answer"}
 			if s, err := r.state(ctx, b); err == nil {
 				it.Link = s.PR
@@ -70,7 +68,7 @@ func (r *Repo) needsYou(ctx context.Context, all []beads.Bead, autoMerge bool, n
 				}
 			}
 			items = append(items, it)
-		case b.Stage() == beads.StageMerge && b.Status == beads.StatusOpen && !autoMerge:
+		case pipeline.NeedMergeLook:
 			if v, err := r.observe(ctx, b, true); err == nil && v.PR != nil {
 				merge = append(merge, v)
 			}

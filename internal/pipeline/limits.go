@@ -55,6 +55,24 @@ func ProbesDue(limits map[string]config.Limit, probed map[string]time.Time, prob
 	return out
 }
 
+// LimitProbe is how long a usage limit with no reset time is taken to hold:
+// the next start after it is the probe.
+const LimitProbe = time.Hour
+
+// LimitEnd is until when limit, found at now, stops new runs: its reset
+// time, or LimitProbe after it was hit when it names none, or one that had
+// already passed then.
+func LimitEnd(limit *agentrun.LimitError, now time.Time) time.Time {
+	hit := limit.At
+	if hit.IsZero() {
+		hit = now
+	}
+	if limit.Reset.Before(hit) {
+		return hit.Add(LimitProbe)
+	}
+	return limit.Reset
+}
+
 // ScopeLimits are the limits that limit, hit by model (a pinned id), sets
 // until then: one per used-up quota it names, keyed provider:quota, or one
 // keyed by the provider when it names none.

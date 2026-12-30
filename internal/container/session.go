@@ -19,8 +19,12 @@ const (
 	relayConn    = relayDir + "/c."
 )
 
+// SessionMCP is the name of a live session's MCP server, whose command is
+// RelayCmd.
+const SessionMCP = "factory"
+
 // SessionDetachKeys replaces docker's detach keys, whose default starts
-// with Ctrl-P, a key Claude Code uses.
+// with Ctrl-P, a key the agent CLIs use.
 const SessionDetachKeys = "ctrl-^,ctrl-^"
 
 // RelayCmd is the MCP server command of a session in a container: it copies
@@ -126,6 +130,55 @@ printf '%s\n' "$2" > ` + claudeConfigDir + `/settings.json`
 // pipes, and the settings that skip Claude Code's first-run screens.
 func SessionSeedArgs(s Step) ([]string, error) {
 	return s.args("session-seed", stepOpts{rw: true}, sessionSeedScript, SessionClaudeJSON, SessionSettingsJSON)
+}
+
+// Codex's system folder in a live session: a subfolder of the run volume,
+// where the session's command writes its requirements.
+const (
+	CodexSystem       = "codex-system"
+	CodexSystemTarget = "/etc/codex"
+)
+
+// Codex's settings for a live session, so it opens straight into the
+// conversation: a new CODEX_HOME otherwise asks to trust the clone.
+const sessionCodexConfig = `check_for_update_on_startup = false
+
+[projects."` + RepoDir + `"]
+trust_level = "trusted"
+`
+
+// codexSessionSeedScript writes a live Codex session's config.toml ($1) in
+// Codex's home, which CodexSeedArgs made, and makes its system folder.
+const codexSessionSeedScript = `set -eu
+mkdir -p ` + WorkDir + `/` + CodexSystem + `
+printf '%s' "$1" > ` + WorkDir + `/` + CodexHome + `/config.toml`
+
+// CodexSessionSeedArgs readies Codex's folders in the run volume for a live
+// session.
+func CodexSessionSeedArgs(s Step) ([]string, error) {
+	return s.args("codex-session-seed", stepOpts{rw: true}, codexSessionSeedScript, sessionCodexConfig)
+}
+
+// WithCodexRequirements is cmd run once requirements, TOML that no other
+// Codex settings override, is where Codex reads it.
+func WithCodexRequirements(requirements string, cmd ...string) []string {
+	return append([]string{"sh", "-c",
+		`printf '%s' "$1" > ` + CodexSystemTarget + `/requirements.toml && shift && exec "$@"`, "sh", requirements}, cmd...)
+}
+
+// codexTranscriptScript prints the rollout files of every Codex thread in
+// the run volume, one after another: a /new, a fork and a subagent each
+// have their own.
+const codexTranscriptScript = `set -eu
+cd ` + WorkDir + `/` + CodexHome + ` 2>/dev/null || exit 0
+for d in sessions archived_sessions; do
+  [ ! -d "$d" ] || find "$d" -type f -name 'rollout-*.jsonl'
+done | sort | while IFS= read -r f; do cat "$f"; echo; done`
+
+// CodexTranscriptArgs is TranscriptArgs for the Codex threads in the run
+// volume.
+func CodexTranscriptArgs(s Step) ([]string, error) {
+	return s.args("transcript", stepOpts{}, codexTranscriptScript)
 }
 
 // transcriptScript prints the transcripts of every Claude Code session in
