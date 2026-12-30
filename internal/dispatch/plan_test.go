@@ -59,6 +59,45 @@ func stages(b *beads.Bead) []string {
 	return slices.DeleteFunc(slices.Clone(b.Labels), func(l string) bool { return !strings.HasPrefix(l, "stage:") })
 }
 
+func TestE2EApplyAnswersPlanningQuestion(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		addDep bool
+	}{
+		{name: "answer"},
+		{name: "answer with dependency", addDep: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h := newHarness(t, 0, false)
+			old := asking("x", "Export history")
+			dep := readyBead("d", "Collect history")
+			ids, err := h.apply(contract.Plan{Beads: []contract.PlannedBead{old, dep}})
+			if err != nil {
+				t.Fatal(err)
+			}
+			update := readyBead("x", "Export history as CSV")
+			update.ID = ids[old.Title]
+			update.Description = "Use CSV so the history opens in a spreadsheet."
+			if tc.addDep {
+				update.Deps = []string{ids[dep.Title]}
+			}
+			if _, err := h.apply(contract.Plan{Beads: []contract.PlannedBead{update}}); err != nil {
+				t.Fatal(err)
+			}
+			b, state, err := h.r.read(h.ctx, update.ID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if b.Title != update.Title || b.Description != update.Description || !b.Has(beads.Ready) || len(state.Planning) != 0 {
+				t.Fatalf("changed bead %+v, questions %+v", b, state.Planning)
+			}
+			if tc.addDep && !slices.Contains(b.Dependencies, beads.Dep{DependsOn: ids[dep.Title], Type: "blocks"}) {
+				t.Errorf("missing dependency on %s in %v", ids[dep.Title], b.Dependencies)
+			}
+		})
+	}
+}
+
 // Filing never queues: what apply files or changes waits in the Backlog
 // with no stage, marked ready when it meets the bar, and no run takes it.
 func TestE2EApplyFilesIntoBacklog(t *testing.T) {
