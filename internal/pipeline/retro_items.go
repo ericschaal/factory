@@ -18,6 +18,8 @@ const (
 	RetroCostly = 5.0
 	// retroItems caps the summary the model reads.
 	retroItems = 120
+	// retroNotes caps indented note lines per item in the summary.
+	retroNotes = 3
 	// retroNoteLimit caps each indented note line in the summary.
 	retroNoteLimit = 200
 )
@@ -203,8 +205,28 @@ func (it *RetroItem) recordFriction(e events.Event, last time.Time, public bool)
 	if e.Time.After(last) {
 		it.New = true
 	}
-	if public && isNoted(e) && len(it.Notes) < 3 {
-		it.Notes = append(it.Notes, e.Event+": "+clip(e.Detail, retroNoteLimit))
+	if public && isNoted(e) {
+		it.recordNote(e)
+	}
+}
+
+func (it *RetroItem) recordNote(e events.Event) {
+	note := e.Event + ": " + clip(e.Detail, retroNoteLimit)
+	if len(it.Notes) < retroNotes {
+		it.Notes = append(it.Notes, note)
+		return
+	}
+	if !noted[e.Event] {
+		return
+	}
+	// Let noted events win over review.verdict notes so repeated review rounds
+	// never hide a later escalation, crash, retry, or refused merge.
+	prefix := events.ReviewVerdict + ": "
+	for i := len(it.Notes) - 1; i >= 0; i-- {
+		if strings.HasPrefix(it.Notes[i], prefix) {
+			it.Notes = append(slices.Delete(it.Notes, i, i+1), note)
+			return
+		}
 	}
 }
 

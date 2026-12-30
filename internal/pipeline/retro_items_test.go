@@ -249,6 +249,28 @@ func TestRetroItemRecordFriction(t *testing.T) {
 			wantNotes:    []string{"a", "b", "c"},
 		},
 		{
+			name: "noted event displaces review.verdict note when full",
+			initial: RetroItem{
+				Notes: []string{
+					events.ReviewVerdict + ": changes (round 1): bug — one",
+					events.ReviewVerdict + ": changes (round 2): tests — two",
+					events.ReviewVerdict + ": changes (round 3): rules — three",
+				},
+				Versions: []string{"v1"},
+			},
+			ev:           events.Event{Time: retroNow.Add(-1 * time.Hour), Event: events.Escalated, Detail: "round limit reached", Version: "v1"},
+			public:       true,
+			wantCountKey: events.Escalated,
+			wantCount:    1,
+			wantNew:      true,
+			wantVersions: []string{"v1"},
+			wantNotes: []string{
+				events.ReviewVerdict + ": changes (round 1): bug — one",
+				events.ReviewVerdict + ": changes (round 2): tests — two",
+				events.Escalated + ": round limit reached",
+			},
+		},
+		{
 			name:         "public noted event clips detail and sorts versions",
 			initial:      RetroItem{Versions: []string{"v2"}},
 			ev:           events.Event{Time: retroNow.Add(-30 * time.Hour), Event: events.Escalated, Detail: longDetail, Version: "v1"},
@@ -513,4 +535,90 @@ func TestRetroChangesVerdictSummary(t *testing.T) {
 			}
 		}
 	})
+}
+
+func TestRetroNotePriority(t *testing.T) {
+	since, last := retroNow.Add(-RetroWindow), retroNow.Add(-24*time.Hour)
+	review := func(hoursAgo, round int, kind, problem string) events.Event {
+		return retroEv(hoursAgo, "f-1", "Busy bead", events.ReviewVerdict, ReviewVerdictDetail(contract.ReviewRecord{
+			Verdict: contract.VerdictChanges, Round: round,
+			Items: []contract.Item{{N: round, Change: contract.Change{Kind: kind, Problem: problem}}},
+		}))
+	}
+
+	cases := []struct {
+		name      string
+		evs       []events.Event
+		wantNotes []string
+	}{
+		{
+			name: "six changes verdicts followed by escalated keeps escalation",
+			evs: []events.Event{
+				review(10, 1, "bug", "one"),
+				review(9, 2, "tests", "two"),
+				review(8, 3, "rules", "three"),
+				review(7, 4, "scope", "four"),
+				review(6, 5, "structure", "five"),
+				review(5, 6, "criterion", "six"),
+				retroEv(4, "f-1", "Busy bead", events.Escalated, "Review round 6 of 6 still has open items."),
+			},
+			wantNotes: []string{
+				events.ReviewVerdict + ": changes (round 1): bug — one",
+				events.ReviewVerdict + ": changes (round 2): tests — two",
+				events.Escalated + ": Review round 6 of 6 still has open items.",
+			},
+		},
+		{
+			name: "three changes verdicts followed by three noted events",
+			evs: []events.Event{
+				review(10, 1, "bug", "one"),
+				review(9, 2, "tests", "two"),
+				review(8, 3, "rules", "three"),
+				retroEv(7, "f-1", "Busy bead", events.Escalated, "asked lead"),
+				retroEv(6, "f-1", "Busy bead", events.RunCrashed, "exit 1"),
+				retroEv(5, "f-1", "Busy bead", events.MergeRefused, "dirty tree"),
+			},
+			wantNotes: []string{
+				events.Escalated + ": asked lead",
+				events.RunCrashed + ": exit 1",
+				events.MergeRefused + ": dirty tree",
+			},
+		},
+		{
+			name: "three noted events are not displaced by later events",
+			evs: []events.Event{
+				retroEv(10, "f-1", "Busy bead", events.Escalated, "first"),
+				retroEv(9, "f-1", "Busy bead", events.RunRetried, "second"),
+				retroEv(8, "f-1", "Busy bead", events.RunCrashed, "third"),
+				review(7, 1, "bug", "ignored review"),
+				retroEv(6, "f-1", "Busy bead", events.MergeRefused, "fourth"),
+			},
+			wantNotes: []string{
+				events.Escalated + ": first",
+				events.RunRetried + ": second",
+				events.RunCrashed + ": third",
+			},
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			items := RetroItems([]RetroRepo{{Name: "factory", Public: true, Events: tc.evs}}, since, last)
+			if len(items) != 1 {
+				t.Fatalf("items = %+v, want 1 item", items)
+			}
+			if len(items[0].Notes) > retroNotes {
+				t.Errorf("got %d notes, want at most %d: %v", len(items[0].Notes), retroNotes, items[0].Notes)
+			}
+			if !slices.Equal(items[0].Notes, tc.wantNotes) {
+				t.Errorf("Notes = %q, want %q", items[0].Notes, tc.wantNotes)
+			}
+			summary := RetroSummary(items)
+			for _, want := range tc.wantNotes {
+				if !strings.Contains(summary, "\n    "+want+"\n") {
+					t.Errorf("summary missing indented note %q:\n%s", want, summary)
+				}
+			}
+		})
+	}
 }
