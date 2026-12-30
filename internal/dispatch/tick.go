@@ -592,7 +592,7 @@ func foundBeads(all []beads.Bead) (titles, keys map[string]bool) {
 		if b.Status != beads.StatusClosed {
 			titles[b.Title] = true
 		}
-		if key := metadataString(b, followupMetadata); key != "" {
+		if key := b.MetadataString(followupMetadata); key != "" {
 			keys[key] = true
 			continue
 		}
