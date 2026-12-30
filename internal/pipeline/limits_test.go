@@ -130,3 +130,32 @@ func TestPausedByEffort(t *testing.T) {
 		})
 	}
 }
+
+func TestProbeModel(t *testing.T) {
+	models := []config.Models{
+		{
+			Plan:      config.ModelList{"claude:opus"},
+			Implement: config.ModelList{"agy:first", "agy:second"},
+			Review:    config.ModelList{"agy:review"},
+		},
+		{Plan: config.ModelList{"agy:plan"}},
+	}
+	for _, c := range []struct {
+		name  string
+		scope string
+		limit config.Limit
+		want  string
+	}{
+		{"recorded model wins even if no longer configured", "agy", config.Limit{Model: "agy:old"}, "agy:old"},
+		{"first covered model in repo then role order", "agy", config.Limit{}, "agy:first"},
+		{"skip models outside quota", "agy:quota", config.Limit{Models: []string{"review", "plan"}}, "agy:review"},
+		{"quota covered only in later repo", "agy:quota", config.Limit{Models: []string{"plan"}}, "agy:plan"},
+		{"no covered model", "codex", config.Limit{}, ""},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			if got := ProbeModel(c.scope, c.limit, slices.Values(models)); got != c.want {
+				t.Errorf("ProbeModel = %q, want %q", got, c.want)
+			}
+		})
+	}
+}

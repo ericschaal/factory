@@ -1,6 +1,7 @@
 package pipeline
 
 import (
+	"iter"
 	"slices"
 	"strings"
 	"time"
@@ -79,6 +80,25 @@ func Covers(scope string, l config.Limit, model string) bool {
 		return false
 	}
 	return quota == "" || agentrun.SameModel(model, l.Model) || agentrun.InQuota(id, l.Models)
+}
+
+// ProbeModel is the model to probe the limit l on scope with: the one that
+// hit it, else (a limit recorded without one) the first configured model it
+// covers.
+func ProbeModel(scope string, l config.Limit, models iter.Seq[config.Models]) string {
+	if l.Model != "" {
+		return l.Model
+	}
+	for m := range models {
+		for _, list := range m.Roles() {
+			for _, id := range list {
+				if Covers(scope, l, id) {
+					return id
+				}
+			}
+		}
+	}
+	return ""
 }
 
 // PausedBy is the scope in paused whose limit stops model, a pinned id; ""
