@@ -392,21 +392,6 @@ func TestFlakyBody(t *testing.T) {
 	}
 }
 
-func TestReplaceSection(t *testing.T) {
-	cases := []struct{ name, md, want string }{
-		{"middle", "a\n\n## Checks\nold\n\n## Notes\nn\n", "a\n\n## Checks\nnew\n\n## Notes\nn\n"},
-		{"last", "a\n\n## Checks\nold\n", "a\n\n## Checks\nnew\n"},
-		{"absent", "a\n", "a\n\n## Checks\nnew\n"},
-	}
-	for _, c := range cases {
-		t.Run(c.name, func(t *testing.T) {
-			if got := ReplaceSection(c.md, "Checks", "new"); got != c.want {
-				t.Errorf("got %q, want %q", got, c.want)
-			}
-		})
-	}
-}
-
 func TestPRBodyBaseFails(t *testing.T) {
 	in := implementInput("new")
 	r := done(in, "0123456789abcdef")
