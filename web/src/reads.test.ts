@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { announcedVersion, onAnnounce } from "./reads.ts";
+import { announcedVersion, goalAnswerShown, onAnnounce } from "./reads.ts";
 
 const settled = (version: number) => ({ version, settled: true });
 const unsettled = (version: number) => ({ version, settled: false });
@@ -61,4 +61,34 @@ test("aborting a read aborts a response whose body stalls", async () => {
     server.closeAllConnections();
     server.close();
   }
+});
+
+const answer = { repo: "alpha", id: "export", version: 5 };
+const alpha = (read: number, idle: string[], error?: string) => ({ name: "alpha", read, goals: [], idle, beads: [], error });
+const boardOf = (version: number, settled: boolean, ...repos: ReturnType<typeof alpha>[]) => ({ version, settled, repos });
+
+test("a settled board of the answer's version or a later one shows a goal answer its repo has read", () => {
+  assert.equal(goalAnswerShown(answer, boardOf(5, true, alpha(5, ["export"]))), true);
+  assert.equal(goalAnswerShown(answer, boardOf(6, true, alpha(6, ["export"]))), true);
+  assert.equal(goalAnswerShown(answer, boardOf(4, true, alpha(4, ["export"]))), false);
+  assert.equal(goalAnswerShown(answer, boardOf(4, true, alpha(4, []))), false);
+  assert.equal(goalAnswerShown(answer, null), false);
+});
+
+test("a repo with an error or an older read does not show a goal answer", () => {
+  assert.equal(goalAnswerShown(answer, boardOf(5, true, alpha(5, ["export"], "bd: timeout"))), false);
+  assert.equal(goalAnswerShown(answer, boardOf(5, true, alpha(4, ["export"]))), false);
+  assert.equal(goalAnswerShown(answer, boardOf(5, false, alpha(5, [], "bd: timeout"))), false);
+  assert.equal(goalAnswerShown(answer, boardOf(5, false, alpha(4, []))), false);
+});
+
+test("an unsettled board shows a goal answer only once the goal has left the idle ones", () => {
+  assert.equal(goalAnswerShown(answer, boardOf(5, false, alpha(5, ["export"]))), false);
+  assert.equal(goalAnswerShown(answer, boardOf(6, false, alpha(6, ["export"]))), false);
+  assert.equal(goalAnswerShown(answer, boardOf(5, false, alpha(5, ["other"]))), true);
+});
+
+test("a board without the repo shows its goal answers", () => {
+  assert.equal(goalAnswerShown(answer, boardOf(5, false)), true);
+  assert.equal(goalAnswerShown(answer, boardOf(4, true)), false);
 });
