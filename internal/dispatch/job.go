@@ -202,7 +202,7 @@ func (d *Dispatcher) finishJob(ctx context.Context, lr *liveRun, b *beads.Bead, 
 		}
 		err = serr
 	}
-	why := oneLine(err.Error(), 600)
+	why := pipeline.OneLine(err.Error(), 600)
 	if lr.repairs > 0 {
 		why = fmt.Sprintf("the %s result was rejected after %d repair turns: %s", lr.job.skill(), lr.repairs, why)
 	}
@@ -219,7 +219,7 @@ func reportProblem(r *Repo, ev events.Event, raw []byte, last *string) {
 	if json.Unmarshal(raw, &p) != nil {
 		return
 	}
-	text := oneLine(p.Problem, 300)
+	text := pipeline.OneLine(p.Problem, 300)
 	if text == "" || text == *last {
 		return
 	}

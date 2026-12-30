@@ -297,3 +297,8 @@ func clip(s string, n int) string {
 	}
 	return s
 }
+
+// OneLine collapses whitespace in s and cuts it to n runes.
+func OneLine(s string, n int) string {
+	return clip(strings.Join(strings.Fields(s), " "), n)
+}

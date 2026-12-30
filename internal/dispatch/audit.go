@@ -85,7 +85,7 @@ func (d *Dispatcher) maybeAudit(ctx context.Context, r *Repo, ctrl *config.Contr
 		res, err := d.audit(ctx, r, id, model, n.Last, head, own)
 		detail := head
 		if err != nil {
-			detail = pipeline.AuditFailedDetail(oneLine(err.Error(), 400))
+			detail = pipeline.AuditFailedDetail(pipeline.OneLine(err.Error(), 400))
 			d.logf("%s: audit %s: %v", r.Name, id, err)
 		}
 		ev := events.Event{Event: events.AuditEnded, Run: id, Detail: detail, Time: clock()}
