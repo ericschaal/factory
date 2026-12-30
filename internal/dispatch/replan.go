@@ -180,7 +180,7 @@ func (d *Dispatcher) replanRound(ctx context.Context, r *Repo, run, ws, id, mode
 	}
 	spec := agent.Spec{Dir: d.Workspace.RepoDir(ws), Skill: runrec.SkillPlan, Prompt: "replan " + d.Workspace.InputPath(ws, briefPath(r, run)),
 		JSONSchema: PlanSchema, PluginDir: r.PluginDir, LogPath: logPath(r, run), PIDPath: pidPath(r, run)}
-	if err := d.prepareSpec(ctx, r, run, ws, model, &spec, []string{"brief.md"}); err != nil {
+	if err := d.prepareSignedIn(ctx, r, run, ws, PlannerSignIns(r, model), &spec, []string{"brief.md"}); err != nil {
 		return "the planner could not start: " + err.Error(), agentrun.Result{}
 	}
 	var problem string

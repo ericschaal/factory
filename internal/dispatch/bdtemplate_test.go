@@ -25,6 +25,10 @@ var bdTemplate struct {
 const fixtureActor = "factory-test"
 
 func TestMain(m *testing.M) {
+	if os.Getenv(testDoorEnv) != "" {
+		serveTestDoor()
+		return
+	}
 	if err := os.Setenv("BEADS_ACTOR", fixtureActor); err != nil {
 		panic(err)
 	}

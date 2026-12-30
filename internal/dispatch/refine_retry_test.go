@@ -29,7 +29,7 @@ type refinementWorkspace struct{ Workspace }
 
 func (refinementWorkspace) RepoDir(string) string           { return "" }
 func (refinementWorkspace) InputPath(_, path string) string { return path }
-func (refinementWorkspace) Prepare(context.Context, *Repo, string, string, *agent.Spec, []string) error {
+func (refinementWorkspace) Prepare(context.Context, *Repo, string, []string, *agent.Spec, []string) error {
 	return nil
 }
 

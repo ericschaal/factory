@@ -224,7 +224,7 @@ func (c *Codex) startIn(ctx context.Context, s Spec) (Run, error) {
 			note(path, "saving the sign-in codex refreshed: %v", err)
 		}
 	}
-	return startIn(ctx, s, cmd, codexVars, codexHome(&ctr), ctr.seedCodex, exited)
+	return startIn(ctx, "codex", s, cmd, codexVars, codexHome(&ctr), ctr.seedCodex, exited)
 }
 
 // CodexSignIn says how the lead signs in to Codex in the sign-in volume. It
