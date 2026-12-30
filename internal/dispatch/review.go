@@ -257,6 +257,6 @@ func (j *reviewJob) apply(ctx context.Context, d *Dispatcher, lr *liveRun, b *be
 	if released, err := d.releaseTo(ctx, lr, s, u, &w); !released {
 		return err
 	}
-	d.ended(ctx, lr, w, fmt.Sprintf("%s (round %d)", rr.Verdict, rr.Round))
+	d.ended(ctx, lr, w, pipeline.ReviewVerdictDetail(rr))
 	return nil
 }

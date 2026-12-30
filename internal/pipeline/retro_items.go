@@ -18,6 +18,8 @@ const (
 	RetroCostly = 5.0
 	// retroItems caps the summary the model reads.
 	retroItems = 120
+	// retroNoteLimit caps each indented note line in the summary.
+	retroNoteLimit = 200
 )
 
 // friction are the events that count as friction on a bead or a repo. A
@@ -159,6 +161,19 @@ func isChangesVerdict(e events.Event) bool {
 	return e.Event == events.ReviewVerdict && strings.HasPrefix(e.Detail, "changes")
 }
 
+// isNoted reports whether e's detail explains the friction. Older changes
+// verdicts recorded only the round, so they add no note.
+func isNoted(e events.Event) bool {
+	if noted[e.Event] {
+		return e.Detail != ""
+	}
+	if !isChangesVerdict(e) {
+		return false
+	}
+	_, rest, ok := strings.Cut(e.Detail, ")")
+	return ok && strings.TrimSpace(strings.TrimPrefix(rest, ":")) != ""
+}
+
 func (it *RetroItem) recordUsage(e UsageRun, last time.Time) {
 	it.USD += e.Total.USD
 	it.Estimated += e.Total.Estimated
@@ -188,8 +203,8 @@ func (it *RetroItem) recordFriction(e events.Event, last time.Time, public bool)
 	if e.Time.After(last) {
 		it.New = true
 	}
-	if public && noted[e.Event] && e.Detail != "" && len(it.Notes) < 3 {
-		it.Notes = append(it.Notes, e.Event+": "+clip(e.Detail, 200))
+	if public && isNoted(e) && len(it.Notes) < 3 {
+		it.Notes = append(it.Notes, e.Event+": "+clip(e.Detail, retroNoteLimit))
 	}
 }
 
