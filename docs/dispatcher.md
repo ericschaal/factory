@@ -104,7 +104,7 @@ answers, on Telegram or with `factory answer`: nothing proceeds on silence.
 - **A usage limit can end early.** While a quota is at its limit, the
   dispatcher probes it every few minutes with the model that hit it and
   lifts the limit as soon as the probe gets through, so a limit reset by
-  hand needs no wait ([`probeLimits`](../internal/dispatch/dispatch.go));
+  hand needs no wait ([`probeLimits`](../internal/dispatch/limits.go));
   `factory resume` lifts every limit at once.
 - **A stopped implement run is resumed, not redone.** When a restart or a
   usage limit stops one, the next run picks up its session on its model, in
