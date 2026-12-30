@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/ericschaal/factory/internal/agent"
+	"github.com/ericschaal/factory/internal/agentrun"
 	"github.com/ericschaal/factory/internal/beads"
 	"github.com/ericschaal/factory/internal/beads/beadtype"
 	"github.com/ericschaal/factory/internal/config"
@@ -24,6 +25,7 @@ import (
 type digestAskBackend struct {
 	fakeBackend
 	answer string
+	err    error
 	models []string
 	effort string
 }
@@ -31,7 +33,31 @@ type digestAskBackend struct {
 func (a *digestAskBackend) Ask(_ context.Context, q agent.Query) (string, error) {
 	a.models = append(a.models, q.Model)
 	a.effort = q.Effort
-	return a.answer, nil
+	q.Meter.Record(q.Model, agentrun.Usage{Input: 200, Output: 40, CostUSD: .05})
+	return a.answer, a.err
+}
+
+func TestFailedHelperUsage(t *testing.T) {
+	dir := t.TempDir()
+	r := &Repo{Name: "demo", Path: dir, Log: events.Open(dir, "demo")}
+	be := &digestAskBackend{answer: "private answer", err: errors.New("private error")}
+	d := New(&config.Global{}, []*Repo{r}, map[string]agent.Backend{"claude": be}, nil, nil)
+	_, err := d.ask(t.Context(), r, "claude:m", events.DigestStarted, events.DigestEnded, agent.Query{Prompt: "private prompt"})
+	if err == nil {
+		t.Fatal("expected helper failure")
+	}
+	evs, err := r.Log.Read()
+	if err != nil {
+		t.Fatal(err)
+	}
+	runs := pipeline.UsageRuns(evs)
+	if len(runs) != 1 || runs[0].Stage != "digest" || runs[0].Total.USD != .05 || runs[0].Outcome != "failed" {
+		t.Fatal(runs)
+	}
+	raw, err := os.ReadFile(events.Path(dir))
+	if err != nil || bytes.Contains(raw, []byte("private")) {
+		t.Fatalf("journal contains private text or could not be read: %v", err)
+	}
 }
 
 func TestWriteDigestBeadsError(t *testing.T) {
@@ -102,7 +128,7 @@ func TestWriteDigestBeadsError(t *testing.T) {
 		}
 	}
 	notice := digestNotice([]repoDigest{{r.Name, *dg}}, now).Message().Text
-	if !strings.Contains(notice, "demo: 1 closed, could not read beads") || strings.Contains(notice, "Retro") {
+	if !strings.Contains(notice, "demo: 1 closed, $0.05 in tokens, could not read beads") || strings.Contains(notice, "Retro") {
 		t.Errorf("digest notice:\n%s", notice)
 	}
 }

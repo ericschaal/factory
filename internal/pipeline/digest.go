@@ -49,6 +49,7 @@ type Escape struct{ ID, Title, PR string }
 // Digest is every fact the digest states. The helper model writes prose
 // around it and never computes any of it.
 type Digest struct {
+	Checks                    []string
 	Waiting                   []Waiting   // oldest first
 	Stuck                     []StuckBead // oldest first
 	BeadsErr                  string      // why the open beads could not be read, if they could not
@@ -62,6 +63,9 @@ type Digest struct {
 	// the open beads labelled tier:advanced.
 	HandUps, Advanced int
 	Spend             Spend
+	Usage             UsageTotals
+	Models            []UsageGroup
+	Outcomes          Outcomes
 }
 
 // Spend is what the day's runs used, from the usage on the events that end
@@ -74,9 +78,8 @@ type Spend struct {
 	// Unpriced counts the runs stopped before they reported any cost.
 	Stopped  float64
 	Unpriced int
-	// NoPrice counts the runs on agents that report no cost; they are in no
-	// share, so their $0 is not read as their cost.
-	NoPrice int
+	NoPrice  int // counters without a known rate
+	Missing  int // no counters or cost
 }
 
 // Share is the cost of one kind of run, or of one bead.
@@ -85,59 +88,39 @@ type Share struct {
 	USD   float64
 }
 
-// runKind names a run by its run.started detail, "<skill> <mode>".
-func runKind(detail string) string {
-	switch detail {
-	case "implement-bead new":
-		return "new work"
-	case "implement-bead changes":
-		return "fixes"
-	case "review-pr review":
-		return "reviews"
-	}
-	return detail
-}
-
-// buildSpend adds up the usage on date's events (local time). evs is the
-// whole log, so a run that started the day before keeps its kind.
-func buildSpend(evs []events.Event, date string) Spend {
+func buildSpend(runs []UsageRun) Spend {
 	var sp Spend
-	kind := map[string]string{}
+	kinds := map[string]string{"implement": "new work", "changes": "fixes", "review": "reviews", "refine": "refinement"}
+	titles := map[string]string{}
 	byKind, byBead := map[string]float64{}, map[string]float64{}
-	var order []string // beads in first-seen order, so ties are stable
-	for _, e := range evs {
-		if e.Event == events.RunStarted {
-			kind[e.Run] = runKind(e.Detail)
-		}
-		if e.Usage == nil || e.Time.Local().Format("2006-01-02") != date {
-			continue
-		}
-		if e.Usage.NoPrice {
-			sp.NoPrice++
-			continue
-		}
-		usd := e.Usage.CostUSD
-		sp.USD += usd
-		k := kind[e.Run]
-		if e.Event == events.RefineEnded {
-			k = "refinement"
-		}
-		if k == "" {
-			k = "other"
-		}
-		byKind[k] += usd
-		if e.Bead != "" {
-			label := fmt.Sprintf("%s %q", e.Bead, e.Title)
-			if _, ok := byBead[label]; !ok {
-				order = append(order, label)
+	var order []string
+	for _, r := range runs {
+		t := r.Total
+		if t.Unknown > 0 {
+			switch {
+			case t.Missing > 0:
+				sp.Missing++
+			case t.Unpriced && !t.NoPrice:
+				sp.Unpriced++
+			default:
+				sp.NoPrice++
 			}
-			byBead[label] += usd
+			if t.USD == 0 {
+				continue
+			}
 		}
-		if e.Event == events.RunEnded && strings.HasPrefix(e.Detail, "interrupted") {
-			sp.Stopped += usd
+		k := cmp.Or(kinds[r.Stage], r.Stage)
+		sp.USD += t.USD
+		byKind[k] += t.USD
+		if r.Bead != "" {
+			if _, ok := byBead[r.Bead]; !ok {
+				order = append(order, r.Bead)
+			}
+			byBead[r.Bead] += t.USD
+			titles[r.Bead] = cmp.Or(r.Title, titles[r.Bead])
 		}
-		if e.Usage.Unpriced && usd == 0 {
-			sp.Unpriced++
+		if r.Outcome == "interrupted" || r.Outcome == "stopped" {
+			sp.Stopped += t.USD
 		}
 	}
 	for k, usd := range byKind {
@@ -150,6 +133,9 @@ func buildSpend(evs []events.Event, date string) Spend {
 		if byBead[label] > sp.Top.USD {
 			sp.Top = Share{label, byBead[label]}
 		}
+	}
+	if title := titles[sp.Top.Label]; title != "" {
+		sp.Top.Label += fmt.Sprintf(" %q", title)
 	}
 	return sp
 }
@@ -200,7 +186,14 @@ func BuildDigest(open []DigestBead, evs []events.Event, day, now time.Time) Dige
 	slices.SortStableFunc(d.Waiting, func(a, b Waiting) int { return a.Since.Compare(b.Since) })
 	slices.SortStableFunc(d.Stuck, func(a, b StuckBead) int { return a.Since.Compare(b.Since) })
 	date := day.Format("2006-01-02")
-	d.Spend = buildSpend(evs, date)
+	start := DayStart(day)
+	end := start.AddDate(0, 0, 1)
+	runs := UsageWindow(UsageRuns(evs), start, end)
+	d.Spend = buildSpend(runs)
+	d.Usage = TotalUsage(runs)
+	d.Models = GroupUsage(runs, "model")
+	d.Outcomes = DeliveryOutcomes(evs, start, end)
+	d.Checks = ImprovementChecks(evs, start, end)
 	for _, e := range evs {
 		if e.Time.Local().Format("2006-01-02") != date {
 			continue
@@ -338,6 +331,34 @@ func (d Digest) NumbersMarkdown() string {
 	}
 	fmt.Fprintf(&b, "- Runs: %d\n- Escalations: %d\n- Hand-ups to the advanced models: %d (open beads on them: %s)\n- Token cost: %s",
 		d.Runs, d.Escalations, d.HandUps, advanced, d.Spend.Line())
+	if u := d.Usage; u.Runs > 0 {
+		fmt.Fprintf(&b, "\n- Recorded tokens: %d input, %d output, %d cache reads, %d cache writes", u.Input, u.Output, u.CacheRead, u.CacheWrite)
+		fmt.Fprintf(&b, "\n- API equivalent: %d/%d runs fully priced, %d merges", u.Runs-u.Unknown, u.Runs, d.Outcomes.Merged)
+		if u.Estimated > 0 {
+			fmt.Fprintf(&b, ", $%.2f estimated within the total", u.Estimated)
+		}
+		if u.USD > 0 {
+			fmt.Fprintf(&b, ", %.1f%% of known cost on changes", 100*u.ReworkUSD/u.USD)
+			if d.Outcomes.Merged > 0 {
+				fmt.Fprintf(&b, ", $%.2f per merge in this window", u.USD/float64(d.Outcomes.Merged))
+			}
+		}
+		for _, m := range d.Models {
+			fmt.Fprintf(&b, "\n  - %s: %d runs, %d tokens", m.Label, m.Runs, m.Tokens())
+			if m.USD > 0 {
+				fmt.Fprintf(&b, ", $%.2f", m.USD)
+			}
+			if m.Unknown > 0 {
+				fmt.Fprintf(&b, ", %d incomplete", m.Unknown)
+			}
+		}
+	}
+	for _, check := range d.Checks {
+		fmt.Fprintf(&b, "\n- Improvement check: %s", check)
+	}
+	if o := d.Outcomes; o.Reviewed > 0 {
+		fmt.Fprintf(&b, "\n- Accepted on first review: %d/%d", o.Accepted, o.Reviewed)
+	}
 	return b.String()
 }
 
@@ -345,7 +366,7 @@ func (d Digest) NumbersMarkdown() string {
 // the bead that cost the most, what stopped runs cost, and the runs with no
 // cost to show.
 func (sp Spend) Line() string {
-	if sp.USD == 0 && sp.Unpriced == 0 && sp.NoPrice == 0 {
+	if sp.USD == 0 && sp.Unpriced == 0 && sp.NoPrice == 0 && sp.Missing == 0 {
 		return "none reported"
 	}
 	var parts []string
@@ -370,9 +391,15 @@ func (sp Spend) Line() string {
 	}
 	switch {
 	case sp.NoPrice == 1:
-		parts = append(parts, "1 run on a model that reports no cost")
+		parts = append(parts, "1 run without a known price")
 	case sp.NoPrice > 1:
-		parts = append(parts, fmt.Sprintf("%d runs on models that report no cost", sp.NoPrice))
+		parts = append(parts, fmt.Sprintf("%d runs without a known price", sp.NoPrice))
+	}
+	switch {
+	case sp.Missing == 1:
+		parts = append(parts, "1 run missing usage")
+	case sp.Missing > 1:
+		parts = append(parts, fmt.Sprintf("%d runs missing usage", sp.Missing))
 	}
 	return strings.Join(parts, ". ")
 }

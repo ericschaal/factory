@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { cost, dollars, duration, tokens } from "./usage";
   import Button from "./Button.svelte";
   import Chain from "./Chain.svelte";
   import Choices from "./Choices.svelte";
@@ -609,6 +610,34 @@
         {#if summary}<h4>Description</h4><div class="md">{@html markdown(summary)}</div>{/if}
         {#if d.acceptance}<h4>Acceptance</h4><div class="md">{@html markdown(d.acceptance)}</div>{/if}
         {#if d.design}<h4>Design</h4><div class="md">{@html markdown(d.design)}</div>{/if}
+      </details>
+    {/if}
+    {#if d.usage && d.runs?.length}
+      <details class="fold">
+        <summary>Usage <span class="count">{cost(d.usage)} · {duration(d.usage.seconds)}</span><Icon name="down" /></summary>
+        <p>{tokens(d.usage).toLocaleString()} recorded tokens · {plural(d.usage.runs, "run", "runs")} · {d.usage.unknown} incomplete</p>
+        <p>API equivalent includes estimates (≈). A + marks partial totals.</p>
+        <ol class="history">
+          {#each d.runs as run}
+            <li>
+              <strong>{run.stage} · {cost(run.total)} · {duration(run.total.seconds)}</strong>
+              <div>{new Date(run.time).toLocaleString()} · {run.outcome}</div>
+              {#each run.models as m}
+                <div>{m.model}{m.inferred ? " (inferred)" : ""} ·
+                  {#if m.cost_usd && !m.unpriced}{dollars(m.cost_usd)}
+                  {:else if m.estimated_usd != null}≈{dollars(m.estimated_usd)}
+                  {:else if m.cost_usd}{dollars(m.cost_usd)}+
+                  {:else}Unpriced{/if}
+                </div>
+                {#if tokens(m)}
+                  <div>{m.input ?? 0} in · {m.output ?? 0} out · {m.cache_read ?? 0} read · {m.cache_write ?? 0} written</div>
+                {:else}
+                  <div>Token counts unavailable</div>
+                {/if}
+              {/each}
+            </li>
+          {/each}
+        </ol>
       </details>
     {/if}
     {#if history.length || loadingHistory || commentsState === "failed"}

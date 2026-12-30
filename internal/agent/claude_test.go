@@ -200,6 +200,7 @@ func TestParseLogUsage(t *testing.T) {
 		want  agentrun.Usage
 	}{
 		{"one turn", []string{msgA1, turn1}, agentrun.Usage{CostUSD: 0.5, Input: 1, Output: 2, CacheRead: 30, CacheWrite: 4}},
+		{"no model breakdown", []string{msgA1, msgA2, empty}, agentrun.Usage{Input: 1, Output: 3, CacheRead: 100, CacheWrite: 10, Unpriced: true}},
 		{"repair turn adds its own use", []string{turn1, empty, turn2}, agentrun.Usage{CostUSD: 0.75, Input: 2, Output: 3, CacheRead: 40, CacheWrite: 6}},
 		{"stopped before any result", []string{msgA1, msgA2, msgB}, agentrun.Usage{Input: 3, Output: 8, CacheRead: 300, CacheWrite: 30, Unpriced: true}},
 		{"stopped after a result", []string{msgA1, turn1, msgB}, agentrun.Usage{CostUSD: 0.5, Input: 3, Output: 7, CacheRead: 230, CacheWrite: 24, Unpriced: true}},
@@ -216,6 +217,18 @@ func TestParseLogUsage(t *testing.T) {
 				t.Errorf("usage %+v, want %+v", r.Usage, tt.want)
 			}
 		})
+	}
+}
+
+func TestClaudeUsageByModel(t *testing.T) {
+	const log = `{"type":"assistant","message":{"id":"a","model":"author","usage":{"input_tokens":100}}}
+{"type":"result","model_usage_since_last_result":{"author":{"inputTokens":3,"costUSD":1},"helper":{"inputTokens":4,"costUSD":2}}}
+{"type":"assistant","message":{"id":"b","model":"helper","usage":{"output_tokens":5}}}`
+	var r agentrun.Result
+	parseClaudeLogFrom(strings.NewReader(log), 0, &r, time.Now())
+	if r.Usage.Tokens() != 12 || r.ByModel["author"].CostUSD != 1 || r.ByModel["author"].Unpriced ||
+		r.ByModel["helper"].Tokens() != 9 || !r.ByModel["helper"].Unpriced {
+		t.Fatal(r.ByModel)
 	}
 }
 

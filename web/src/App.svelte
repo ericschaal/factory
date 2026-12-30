@@ -24,6 +24,7 @@
   import Dependencies from "./Dependencies.svelte";
   import { dependencies, matchingGroups } from "./dependencies";
   import MergeLine from "./MergeLine.svelte";
+  import Usage from "./Usage.svelte";
   import { mergeLine } from "./mergeline";
   import CardAct from "./CardAct.svelte";
   import Panel from "./Panel.svelte";
@@ -729,6 +730,7 @@
     {/if}
     {#if key}
       <div class="header-right">
+        {#if page !== "usage"}
         <div class="search">
           <Icon name="search" size={18} />
           <input
@@ -751,6 +753,7 @@
             <kbd aria-hidden="true">/</kbd>
           {/if}
         </div>
+        {/if}
         <span class="live" class:on={live} role="status"><span class="dot"></span>{connectionLabel(live, connected)}</span>
       </div>
     {/if}
@@ -804,6 +807,9 @@
             <span class="sr">{mergeActions.length} {mergeActions.length === 1 ? "needs" : "need"} your attention</span>
           {/if}
         </Button>
+        <Button class="stage-btn" aria-pressed={page === "usage"} disabled={!view} onclick={() => setStage(null, "usage")}>
+          <Icon name="usage" />Usage
+        </Button>
       </div>
     </nav>
 
@@ -828,7 +834,9 @@
       <p class="sr" role="status">{resultCount} {resultCount === 1 ? "match" : "matches"} across all stages</p>
     {/if}
     <main class="board" class:insights={page} class:filtered={picked} class:clear={clear && !page} aria-busy={!view} tabindex="-1" bind:this={boardEl}>
-      {#if page === "dependencies"}
+      {#if page === "usage"}
+        <Usage repos={shown} />
+      {:else if page === "dependencies"}
         <div class="report">
           <div class="report-title">
             <h2><Icon name="dependencies" size={22} />Dependencies</h2>

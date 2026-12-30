@@ -2898,12 +2898,17 @@ func (h *harness) tap(m notify.Message, label string) string {
 func TestE2EUsageOnRunEnd(t *testing.T) {
 	h := newHarness(t, 1, true)
 	id := h.bead("Costed", "c.txt", "c\n")
+	board := BoardRepo(h.r)
+	if read, _ := board.Read(h.ctx); read.Usage == nil || read.Usage.All.Total.Runs != 0 {
+		t.Fatal("expected an empty usage report before launch")
+	}
 	play := h.be.script
 	h.be.script = func(s agent.Spec) script {
 		inner := play(s)
 		return func(ctx context.Context, s agent.Spec, killed <-chan struct{}) agentrun.Result {
 			res := inner(ctx, s, killed)
-			res.Usage = agentrun.Usage{CostUSD: 0.25, CacheRead: 100}
+			res.Record("main", agentrun.Usage{CostUSD: 0.2, CacheRead: 100})
+			res.Record("helper", agentrun.Usage{CostUSD: 0.05, Output: 10})
 			return res
 		}
 	}
@@ -2925,20 +2930,40 @@ func TestE2EUsageOnRunEnd(t *testing.T) {
 		switch {
 		case e.Event == events.RunEnded:
 			ended++
-			if e.Usage == nil || e.Usage.CostUSD != 0.25 {
+			if e.Usage == nil || e.Usage.CostUSD != 0.25 || e.Pricing == nil || len(e.Pricing.Models) != 2 || e.Mode == "" {
 				t.Errorf("%s %s: usage %+v, want $0.25", e.Event, e.Detail, e.Usage)
 			}
 		case e.Event == events.RunRetried && strings.Contains(e.Detail, "repair turn"):
 			repairs++
-			if e.Usage != nil {
+			if e.Usage != nil || e.Pricing != nil {
 				t.Errorf("%s %s: usage %+v, want none", e.Event, e.Detail, e.Usage)
 			}
-		case e.Usage != nil:
+		case e.Usage != nil || e.Pricing != nil:
 			t.Errorf("%s %s carries usage", e.Event, e.Detail)
 		}
 	}
 	if ended != 2 || repairs != 1 {
 		t.Errorf("%d run.ended and %d repair turns, want 2 and 1", ended, repairs)
+	}
+	read, _ := board.Read(h.ctx)
+	if read.Err != nil || read.Usage == nil || len(read.Beads) != 1 || read.Beads[0].Usage == nil {
+		t.Fatalf("board read %+v", read)
+	}
+	u := *read.Beads[0].Usage
+	if u.USD != .5 || u.Tokens() != 220 || u.Runs != 2 || read.Usage.All.Total.USD != u.USD {
+		t.Fatalf("board usage %+v", read.Usage)
+	}
+	detail, err := board.Bead(h.ctx, id, &read.Beads[0])
+	if err != nil || detail.Usage == nil || *detail.Usage != u || len(detail.Runs) != 2 ||
+		detail.Runs[0].Stage != "implement" || detail.Runs[1].Stage != "review" {
+		t.Fatalf("bead usage %+v, %v", detail.Runs, err)
+	}
+	// Put the entire exercise in one digest day even when it crosses midnight.
+	for i := range evs {
+		evs[i].Time = detail.Runs[0].Time
+	}
+	if dg := pipeline.BuildDigest(nil, evs, detail.Runs[0].Time.Local(), time.Now()); dg.Usage.USD != u.USD || dg.Usage.Tokens() != u.Tokens() {
+		t.Fatalf("digest usage %+v, want %+v", dg.Usage, u)
 	}
 }
 

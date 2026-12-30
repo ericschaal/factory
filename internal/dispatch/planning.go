@@ -119,8 +119,13 @@ const (
 func (d *Dispatcher) planningTurns(ctx context.Context, model string, spec agent.Spec,
 	accept func(raw []byte, session string) (done bool, err error)) (agentrun.Result, planningEnd, error) {
 	brief, restarted := spec, false
+	var last agentrun.Result
 	for turn := 0; ; turn++ {
 		res, err := d.planningTurn(ctx, model, spec)
+		// A repair that never started did not get to re-read the shared log.
+		if err != nil && res.Usage == (agentrun.Usage{}) {
+			res.Usage, res.ByModel, res.Model = last.Usage, last.ByModel, last.Model
+		}
 		if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
 			return res, planningKilled, nil
 		}
@@ -149,6 +154,7 @@ func (d *Dispatcher) planningTurns(ctx context.Context, model string, spec agent
 			}
 		}
 		repair := pipeline.NextRepair(res.SessionID, turn, err)
+		last = res
 		switch {
 		case repair.Prompt != "":
 			spec.Resume, spec.SessionID, spec.Skill, spec.Prompt = true, res.SessionID, "", repair.Prompt

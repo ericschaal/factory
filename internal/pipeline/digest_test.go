@@ -370,7 +370,7 @@ func TestUnplanned(t *testing.T) {
 
 func TestBuildSpend(t *testing.T) {
 	today := digestNow.Local()
-	date := today.Format("2006-01-02")
+	startOfDay := DayStart(today)
 	yesterday := today.Add(-24 * time.Hour)
 	usd := func(v float64) *agentrun.Usage { return &agentrun.Usage{CostUSD: v, CacheRead: 1} }
 	start := func(run, detail string, at time.Time) events.Event {
@@ -386,6 +386,10 @@ func TestBuildSpend(t *testing.T) {
 		line string
 	}{
 		{"nothing", nil, Spend{}, "none reported"},
+		{"missing counters", []events.Event{end("r", "b", "stopped", nil)}, Spend{Missing: 1}, "1 run missing usage"},
+		{"only partial", []events.Event{
+			end("r", "b", "interrupted", &agentrun.Usage{Input: 2, Unpriced: true}),
+		}, Spend{Unpriced: 1}, "1 stopped run reported no cost"},
 		{"by kind and bead", []events.Event{
 			start("r1", "implement-bead new", yesterday), end("r1", "a", "stage:ci after 9m", usd(1)),
 			start("r2", "review-pr review", today), end("r2", "a", "stage:changes after 3m", usd(2)),
@@ -410,13 +414,13 @@ func TestBuildSpend(t *testing.T) {
 			start("r2", "review-pr review", today), end("r2", "b", "stage:changes after 3m", &agentrun.Usage{Input: 9, NoPrice: true}),
 			start("r3", "implement-bead new", today), end("r3", "b", "interrupted: the dispatcher stopped while it ran", &agentrun.Usage{Input: 9, NoPrice: true}),
 		}, Spend{USD: 1, ByKind: []Share{{"new work", 1}}, Top: Share{`a "T a"`, 1}, NoPrice: 2},
-			`$1.00 at API prices (new work $1.00). Most on a "T a", $1.00. 2 runs on models that report no cost`},
+			`$1.00 at API prices (new work $1.00). Most on a "T a", $1.00. 2 runs without a known price`},
 		{"only runs with no price", []events.Event{
 			start("r1", "review-pr review", today), end("r1", "a", "stage:changes after 3m", &agentrun.Usage{Input: 9, NoPrice: true}),
-		}, Spend{NoPrice: 1}, `1 run on a model that reports no cost`},
+		}, Spend{NoPrice: 1}, `1 run without a known price`},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
-			got := buildSpend(tt.evs, date)
+			got := buildSpend(UsageWindow(UsageRuns(tt.evs), startOfDay, startOfDay.AddDate(0, 0, 1)))
 			if !reflect.DeepEqual(got, tt.want) {
 				t.Errorf("buildSpend = %+v, want %+v", got, tt.want)
 			}

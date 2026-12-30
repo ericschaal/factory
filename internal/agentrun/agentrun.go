@@ -73,9 +73,10 @@ type Result struct {
 	IsError    bool
 	// Err carries provider errors, log read errors and cleanup failures.
 	// Callers test it with errors.As and errors.Is.
-	Err    error
-	Killed bool  // stopped by Kill
-	Usage  Usage // what every turn in the log used
+	Err     error
+	Killed  bool             // stopped by Kill
+	Usage   Usage            // what every turn in the log used
+	ByModel map[string]Usage // provider model IDs before pricing
 }
 
 // ErrCleanup leaves the run's ownership record for another cleanup attempt.

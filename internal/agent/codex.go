@@ -364,11 +364,12 @@ func (c *Codex) Ask(ctx context.Context, q Query) (string, error) {
 }
 
 func (c *Codex) Probe(ctx context.Context, s Spec) error {
-	return probe(ctx, c, s.Model, 2*time.Minute)
+	return probe(ctx, c, s, 2*time.Minute)
 }
 
 // codexEvent is a line of codex exec --json.
 type codexEvent struct {
+	Model    string      `json:"model,omitempty"`
 	Type     string      `json:"type"`
 	ThreadID string      `json:"thread_id,omitempty"` // thread.started, threadTotalEvent, reviewUsageEvent
 	Message  string      `json:"message,omitempty"`   // error
@@ -495,7 +496,7 @@ func parseCodexLog(in io.Reader, r *agentrun.Result, now time.Time) {
 }
 
 func parseCodexLogFrom(in io.Reader, offset int64, r *agentrun.Result, now time.Time) {
-	l := codexLog{usage: map[string]codexUsage{}, before: map[string]codexUsage{}}
+	l := codexLog{usage: map[string]codexUsage{}}
 	err := scanRunLog(in, offset, func(ln []byte) {
 		var e codexEvent
 		if len(ln) == 0 || ln[0] != '{' || json.Unmarshal(ln, &e) != nil {
@@ -510,7 +511,6 @@ func parseCodexLogFrom(in io.Reader, offset int64, r *agentrun.Result, now time.
 		r.SessionID = ""
 	})
 
-	r.Usage = l.used()
 	r.IsError = l.failed != ""
 	r.Text, r.Structured = "", nil
 	switch {
@@ -548,34 +548,32 @@ type codexLog struct {
 	// since the last turn that completed: stderr lines and error events
 	since  []string
 	thread string
+	model  string
 	usage  map[string]codexUsage // a thread's last count
-	before map[string]codexUsage // a thread's total before this log
 }
 
 func (l *codexLog) event(e codexEvent, r *agentrun.Result) {
 	switch e.Type {
 	case "thread.started":
 		l.text, l.failed, l.turned = "", "", false
-		l.thread = e.ThreadID
+		l.thread, l.model = e.ThreadID, e.Model
 		r.SessionID = l.thread
 	case "turn.started":
 		l.text, l.failed, l.turned = "", "", false
+		l.model = cmp.Or(e.Model, l.model)
 	case "item.completed":
 		if e.Item != nil && e.Item.Type == "agent_message" {
 			l.text = e.Item.Text
 		}
 	case "turn.completed":
 		l.turned, l.since = true, nil
-		if e.Usage != nil {
-			l.usage[l.thread] = *e.Usage
-		}
+		l.model = cmp.Or(e.Model, l.model)
+		l.recordUsage(r, l.thread, l.model, e.Usage)
 	case reviewUsageEvent:
-		if e.Usage != nil {
-			l.usage[e.ThreadID] = *e.Usage
-		}
+		l.recordUsage(r, e.ThreadID, e.Model, e.Usage)
 	case threadTotalEvent:
-		if _, ok := l.before[e.ThreadID]; !ok && e.Usage != nil {
-			l.before[e.ThreadID] = *e.Usage
+		if _, ok := l.usage[e.ThreadID]; !ok && e.Usage != nil {
+			l.usage[e.ThreadID] = *e.Usage
 		}
 	case "turn.failed":
 		l.turned, l.failed = true, "the turn failed"
@@ -590,18 +588,23 @@ func (l *codexLog) event(e codexEvent, r *agentrun.Result) {
 	}
 }
 
-// used is what the log's own turns used.
-func (l *codexLog) used() agentrun.Usage {
-	var u agentrun.Usage
-	for id, t := range l.usage {
-		b := l.before[id]
-		u.Input += t.Input - t.Cached - (b.Input - b.Cached)
-		u.CacheRead += t.Cached - b.Cached
-		u.CacheWrite += t.CacheWrite - b.CacheWrite
-		u.Output += t.Output - b.Output
+// A resumed thread reports cumulative counters, including prior runs.
+func (l *codexLog) recordUsage(r *agentrun.Result, id, model string, t *codexUsage) {
+	if t == nil {
+		return
 	}
-	u.NoPrice = u != (agentrun.Usage{})
-	return u
+	b := l.usage[id]
+	l.usage[id] = *t
+	u := agentrun.Usage{
+		Input:      t.Input - t.Cached - (b.Input - b.Cached),
+		CacheRead:  t.Cached - b.Cached,
+		CacheWrite: t.CacheWrite - b.CacheWrite,
+		Output:     t.Output - b.Output,
+	}
+	if u != (agentrun.Usage{}) {
+		u.NoPrice = true
+		r.Record(model, u)
+	}
 }
 
 // typedResult is a final message that is a JSON object, with its null

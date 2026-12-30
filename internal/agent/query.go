@@ -18,6 +18,8 @@ import (
 // Query is a single prompt with no session to resume, workspace to mount
 // or extra tools to grant.
 type Query struct {
+	// Meter receives the parsed counters even when the answer is unusable.
+	Meter              *agentrun.Result
 	Dir, Model, Effort string
 	Prompt             string
 	JSONSchema         string // empty asks for plain text
@@ -35,6 +37,9 @@ func (q Query) run(ctx context.Context, cmd *exec.Cmd, name string, parse func(i
 	out, err := cmd.CombinedOutput()
 	var r agentrun.Result
 	parse(bytes.NewReader(out), &r)
+	if q.Meter != nil {
+		*q.Meter = agentrun.Result{Usage: r.Usage, ByModel: r.ByModel, Model: r.Model}
+	}
 	if err != nil || r.Err != nil || r.IsError {
 		err = errors.Join(ctx.Err(), err, r.Err)
 		switch {
@@ -60,7 +65,7 @@ func (q Query) run(ctx context.Context, cmd *exec.Cmd, name string, parse func(i
 }
 
 // probe asks only providers without a cheaper quota endpoint.
-func probe(ctx context.Context, b Backend, model string, timeout time.Duration) error {
+func probe(ctx context.Context, b Backend, spec Spec, timeout time.Duration) error {
 	ctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 	dir, err := os.MkdirTemp("", "factory-probe-")
@@ -68,6 +73,6 @@ func probe(ctx context.Context, b Backend, model string, timeout time.Duration) 
 		return err
 	}
 	defer os.RemoveAll(dir)
-	_, err = b.Ask(ctx, Query{Dir: dir, Model: model, Prompt: "Reply with OK."})
+	_, err = b.Ask(ctx, Query{Dir: dir, Model: spec.Model, Meter: spec.Meter, Prompt: "Reply with OK."})
 	return err
 }

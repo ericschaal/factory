@@ -88,7 +88,17 @@ const (
 	AuditStarted    = "audit.started"  // a code audit started
 	AuditEnded      = "audit.ended"    // it ended; Detail is the commit it read, or why it failed
 	RetroStarted    = "retro.started"  // the daily retro asked its model, logged in the factory's repo
-	BugEscaped      = "bug.escaped"    // a filed bug traced to a PR the factory merged; Link is that PR, Detail the commit
+	RetroEnded      = "retro.ended"
+	DigestStarted   = "digest.started"
+	DigestEnded     = "digest.ended"
+	PlanStarted     = "plan.started"
+	PlanEnded       = "plan.ended"
+	ProbeStarted    = "probe.started"
+	ProbeEnded      = "probe.ended"
+	BugEscaped      = "bug.escaped" // a filed bug traced to a PR the factory merged; Link is that PR, Detail the commit
+
+	ImprovementDeployed = "improvement.deployed"
+	ImprovementChecked  = "improvement.checked"
 )
 
 // Event is one line of the log.
@@ -103,12 +113,25 @@ type Event struct {
 	Text  string `json:"text,omitempty"`
 	Link  string `json:"link,omitempty"`
 	Run   string `json:"run,omitempty"`
+	Mode  string `json:"mode,omitempty"`
 	Model string `json:"model,omitempty"`
 	// Usage is what the run used, on the one event that ends it.
-	Usage *agentrun.Usage `json:"usage,omitempty"`
+	Usage   *agentrun.Usage   `json:"usage,omitempty"`
+	Pricing *agentrun.Pricing `json:"pricing,omitempty"`
 	// Version is the factory build that wrote the event (Build), so friction
 	// can be traced to the revision that caused it.
 	Version string `json:"version,omitempty"`
+}
+
+// Measure records a result without keeping the agent's output in the journal.
+func (e *Event) Measure(model string, res agentrun.Result) {
+	e.Model = model
+	e.Usage = nil
+	e.Pricing = res.Price(model)
+	if e.Pricing != nil {
+		u := res.Usage
+		e.Usage = &u
+	}
 }
 
 // Build is this binary's factory revision: the commit it was built from,
@@ -275,6 +298,9 @@ func (l *Log) append(e Event) error {
 		e.Time = l.now()
 	}
 	e.Repo = l.repo
+	if e.Usage == nil {
+		e.Pricing = nil
+	}
 	if e.Version == "" {
 		e.Version = Build
 	}

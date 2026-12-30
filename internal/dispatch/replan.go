@@ -119,9 +119,7 @@ func (d *Dispatcher) replan(ctx context.Context, r *Repo, run, ws, bead, model s
 	failure, res := d.replanRound(ctx, r, run, ws, bead, model)
 	d.removePlanningWS(ctx, r, ws)
 	ev := events.Event{Bead: bead, Event: events.ReplanEnded, Run: run, Detail: "replanned"}
-	if res.Usage != (agentrun.Usage{}) {
-		ev.Usage = &res.Usage
-	}
+	ev.Measure(model, res)
 	var limit *agentrun.LimitError
 	if errors.As(res.Err, &limit) {
 		// It stays marked, and starts again once the limit ends.

@@ -1,5 +1,6 @@
 <script module lang="ts">
   const paths = {
+    usage: "M3 3v18h18M8 16v-5m5 5V5m5 11V8",
     overview: "M3 4h7v7H3z M14 4h7v7h-7z M3 15h7v5H3z M14 15h7v5h-7z",
     "needs-you": "M3 13 6 5h12l3 8v6H3z M3 13h5l2 3h4l2-3h5",
     shaping: "m4 15 11-11a2 2 0 0 1 3 0l2 2a2 2 0 0 1 0 3L9 20l-6 1z M14 5l5 5 M4 15l5 5",

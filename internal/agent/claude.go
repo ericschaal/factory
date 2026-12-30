@@ -60,6 +60,9 @@ func (c *Claude) InteractiveArgs(s Spec) ([]string, error) {
 	}
 	args := []string{"--model", s.Model, "--restricted", "--strict-mcp-config", "--permission-mode", "auto",
 		"--tools", strings.Join(tools, ",")}
+	if s.SessionID != "" {
+		args = append(args, "--session-id", s.SessionID)
+	}
 	if s.Effort != "" {
 		args = append(args, "--effort", s.Effort)
 	}
@@ -247,7 +250,7 @@ func (c *Claude) Start(ctx context.Context, s Spec) (Run, error) {
 		return nil, err
 	}
 	if !s.Resume && s.SessionID == "" {
-		s.SessionID = newSessionID()
+		s.SessionID = NewSessionID()
 	}
 	if in {
 		s.SystemPrompt = strings.TrimSpace(s.SystemPrompt + "\n\n" + ContainerNote)
@@ -334,11 +337,11 @@ func (c *Claude) Ask(ctx context.Context, q Query) (string, error) {
 }
 
 func (c *Claude) Probe(ctx context.Context, s Spec) error {
-	return probe(ctx, c, s.Model, time.Minute)
+	return probe(ctx, c, s, time.Minute)
 }
 
-// newSessionID is a random UUID, the form Claude Code takes for a session id.
-func newSessionID() string {
+// NewSessionID is a random UUID, the form Claude Code takes for a session id.
+func NewSessionID() string {
 	b := make([]byte, 16)
 	_, _ = rand.Read(b)
 	b[6] = b[6]&0x0f | 0x40
@@ -363,10 +366,7 @@ type resultLine struct {
 	// holds the earlier runs of the session too.
 	Since map[string]modelUsage `json:"model_usage_since_last_result"`
 	// Message is an assistant line's message: its id and token usage.
-	Message *struct {
-		ID    string       `json:"id"`
-		Usage messageUsage `json:"usage"`
-	} `json:"message"`
+	Message *assistantMessage `json:"message"`
 	// APIErrorType is "rate_limit_error" when a usage or rate limit ended
 	// the run; the result text is then only a human line whose wording moves.
 	APIErrorType  string       `json:"api_error_type"`
@@ -386,6 +386,12 @@ type modelUsage struct {
 	CostUSD                  float64 `json:"costUSD"`
 }
 
+type assistantMessage struct {
+	ID    string       `json:"id"`
+	Model string       `json:"model"`
+	Usage messageUsage `json:"usage"`
+}
+
 type messageUsage struct {
 	InputTokens              int64 `json:"input_tokens"`
 	OutputTokens             int64 `json:"output_tokens"`
@@ -393,12 +399,11 @@ type messageUsage struct {
 	CacheCreationInputTokens int64 `json:"cache_creation_input_tokens"`
 }
 
-// addTokens adds a message's or a model's token counts to u.
-func addTokens(u *agentrun.Usage, input, output, cacheRead, cacheWrite int64) {
-	u.Input += input
-	u.Output += output
-	u.CacheRead += cacheRead
-	u.CacheWrite += cacheWrite
+func (m assistantMessage) tokens() agentrun.Usage {
+	return agentrun.Usage{
+		Input: m.Usage.InputTokens, Output: m.Usage.OutputTokens,
+		CacheRead: m.Usage.CacheReadInputTokens, CacheWrite: m.Usage.CacheCreationInputTokens,
+	}
 }
 
 // claudeLog is what parseLog has read of a stream-json log so far.
@@ -412,7 +417,7 @@ type claudeLog struct {
 	open bool
 	// The assistant messages since the last result, by id: a turn that was
 	// stopped leaves only these.
-	unreported map[string]messageUsage
+	unreported map[string]assistantMessage
 }
 
 // parseLog reads a run's stream-json log and fills in the result fields.
@@ -427,20 +432,13 @@ func parseLog(path string, r *agentrun.Result, now time.Time) {
 }
 
 func parseClaudeLogFrom(in io.Reader, offset int64, r *agentrun.Result, now time.Time) {
-	l := claudeLog{unreported: map[string]messageUsage{}}
-	flushMessages := func() {
-		for _, m := range l.unreported {
-			r.Usage.Unpriced = true
-			addTokens(&r.Usage, m.InputTokens, m.OutputTokens, m.CacheReadInputTokens, m.CacheCreationInputTokens)
-		}
-		clear(l.unreported)
-	}
+	l := claudeLog{unreported: map[string]assistantMessage{}}
 	err := scanRunLog(in, offset, func(line []byte) { l.line(line, r) }, func() {
-		flushMessages()
+		l.flushMessages(r)
 		r.SessionID = ""
 		l.last, l.before, l.plain, l.open, l.rateLimit = nil, nil, nil, false, nil
 	})
-	flushMessages()
+	l.flushMessages(r)
 	// A resumed turn that is still open has no final result of its own.
 	final := l.last
 	if l.open {
@@ -497,8 +495,8 @@ func (l *claudeLog) event(rl *resultLine, r *agentrun.Result) {
 	switch {
 	case rl.Type == "result":
 		l.result(rl, r)
-	case rl.Type == "assistant" && rl.Message != nil:
-		l.unreported[rl.Message.ID] = rl.Message.Usage
+	case rl.Type == "assistant" && rl.Message != nil && rl.Message.ID != "":
+		l.unreported[rl.Message.ID] = *rl.Message
 	case rl.Type == "system" && rl.Subtype == "init":
 		l.init(rl, r)
 	case rl.Type == "rate_limit_event" && rl.RateLimitInfo != nil:
@@ -506,13 +504,30 @@ func (l *claudeLog) event(rl *resultLine, r *agentrun.Result) {
 	}
 }
 
+func (l *claudeLog) flushMessages(r *agentrun.Result) {
+	for _, m := range l.unreported {
+		u := m.tokens()
+		if u != (agentrun.Usage{}) {
+			u.Unpriced = true
+			r.Record(m.Model, u)
+		}
+	}
+	clear(l.unreported)
+}
+
 // result ends a turn, and adds what it used to r.
 func (l *claudeLog) result(rl *resultLine, r *agentrun.Result) {
 	l.last, l.open = rl, false
 	l.before, l.plain = l.plain, nil
-	for _, m := range rl.Since {
-		r.Usage.CostUSD += m.CostUSD
-		addTokens(&r.Usage, m.InputTokens, m.OutputTokens, m.CacheReadInputTokens, m.CacheCreationInputTokens)
+	if len(rl.Since) == 0 {
+		l.flushMessages(r)
+		return
+	}
+	for model, m := range rl.Since {
+		r.Record(model, agentrun.Usage{
+			Input: m.InputTokens, Output: m.OutputTokens, CostUSD: m.CostUSD,
+			CacheRead: m.CacheReadInputTokens, CacheWrite: m.CacheCreationInputTokens,
+		})
 	}
 	clear(l.unreported)
 }

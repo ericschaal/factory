@@ -213,6 +213,7 @@ func (s *Server) posted(h http.HandlerFunc) http.HandlerFunc {
 // Beads is one read of a repo's beads on the board, or why they could not
 // be read.
 type Beads struct {
+	Usage *pipeline.UsageReport
 	Beads []pipeline.BoardBead
 	Err   error
 	// Line is the merge line as the dispatcher last saved it; nil: none.
@@ -234,6 +235,7 @@ type Goals struct {
 // why they could not be read. Idle are the ids of the goals the lead is
 // asked whether they are done (Snapshot.Idle).
 type RepoBeads struct {
+	Usage *pipeline.UsageReport  `json:"usage,omitempty"`
 	Name  string                 `json:"name"`
 	Read  uint64                 `json:"read"`
 	Goals []Goal                 `json:"goals"`
@@ -255,7 +257,7 @@ type Goal struct {
 // could not be read it takes from last, the repo as it was last read, and
 // says why; the goals are last's, and so is why they could not be read.
 func withBeads(name string, version uint64, b Beads, last RepoBeads) RepoBeads {
-	rb := RepoBeads{Name: name, Read: version, Goals: last.Goals, Idle: last.Idle, Beads: b.Beads, Line: b.Line,
+	rb := RepoBeads{Name: name, Read: version, Usage: b.Usage, Goals: last.Goals, Idle: last.Idle, Beads: b.Beads, Line: b.Line,
 		beadsErr: b.Err, goalsErr: last.goalsErr}
 	if b.Err != nil {
 		rb.Beads = last.Beads

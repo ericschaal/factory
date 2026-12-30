@@ -223,6 +223,21 @@ func TestParseCodexLog(t *testing.T) {
 	}
 }
 
+func TestCodexUsageByModel(t *testing.T) {
+	const log = `{"type":"factory.thread_total","thread_id":"a","usage":{"input_tokens":30,"cached_input_tokens":10}}
+{"type":"thread.started","thread_id":"a","model":"first"}
+{"type":"turn.completed","usage":{"input_tokens":50,"cached_input_tokens":20,"output_tokens":3}}
+{"type":"turn.completed","model":"next","usage":{"input_tokens":80,"cached_input_tokens":21,"output_tokens":7}}
+{"type":"turn.completed","usage":{"input_tokens":80,"cached_input_tokens":21,"output_tokens":7}}
+{"type":"factory.review_usage","thread_id":"b","usage":{"input_tokens":10}}`
+	var r agentrun.Result
+	parseCodexLog(strings.NewReader(log), &r, time.Now())
+	if r.Usage.Tokens() != 67 || r.ByModel["first"].Input != 10 || r.ByModel["next"].CacheRead != 1 ||
+		r.ByModel["next"].Output != 4 || r.ByModel[""].Input != 10 {
+		t.Fatal(r.ByModel)
+	}
+}
+
 // A run resuming a thread writes the thread's total from the other runs'
 // logs in its own log, before its turns; a thread they lack gets none.
 func TestMarkThreadTotal(t *testing.T) {
@@ -569,6 +584,11 @@ func TestCodexAsk(t *testing.T) {
 		t.Fatalf("Ask with a schema = %q, %v", got, err)
 	}
 	t.Setenv("FAKE_CODEX", "refused.jsonl")
+	var meter agentrun.Result
+	_, err := c.Ask(t.Context(), Query{Dir: dir, Model: "m", Prompt: "hi", JSONSchema: `{"type":"object"}`, Meter: &meter})
+	if err == nil || meter.Usage.Tokens() != 360 || meter.Text != "" || meter.Structured != nil {
+		t.Fatalf("invalid structured answer: meter %+v, error %v", meter, err)
+	}
 	if got, err := c.Ask(t.Context(), Query{Dir: dir, Model: "gpt-5.5-codex", Prompt: "hi"}); err != nil || got != "done" {
 		t.Fatalf("Ask = %q, %v", got, err)
 	}

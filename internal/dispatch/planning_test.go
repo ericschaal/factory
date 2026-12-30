@@ -145,6 +145,23 @@ func TestPlanningRestartsWithBriefAfterLosingSession(t *testing.T) {
 	}
 }
 
+func TestPlanningRepairStartFailureKeepsUsage(t *testing.T) {
+	t.Parallel()
+	be := planningStartFunc{start: func(_ context.Context, spec agent.Spec) (agent.Run, error) {
+		if spec.Resume {
+			return nil, errors.New("repair could not start")
+		}
+		res := agentrun.Result{SessionID: "s"}
+		res.Record("actual", agentrun.Usage{Input: 30, NoPrice: true})
+		return completionRun{result: res}, nil
+	}}
+	d := New(&config.Global{}, nil, map[string]agent.Backend{"codex": be}, nil, nil)
+	res, end, err := d.planningTurns(t.Context(), "codex:model", agent.Spec{}, nil)
+	if end != planningStartErr || err == nil || res.Usage.Input != 30 || res.ByModel["actual"].Input != 30 {
+		t.Fatalf("end %d, result %+v, error %v", end, res, err)
+	}
+}
+
 func TestPlanningTurns(t *testing.T) {
 	rawOK := json.RawMessage(`{"ok":true}`)
 	rawBad := json.RawMessage(`{"ok":false}`)
