@@ -368,9 +368,9 @@ func CancelReplan(ctx context.Context, r *Repo, id string) (string, error) {
 	if err != nil {
 		return "", fmt.Errorf("%s: %w", id, err)
 	}
-	u.IfStatus, u.State = b.Status, s
+	u.IfStatus, u.IfRevision, u.State = b.Status, b.Revision, s
 	if err := r.BD.Update(ctx, id, "", u); errors.Is(err, beads.ErrGuard) {
-		return "", fmt.Errorf("%s changed meanwhile; nothing was done, look again", id)
+		return "", fmt.Errorf("%s: %w; nothing was done, look again", id, pipeline.ErrStale)
 	} else if err != nil {
 		return "", err
 	}
