@@ -404,25 +404,6 @@ func (d *Dispatcher) start(ctx context.Context, model string, spec agent.Spec) (
 	return b.Start(ctx, spec)
 }
 
-func (d *Dispatcher) send(ctx context.Context, m notify.Message) {
-	if err := d.Notifier.Send(ctx, m); err != nil {
-		d.logf("notify: %v", err)
-	}
-}
-
-// noticeOnce logs ev once and sends n only the first time.
-func (d *Dispatcher) noticeOnce(ctx context.Context, r *Repo, ev events.Event, n notify.Notice) bool {
-	added, err := r.Log.Once(ev)
-	if err != nil {
-		d.logf("%s %s: record %s: %v", r.Name, ev.Bead, ev.Event, err)
-		return false
-	}
-	if added {
-		d.send(ctx, n.Message())
-	}
-	return true
-}
-
 func newID(prefix string, now time.Time) string {
 	b := make([]byte, 3)
 	_, _ = rand.Read(b)

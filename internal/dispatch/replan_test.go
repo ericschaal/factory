@@ -259,6 +259,13 @@ func TestE2EReplan(t *testing.T) {
 		if b := h.show(id); !b.Has(beads.DropRequested) || b.Has(beads.Replan) {
 			t.Errorf("closed by answer: labels %v", b.Labels)
 		}
+		notes, err := h.bd.Comments(h.ctx, id)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !slices.ContainsFunc(notes, func(n beads.Note) bool { return n.Text == "The lead closed it: Close it" }) {
+			t.Errorf("closed by answer: comments %+v, want the lead's close", notes)
+		}
 		h.tick()
 		h.assertClosed(h.show(id))
 		closed, err := board.Bead(h.ctx, id, nil)

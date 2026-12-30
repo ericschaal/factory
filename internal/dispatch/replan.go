@@ -31,6 +31,11 @@ import (
 // to be planned. An answer that sets the bead for later or closes it does that instead,
 // with no planner round (pipeline.PlanSend). It says what happens next.
 func RequestReplan(ctx context.Context, r *Repo, id, seen string, answers []pipeline.LeadAnswer, note string) (string, error) {
+	unlock, err := r.lockBacklog(ctx) // from the read through the guarded write
+	if err != nil {
+		return "", err
+	}
+	defer unlock()
 	b, err := r.BD.Show(ctx, id)
 	if err != nil {
 		return "", err
@@ -55,8 +60,12 @@ func RequestReplan(ctx context.Context, r *Repo, id, seen string, answers []pipe
 	}
 	switch send.Then {
 	case contract.ThenClose:
+		out, err := Drop(ctx, r, id, seen)
+		if err != nil {
+			return "", err
+		}
 		_ = r.BD.Comment(ctx, id, "", "The lead closed it: "+send.Why)
-		return Drop(ctx, r, id, "")
+		return out, nil
 	case contract.ThenPark:
 		return setAside(ctx, r, b, s, "The lead set it for later: "+send.Why)
 	}
@@ -65,10 +74,10 @@ func RequestReplan(ctx context.Context, r *Repo, id, seen string, answers []pipe
 	if err != nil {
 		return "", fmt.Errorf("%s: %w", id, err)
 	}
-	u.IfAssignee, u.IfStatus = beads.Ptr(""), b.Status
+	u.IfAssignee, u.IfStatus, u.IfRevision = beads.Ptr(""), b.Status, b.Revision
 	u.State = pipeline.Step(s, pipeline.Event{At: time.Now(), Answer: text, Replan: true})
 	if err := r.BD.Update(ctx, id, "", u); errors.Is(err, beads.ErrGuard) {
-		return "", fmt.Errorf("%s changed while sending; nothing was sent, look again", id)
+		return "", fmt.Errorf("%s: %w; nothing was sent, look again", id, pipeline.ErrStale)
 	} else if err != nil {
 		return "", err
 	}
@@ -273,9 +282,9 @@ func setAside(ctx context.Context, r *Repo, b *beads.Bead, s pipeline.State, why
 	if err != nil {
 		return "", fmt.Errorf("%s: %w", b.ID, err)
 	}
-	u.IfAssignee, u.IfStatus, u.State = beads.Ptr(""), b.Status, s
+	u.IfAssignee, u.IfStatus, u.IfRevision, u.State = beads.Ptr(""), b.Status, b.Revision, s
 	if err := r.BD.Update(ctx, b.ID, "", u); errors.Is(err, beads.ErrGuard) {
-		return "", fmt.Errorf("%s changed meanwhile; nothing was done, look again", b.ID)
+		return "", fmt.Errorf("%s: %w; nothing was done, look again", b.ID, pipeline.ErrStale)
 	} else if err != nil {
 		return "", err
 	}
@@ -313,6 +322,11 @@ func migrateLater(ctx context.Context, r *Repo) (int, error) {
 // "" skips that check, for factory later): it waits in Later until they
 // queue it or send it to the planner.
 func Later(ctx context.Context, r *Repo, id, seen string) (string, error) {
+	unlock, err := r.lockBacklog(ctx) // from the read through the guarded write
+	if err != nil {
+		return "", err
+	}
+	defer unlock()
 	b, err := r.BD.Show(ctx, id)
 	if err != nil {
 		return "", err
@@ -354,9 +368,9 @@ func CancelReplan(ctx context.Context, r *Repo, id string) (string, error) {
 	if err != nil {
 		return "", fmt.Errorf("%s: %w", id, err)
 	}
-	u.IfStatus, u.State = b.Status, s
+	u.IfStatus, u.IfRevision, u.State = b.Status, b.Revision, s
 	if err := r.BD.Update(ctx, id, "", u); errors.Is(err, beads.ErrGuard) {
-		return "", fmt.Errorf("%s changed meanwhile; nothing was done, look again", id)
+		return "", fmt.Errorf("%s: %w; nothing was done, look again", id, pipeline.ErrStale)
 	} else if err != nil {
 		return "", err
 	}

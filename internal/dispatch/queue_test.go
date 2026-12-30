@@ -1,6 +1,7 @@
 package dispatch
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"os"
@@ -288,6 +289,40 @@ func TestE2EApproveNothingYet(t *testing.T) {
 			}
 			if b := h.show(id); b.Has(beadtype.ApprovedLabel("security")) {
 				t.Errorf("approved: %v", b.Labels)
+			}
+		})
+	}
+}
+
+// The lead's Not now and Send to planner on a bead a change holds wait for
+// the change, and then refuse the bead the change rewrote (factory-duck).
+func TestE2ELaterAndReplanWaitForAChange(t *testing.T) {
+	for _, tt := range []struct {
+		name string
+		act  func(ctx context.Context, r *Repo, id, seen string) (string, error)
+	}{
+		{"later", Later},
+		{"send to planner", func(ctx context.Context, r *Repo, id, seen string) (string, error) {
+			return RequestReplan(ctx, r, id, seen, nil, "")
+		}},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			h := newHarness(t, 0, true)
+			ids, err := h.apply(contract.Plan{Beads: []contract.PlannedBead{readyBead("a", "Moved while changed")}})
+			if err != nil {
+				t.Fatal(err)
+			}
+			id := ids["Moved while changed"]
+			before := h.show(id)
+			err = h.overlapChange(id, func() error {
+				_, err := tt.act(h.ctx, h.r, id, pipeline.Hash(before))
+				return err
+			})
+			if !errors.Is(err, pipeline.ErrStale) {
+				t.Errorf("action on the old spec: %v, want it refused as stale", err)
+			}
+			if b := h.show(id); b.Status != before.Status || b.Has(beads.Replan) || b.Design != "y.go. Out of scope: the rest." {
+				t.Errorf("after the change: status %s, labels %v, design %q; want the change's bead, not moved", b.Status, b.Labels, b.Design)
 			}
 		})
 	}
