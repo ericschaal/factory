@@ -12,7 +12,6 @@ import (
 	"io"
 	"maps"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"regexp"
 	"slices"
@@ -39,11 +38,6 @@ func (c *Codex) bin() string {
 		return c.Bin
 	}
 	return "codex"
-}
-
-// Interactive is unsupported: the factory starts codex only headless.
-func (c *Codex) Interactive(Spec) (*exec.Cmd, error) {
-	return nil, errors.ErrUnsupported
 }
 
 // Args builds the command line of a confined run of s sent prompt, with the

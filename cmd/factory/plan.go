@@ -181,6 +181,10 @@ func runOwner(cmd *exec.Cmd) (terminated bool, err error) {
 	}
 }
 
+type interactiveBackend interface {
+	Interactive(agent.Spec) (*exec.Cmd, error)
+}
+
 // ownerCommand is the interactive session on the first model of list, the
 // pinned ids of models.plan, that no limit in paused stops and whose
 // provider has one, with s the session for the pinned id and the provider's
@@ -198,11 +202,12 @@ func ownerCommand(backends map[string]agent.Backend, list []string, paused map[s
 			skipped = append(skipped, fmt.Sprintf("this build has no %q provider for %s", provider, id))
 			continue
 		}
-		cmd, err := be.Interactive(s(id, model))
-		if errors.Is(err, errors.ErrUnsupported) {
+		live, ok := be.(interactiveBackend)
+		if !ok {
 			skipped = append(skipped, provider+" has no interactive session")
 			continue
 		}
+		cmd, err := live.Interactive(s(id, model))
 		return cmd, id, err
 	}
 	return nil, "", fmt.Errorf("models.plan has no model factory plan can start now: %s", strings.Join(skipped, "; "))

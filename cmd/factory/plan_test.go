@@ -29,6 +29,14 @@ func TestPlanPromptAlwaysStartsTheSkill(t *testing.T) {
 	}
 }
 
+func TestInteractiveBackends(t *testing.T) {
+	for name, backend := range agent.Backends() {
+		if _, ok := backend.(interactiveBackend); ok != (name == "claude") {
+			t.Errorf("%s interactive support = %v", name, ok)
+		}
+	}
+}
+
 // factory plan starts the interactive session of models.plan's first model
 // that no limit stops and whose provider has one, with the provider's own
 // model id, and says in one line when there is none.
