@@ -24,7 +24,7 @@ func (d *Dispatcher) observeMain(ctx context.Context, r *Repo) (github.CI, time.
 	if err != nil {
 		d.logf("%s: checks on %s: %v", r.Name, branch, err)
 		day := d.Now().Format("2006-01-02")
-		detail := oneLine(err.Error(), 160)
+		detail := pipeline.OneLine(err.Error(), 160)
 		d.noticeOnce(ctx, r,
 			events.Event{Event: events.MainUnreadable, Detail: detail + " (" + day + ")"},
 			notify.Notice{Kind: notify.Failed,

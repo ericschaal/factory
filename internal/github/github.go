@@ -451,7 +451,9 @@ func (c *Client) BranchRules(ctx context.Context, branch string) (*Rules, error)
 		return nil, err
 	}
 	for _, rule := range rules {
-		acc.applyRule(rule)
+		if err := acc.applyRule(rule); err != nil {
+			return nil, err
+		}
 	}
 
 	// 404 means the branch has no classic protection.
@@ -491,15 +493,27 @@ type ruleSet struct {
 	mergeQueue bool
 }
 
-func (a *ruleSet) applyRule(rule rulesetRule) {
+func decodeRuleParameters(rule rulesetRule, dst any) error {
+	if len(rule.Parameters) == 0 {
+		return nil
+	}
+	if err := json.Unmarshal(rule.Parameters, dst); err != nil {
+		return fmt.Errorf("github: decode %s rule parameters: %w", rule.Type, err)
+	}
+	return nil
+}
+
+func (a *ruleSet) applyRule(rule rulesetRule) error {
 	switch rule.Type {
 	case "pull_request":
 		var p struct {
 			Allowed []string `json:"allowed_merge_methods"`
 		}
-		_ = json.Unmarshal(rule.Parameters, &p)
+		if err := decodeRuleParameters(rule, &p); err != nil {
+			return err
+		}
 		if len(p.Allowed) == 0 {
-			return
+			return nil
 		}
 		for m := range a.allowed {
 			a.allowed[m] = a.allowed[m] && slices.Contains(p.Allowed, m)
@@ -513,7 +527,9 @@ func (a *ruleSet) applyRule(rule rulesetRule) {
 				Context string `json:"context"`
 			} `json:"required_status_checks"`
 		}
-		_ = json.Unmarshal(rule.Parameters, &p)
+		if err := decodeRuleParameters(rule, &p); err != nil {
+			return err
+		}
 		a.strict = a.strict || p.Strict
 		for _, ch := range p.Checks {
 			a.checks[ch.Context] = true
@@ -521,6 +537,7 @@ func (a *ruleSet) applyRule(rule rulesetRule) {
 	case "merge_queue":
 		a.mergeQueue = true
 	}
+	return nil
 }
 
 func (a *ruleSet) applyProtection(p protection) {
