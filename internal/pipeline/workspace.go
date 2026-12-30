@@ -97,6 +97,9 @@ const (
 	WorkspaceReview   = "review."
 	WorkspaceProbe    = "probe."
 	WorkspacePlanning = "refine" // value kept so existing workspaces are still recognised and swept
+	// WorkspaceSession is the live plan session's: no dispatcher's, so not
+	// one of workspaceKind's, and removed by the next session.
+	WorkspaceSession = "plan"
 )
 
 // workspaceKind reports whether rest, an id with its repo's prefix cut off,

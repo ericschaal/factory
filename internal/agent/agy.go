@@ -256,7 +256,7 @@ func (a *Agy) startIn(ctx context.Context, s Spec, exited func(string, *agentrun
 		return nil, err
 	}
 	c := s.Container
-	return startIn(ctx, s, agyCmd(s, prompt), agyVars, agyHome(c), c.seedAgy, exited)
+	return startIn(ctx, "agy", s, agyCmd(s, prompt), agyVars, agyHome(c), c.seedAgy, exited)
 }
 
 // seedAgy makes agy's home in c's volume, with the current sign-in.
