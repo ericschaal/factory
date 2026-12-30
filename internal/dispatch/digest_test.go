@@ -9,7 +9,9 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"syscall"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/ericschaal/factory/internal/agent"
@@ -315,5 +317,95 @@ func TestDigestBeadsFetchesPROnlyWhenStuck(t *testing.T) {
 				t.Errorf("PRErr = %q, want %q", db.PRErr, tc.wantErr)
 			}
 		})
+	}
+}
+
+func TestDigestRetryAfterPartialWrite(t *testing.T) {
+	dir := t.TempDir()
+	stub := filepath.Join(dir, "bd-empty")
+	if err := os.WriteFile(stub, []byte("#!/bin/sh\necho '[]'\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	r := testRepo(&Repo{
+		Name: "demo", Path: dir, Log: events.Open(dir, "demo"),
+		BD: &beads.Client{Dir: dir, Bin: stub},
+	}, defaultRepo())
+	be := &digestAskBackend{answer: strings.Repeat("x", 16384)}
+	n := &fakeNotifier{}
+	var out bytes.Buffer
+	d := New(&config.Global{DigestAt: "18:00"}, []*Repo{r}, map[string]agent.Backend{"claude": be}, n, &out)
+	d.Control = config.ControlFile(filepath.Join(dir, "state.json"))
+	start := time.Date(2026, 12, 4, 18, 0, 0, 0, time.Local)
+	path := filepath.Join(dir, ".factory", "digests", "2026-12-04.md")
+	tick := func(after time.Duration) {
+		d.SetNow(func() time.Time { return start.Add(after) })
+		synctest.Test(t, func(t *testing.T) {
+			d.maybeDigest(t.Context())
+			synctest.Wait()
+		})
+	}
+
+	// Limit only the first tick so the journal fits but the digest write fails partway.
+	func() {
+		var original syscall.Rlimit
+		if err := syscall.Getrlimit(syscall.RLIMIT_FSIZE, &original); err != nil {
+			t.Fatal(err)
+		}
+		limit := original
+		limit.Cur = 8192
+		if err := syscall.Setrlimit(syscall.RLIMIT_FSIZE, &limit); err != nil {
+			t.Fatal(err)
+		}
+		defer func() {
+			if err := syscall.Setrlimit(syscall.RLIMIT_FSIZE, &original); err != nil {
+				t.Fatal(err)
+			}
+		}()
+		tick(0)
+	}()
+	files, err := os.ReadDir(filepath.Dir(path))
+	if err != nil || len(files) != 0 || len(n.messages()) != 0 || !strings.Contains(out.String(), "demo digest:") {
+		t.Fatalf("failed publication left %v, err %v, notices %v, log %s", files, err, n.messages(), &out)
+	}
+	be.answer = "## Shipped\nMerged PR #7.\n\n## In flight\nNone."
+	tick(time.Hour - time.Second)
+	if len(be.models) != 1 {
+		t.Fatalf("helper calls before retry due: %v", be.models)
+	}
+	tick(time.Hour)
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatalf("retry: %v, log %s", err, &out)
+	}
+	evs, err := r.Log.Read()
+	if err != nil {
+		t.Fatal(err)
+	}
+	dg := pipeline.BuildDigest(nil, evs, start, d.Now())
+	want := "# demo digest, Fri Dec 4 2026\n\n" + dg.Markdown(be.answer, d.Now()) + "\n"
+	if string(raw) != want {
+		t.Fatalf("digest = %q, want %q", raw, want)
+	}
+	mode := func(name string) os.FileMode {
+		t.Helper()
+		info, err := os.Stat(name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return info.Mode().Perm()
+	}
+	reference := filepath.Join(dir, "reference.md")
+	if err := os.WriteFile(reference, nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if got, want := mode(path), mode(reference); got != want {
+		t.Errorf("digest mode = %o, want %o", got, want)
+	}
+	if len(n.messages()) != 1 || !strings.Contains(n.texts(), "demo: 0 closed") {
+		t.Fatalf("retry notices: %v", n.messages())
+	}
+	tick(2 * time.Hour)
+	if len(be.models) != 2 || len(n.messages()) != 1 {
+		t.Fatalf("after publication: helper calls %v, notices %v", be.models, n.messages())
 	}
 }
