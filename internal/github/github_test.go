@@ -2,6 +2,7 @@ package github
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -342,18 +343,25 @@ func fake(t *testing.T, answer route) *Client {
 	return gh
 }
 
-func rulesRoute(protection func() (int, string)) route {
+func branchRulesRoute(rulesBody string, protection func() (int, string)) route {
 	return func(path string) (int, string) {
 		switch path {
 		case "/repos/o/r":
 			return 200, `{"full_name":"o/r","default_branch":"main","allow_squash_merge":true,"allow_merge_commit":true,"allow_rebase_merge":false}`
 		case "/repos/o/r/rules/branches/main":
-			return 200, `[{"type":"required_status_checks","ruleset_id":1,"parameters":{"strict_required_status_checks_policy":false,"required_status_checks":[{"context":"go"}]}}]`
+			return 200, rulesBody
 		case "/repos/o/r/branches/main/protection":
 			return protection()
 		}
 		return 404, `{"message":"Not Found"}`
 	}
+}
+
+func rulesRoute(protection func() (int, string)) route {
+	return branchRulesRoute(
+		`[{"type":"required_status_checks","ruleset_id":1,"parameters":{"strict_required_status_checks_policy":false,"required_status_checks":[{"context":"go"}]}}]`,
+		protection,
+	)
 }
 
 func TestBranchRulesWithoutClassicProtection(t *testing.T) {
@@ -392,6 +400,94 @@ func TestBranchRulesProtectionErrorFails(t *testing.T) {
 	}))
 	if _, err := gh.BranchRules(ctx, "main"); err == nil || !strings.Contains(err.Error(), "403") {
 		t.Fatalf("got %v", err)
+	}
+}
+
+func TestBranchRulesInvalidParametersFail(t *testing.T) {
+	noProtection := func() (int, string) {
+		return 404, `{"message":"Branch not protected","status":"404"}`
+	}
+	for _, tc := range []struct {
+		name      string
+		ruleType  string
+		rulesBody string
+	}{
+		{
+			name:      "pull_request non-object parameters",
+			ruleType:  "pull_request",
+			rulesBody: `[{"type":"pull_request","parameters":[]}]`,
+		},
+		{
+			name:      "pull_request incompatible field type",
+			ruleType:  "pull_request",
+			rulesBody: `[{"type":"pull_request","parameters":{"allowed_merge_methods":"squash"}}]`,
+		},
+		{
+			name:      "pull_request fails after earlier valid rule without publishing accumulator",
+			ruleType:  "pull_request",
+			rulesBody: `[{"type":"required_status_checks","parameters":{"required_status_checks":[{"context":"go"}]}},{"type":"pull_request","parameters":{"allowed_merge_methods":"squash"}}]`,
+		},
+		{
+			name:      "required_status_checks non-object parameters",
+			ruleType:  "required_status_checks",
+			rulesBody: `[{"type":"required_status_checks","parameters":"bad"}]`,
+		},
+		{
+			name:      "required_status_checks incompatible strict field type",
+			ruleType:  "required_status_checks",
+			rulesBody: `[{"type":"required_status_checks","parameters":{"strict_required_status_checks_policy":"true"}}]`,
+		},
+		{
+			name:      "required_status_checks incompatible checks field type",
+			ruleType:  "required_status_checks",
+			rulesBody: `[{"type":"required_status_checks","parameters":{"required_status_checks":["go"]}}]`,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			gh := fake(t, branchRulesRoute(tc.rulesBody, noProtection))
+			r, err := gh.BranchRules(ctx, "main")
+			if r != nil {
+				t.Errorf("rules = %+v, want nil", r)
+			}
+			if err == nil {
+				t.Fatal("err = nil, want decode error")
+			}
+			if !strings.Contains(err.Error(), tc.ruleType) {
+				t.Errorf("err = %q, want rule type %q", err, tc.ruleType)
+			}
+			var ute *json.UnmarshalTypeError
+			if !errors.As(err, &ute) {
+				t.Errorf("err = %v, want wrapped *json.UnmarshalTypeError", err)
+			}
+		})
+	}
+}
+
+func TestBranchRulesEmptyOrOmittedParametersPreserveBaseline(t *testing.T) {
+	noProtection := func() (int, string) {
+		return 404, `{"message":"Branch not protected","status":"404"}`
+	}
+	want := &Rules{MergeMethods: []string{"squash", "merge"}}
+	for _, ruleType := range []string{"pull_request", "required_status_checks"} {
+		for _, tc := range []struct {
+			name string
+			body string
+		}{
+			{"omitted", fmt.Sprintf(`[{"type":%q}]`, ruleType)},
+			{"null", fmt.Sprintf(`[{"type":%q,"parameters":null}]`, ruleType)},
+			{"empty object", fmt.Sprintf(`[{"type":%q,"parameters":{}}]`, ruleType)},
+		} {
+			t.Run(ruleType+"/"+tc.name, func(t *testing.T) {
+				gh := fake(t, branchRulesRoute(tc.body, noProtection))
+				r, err := gh.BranchRules(ctx, "main")
+				if err != nil {
+					t.Fatalf("BranchRules() error = %v", err)
+				}
+				if !reflect.DeepEqual(r, want) {
+					t.Errorf("rules = %+v, want %+v", r, want)
+				}
+			})
+		}
 	}
 }
 
