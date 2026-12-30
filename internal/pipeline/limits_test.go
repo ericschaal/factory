@@ -159,3 +159,23 @@ func TestProbeModel(t *testing.T) {
 		})
 	}
 }
+
+func TestLimitEnd(t *testing.T) {
+	now := time.Date(2026, 12, 3, 12, 0, 0, 0, time.UTC)
+	hit := now.Add(-3 * time.Hour)
+	for name, c := range map[string]struct {
+		limit agentrun.LimitError
+		want  time.Time
+	}{
+		"reset":                      {agentrun.LimitError{Reset: now.Add(time.Minute)}, now.Add(time.Minute)},
+		"no reset":                   {agentrun.LimitError{}, now.Add(LimitProbe)},
+		"reset before it was found":  {agentrun.LimitError{Reset: now.Add(-time.Minute)}, now.Add(LimitProbe)},
+		"hit earlier":                {agentrun.LimitError{At: hit, Reset: now.Add(time.Minute)}, now.Add(time.Minute)},
+		"hit earlier, over since":    {agentrun.LimitError{At: hit, Reset: now.Add(-time.Minute)}, now.Add(-time.Minute)},
+		"hit earlier, with no reset": {agentrun.LimitError{At: hit}, hit.Add(LimitProbe)},
+	} {
+		if got := LimitEnd(&c.limit, now); !got.Equal(c.want) {
+			t.Errorf("%s: LimitEnd = %s, want %s", name, got, c.want)
+		}
+	}
+}

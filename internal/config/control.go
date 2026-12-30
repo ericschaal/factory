@@ -36,6 +36,10 @@ type Limit struct {
 	// Model is the pinned id of the model that hit the limit: the one that
 	// probes whether it still holds.
 	Model string `json:"model,omitempty"`
+	// Confirmation is new each time an answer of the provider set or
+	// confirmed the limit, in whichever process: an answer that says it is
+	// over counts only against the confirmation it was asked about.
+	Confirmation string `json:"confirmation,omitempty"`
 	// Models are the provider's ids of the models the quota covers (see
 	// agentrun.InQuota); none for a scope that is the whole provider.
 	Models []string `json:"models,omitempty"`

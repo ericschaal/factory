@@ -60,6 +60,10 @@ type codexUsage struct {
 	Output     int64 `json:"output_tokens"`
 }
 
+func (u codexUsage) minus(v codexUsage) codexUsage {
+	return codexUsage{Input: u.Input - v.Input, Cached: u.Cached - v.Cached, CacheWrite: u.CacheWrite - v.CacheWrite, Output: u.Output - v.Output}
+}
+
 // threadTotalEvent is the line the factory writes in a run's log, before
 // the run resumes a thread begun in other logs, with the thread's total
 // from them: the parser counts only the run's own turns.

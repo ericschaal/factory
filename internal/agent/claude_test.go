@@ -126,7 +126,7 @@ func TestInteractiveRunsInAContainer(t *testing.T) {
 		"--mount type=volume,src=claude-vol,dst=" + container.ClaudeAuthTarget + ",readonly",
 		"--mount type=volume,src=run-x.plan,dst=" + container.AgyHomeTarget + ",volume-subpath=" + container.AgyHome,
 		"--mount type=volume,src=run-x.plan,dst=" + container.CodexHomeTarget + ",volume-subpath=" + container.CodexHome,
-		"--env CLAUDE_CONFIG_DIR", "--env CODEX_HOME", "--workdir /work/repo img sh -c", "--permission-mode bypassPermissions"} {
+		"--env CLAUDE_CONFIG_DIR", "--env CODEX_HOME", "--env TZ ", "--workdir /work/repo img sh -c", "--permission-mode bypassPermissions"} {
 		if !strings.Contains(line, want) {
 			t.Errorf("no %q in\n%s", want, line)
 		}

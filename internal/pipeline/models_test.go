@@ -261,7 +261,7 @@ func TestDecideModelLabel(t *testing.T) {
 }
 
 func TestPlanModel(t *testing.T) {
-	live := map[string]bool{"claude": true, "agy": false, "codex": false}
+	live := map[string]bool{"claude": true, "agy": false, "codex": true}
 	list := config.ModelList{"claude:a@high", "agy:g", "claude:b", "claude:c@max", "unknown:m"}
 	reset := time.Date(2026, 12, 31, 12, 0, 0, 0, time.UTC)
 	limits := map[string]config.Limit{
@@ -286,7 +286,9 @@ func TestPlanModel(t *testing.T) {
 		{"headless default at limit", list[1:], nil, map[string]config.Limit{"agy": {Until: reset}}, "",
 			"agy has no interactive session for agy:g. agy:g is at the agy usage limit until 2026-12-31T12:00:00Z. Try:\n  " + alternatives},
 		{"quoted alternative", config.ModelList{"agy:g", "claude:a b"}, nil, nil, "", "factory plan --model 'claude:a b'"},
-		{"headless override", list, new("codex:m"), nil, "", "codex has no interactive session"},
+		{"headless override", list, new("agy:m"), nil, "", "agy has no interactive session"},
+		{"codex override", list, new("codex:m@high"), limits, "codex:m@high", ""},
+		{"codex alternative", config.ModelList{"claude:a", "codex:m"}, nil, limits, "", "Try:\n  factory plan --model codex:m"},
 		{"unknown provider", list, new("unknown:m"), nil, "", "unknown provider \"unknown\""},
 		{"empty override", list, new(""), nil, "", "<provider>:<model id>"},
 		{"missing provider", list, new("opus"), nil, "", "<provider>:<model id>"},
