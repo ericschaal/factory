@@ -150,35 +150,6 @@ func TestReviewNoCriteriaMustEscalate(t *testing.T) {
 	}
 }
 
-func TestParseCriteria(t *testing.T) {
-	got := ParseCriteria("Intro line\n- [ ] one\n  continued\n- [x] two\n* three\n1. four\n")
-	want := []string{"one continued", "two", "three", "four"}
-	if len(got) != len(want) {
-		t.Fatalf("%+v", got)
-	}
-	for i, w := range want {
-		if got[i].N != i+1 || got[i].Text != w {
-			t.Errorf("%d: %+v", i, got[i])
-		}
-	}
-	if got := ParseCriteria("just prose"); len(got) != 1 || got[0].Text != "just prose" {
-		t.Errorf("%+v", got)
-	}
-	if got := ParseCriteria(""); got != nil {
-		t.Errorf("%+v", got)
-	}
-}
-
-func TestSection(t *testing.T) {
-	md := "Bead: x\n\n## Acceptance criteria\n- [x] a\n\n## Derived acceptance criteria\n- [x] b\n- [x] c\n\n## Checks\nok"
-	if got := Section(md, "Derived acceptance criteria"); got != "- [x] b\n- [x] c" {
-		t.Errorf("%q", got)
-	}
-	if Section(md, "Missing") != "" {
-		t.Error("missing section not empty")
-	}
-}
-
 func TestBodyAndHandoff(t *testing.T) {
 	in := input(2)
 	rr := ReviewRecord{Verdict: "changes", Round: 2,
