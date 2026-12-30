@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { cost, duration } from "./usage";
   import type { Bead } from "./api";
   import { cardMeta, prLabel } from "./card";
   import { relationLabels, stageTracker, type BeadLookup, type Relation } from "./graph";
@@ -103,6 +104,9 @@
     {#if repo}<span class="repo"><Icon name="repo" size={14} />{repo}</span>{/if}
     {#if showId}<code>{bead.id}</code>{/if}
     <span class="meta">{meta.text}</span>
+    {#if bead.usage}
+      <span title="API equivalent and total run time. ≈ includes estimates. + means partial.">{cost(bead.usage)} · {duration(bead.usage.seconds)}</span>
+    {/if}
     <SourceTag {bead} control={headId} />
     {#if meta.urgent}<span class="meta urgent">Urgent</span>{/if}
     {#if pr && pullNumber}

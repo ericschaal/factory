@@ -105,6 +105,7 @@ type Repo struct {
 	// facts are what GitHub says of the default branch, read at start and
 	// after a refused merge.
 	facts atomic.Pointer[Facts]
+	usage atomic.Pointer[boardUsage]
 
 	// mainHead is main's head sha and when this process first saw it, read
 	// by the tick and the lead's merge list (mainChecks). It is not kept

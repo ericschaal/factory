@@ -1,11 +1,13 @@
 // The board's API (internal/board). The key comes from the link factory
 // board printed, in the fragment, and is kept in memory only.
 
+import type { Usage, UsageRun, UsageReport } from "./usage";
 import { parse } from "./route";
 
 export type Ref = { id: string; title: string };
 
 export type Bead = {
+  usage?: Usage;
   id: string;
   title: string;
   type: string;
@@ -95,6 +97,7 @@ export type Detail = Omit<Bead, "parent"> & {
   // Only a board read with a greater version can replace these links.
   read?: number;
   history?: Entry[];
+  runs?: UsageRun[];
 };
 
 export type LeadAnswer = { choice: string; text: string };
@@ -102,7 +105,7 @@ export type LeadAnswer = { choice: string; text: string };
 export type Goal = { id: string; goal: string };
 // goals are the repo's brief's, the focus first; idle are the ids of those whose
 // work has all closed, none for a week, which the lead is asked about.
-export type RepoBeads = { name: string; read: number; goals: Goal[]; idle: string[]; beads: Bead[]; line?: LineSnapshot; error?: string };
+export type RepoBeads = { usage?: UsageReport; name: string; read: number; goals: Goal[]; idle: string[]; beads: Bead[]; line?: LineSnapshot; error?: string };
 
 // The merge line as the dispatcher last decided it (pipeline.LineSnapshot).
 export type LineRow = {

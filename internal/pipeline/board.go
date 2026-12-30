@@ -109,17 +109,18 @@ type BoardCovered struct {
 
 // BoardBead is a bead as the board shows it.
 type BoardBead struct {
-	ID          string   `json:"id"`
-	Title       string   `json:"title"`
-	Type        string   `json:"type"`
-	Priority    int      `json:"priority"`
-	Source      string   `json:"source,omitempty"`
-	SourceMeans string   `json:"sourceMeans,omitempty"`
-	From        *Ref     `json:"from,omitempty"`
-	FromPR      string   `json:"fromPR,omitempty"`
-	Size        string   `json:"size,omitempty"`
-	Column      string   `json:"column"`
-	Risks       []string `json:"risks,omitempty"` // the lead's words for the risks it names
+	Usage       *UsageTotals `json:"usage,omitempty"`
+	ID          string       `json:"id"`
+	Title       string       `json:"title"`
+	Type        string       `json:"type"`
+	Priority    int          `json:"priority"`
+	Source      string       `json:"source,omitempty"`
+	SourceMeans string       `json:"sourceMeans,omitempty"`
+	From        *Ref         `json:"from,omitempty"`
+	FromPR      string       `json:"fromPR,omitempty"`
+	Size        string       `json:"size,omitempty"`
+	Column      string       `json:"column"`
+	Risks       []string     `json:"risks,omitempty"` // the lead's words for the risks it names
 
 	FromPRNumber          string `json:"fromPRNumber,omitempty"`
 	FromPRSource          string `json:"fromPRSource,omitempty"`
@@ -640,6 +641,7 @@ type Entry struct {
 
 // BeadDetail is one bead in full, as the board's panel shows it.
 type BeadDetail struct {
+	Runs []UsageRun `json:"runs,omitempty"`
 	BoardBead
 	Description string `json:"description,omitempty"`
 	Acceptance  string `json:"acceptance,omitempty"`

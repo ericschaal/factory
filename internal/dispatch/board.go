@@ -23,6 +23,26 @@ func BoardRepo(r *Repo) board.Repo { return boardRepo{r} }
 
 type boardRepo struct{ *Repo }
 
+type boardUsage struct {
+	stamp  string
+	report pipeline.UsageReport
+}
+
+// Hand edits and changes in other repositories also refresh the board.
+func (b boardRepo) usageReport(now time.Time) *pipeline.UsageReport {
+	stamp := now.Format(time.DateOnly) + ":" + b.logStamp()
+	if old := b.usage.Load(); old != nil && old.stamp == stamp {
+		return &old.report
+	}
+	evs, err := events.Read(events.Path(b.Path))
+	if err != nil {
+		return nil
+	}
+	next := &boardUsage{stamp: stamp, report: pipeline.ReportUsage(evs, now)}
+	b.usage.Store(next)
+	return &next.report
+}
+
 func (b boardRepo) Name() string { return b.Repo.Name }
 
 // Read is r's beads on the board, from one listing of its beads, and then
@@ -38,6 +58,7 @@ func (b boardRepo) Read(ctx context.Context) (board.Beads, func(context.Context)
 	closed, closedErr := b.BD.List(ctx, beads.StatusClosed, "")
 	read := board.Beads{Err: errors.Join(openErr, closedErr), Line: loadLine(b.Path)}
 	now := time.Now()
+	read.Usage = b.usageReport(now)
 	var all []beads.Bead
 	if read.Err == nil {
 		all = make([]beads.Bead, 0, len(open)+len(closed))
@@ -49,6 +70,13 @@ func (b boardRepo) Read(ctx context.Context) (board.Beads, func(context.Context)
 			}
 		}
 		read.Beads = b.boardBeads(ctx, all, now)
+		if read.Usage != nil {
+			for i, card := range read.Beads {
+				if u, ok := read.Usage.Beads[card.ID]; ok {
+					read.Beads[i].Usage = &u
+				}
+			}
+		}
 	}
 	return read, func(ctx context.Context) board.Goals {
 		var g board.Goals
@@ -159,11 +187,13 @@ func (b boardRepo) Approve(ctx context.Context, id, seen string) (string, error)
 // (BenchmarkBoardBead), while the log is read beside them.
 func (b boardRepo) Bead(ctx context.Context, id string, seen *pipeline.BoardBead) (pipeline.BeadDetail, error) {
 	var es []pipeline.Entry
+	var runs []pipeline.UsageRun
 	var wg sync.WaitGroup
 	wg.Go(func() {
-		entries, err := b.eventEntries(id)
+		entries, evs, err := b.eventEntries(id)
 		if err == nil {
 			es = entries
+			runs = pipeline.UsageRuns(evs)
 		}
 	})
 	x, s, readErr := b.read(ctx, id)
@@ -225,6 +255,11 @@ func (b boardRepo) Bead(ctx context.Context, id string, seen *pipeline.BoardBead
 		d.Signal, d.Tone, d.Needs = pipeline.Signal(x, d.BoardBead)
 	}
 	d.History = pipeline.History(es, nil)
+	if len(runs) > 0 {
+		u := pipeline.TotalUsage(runs)
+		d.Usage = &u
+		d.Runs = runs
+	}
 	if d.Replanning {
 		d.PlannerSince = pipeline.PlannerSince(es)
 	}
@@ -254,7 +289,7 @@ func (b boardRepo) Comments(ctx context.Context, id string) ([]pipeline.Entry, e
 	if err != nil {
 		return nil, err
 	}
-	es, err := b.eventEntries(id)
+	es, _, err := b.eventEntries(id)
 	if err != nil {
 		return nil, err
 	}
@@ -265,7 +300,7 @@ func (b boardRepo) Comments(ctx context.Context, id string) ([]pipeline.Entry, e
 	return pipeline.History(es, cs), nil
 }
 
-func (b boardRepo) eventEntries(id string) ([]pipeline.Entry, error) {
+func (b boardRepo) eventEntries(id string) ([]pipeline.Entry, []events.Event, error) {
 	var evs []events.Event
 	var err error
 	if b.Log == nil {
@@ -274,13 +309,13 @@ func (b boardRepo) eventEntries(id string) ([]pipeline.Entry, error) {
 		evs, err = b.Log.ReadBead(id)
 	}
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	es := make([]pipeline.Entry, 0, len(evs))
 	for _, e := range evs {
 		es = append(es, pipeline.Entry{Time: e.Time, What: e.Event, Detail: e.Detail, Link: e.Link})
 	}
-	return es, nil
+	return es, evs, nil
 }
 
 // Answer answers the question qid the bead waits on: with an option's
@@ -315,13 +350,17 @@ func (b boardRepo) Drop(ctx context.Context, id, seen string) (string, error) {
 	return Drop(ctx, b.Repo, id, seen)
 }
 
+func (b boardRepo) logStamp() string {
+	if fi, err := os.Stat(events.Path(b.Path)); err == nil {
+		return fmt.Sprintf("%d@%d", fi.Size(), fi.ModTime().UnixNano())
+	}
+	return ""
+}
+
 // Stamp is the event log's size and time, which change with every event,
 // and the merge line snapshot's time, which changes with every save.
 func (b boardRepo) Stamp() string {
-	s := ""
-	if fi, err := os.Stat(events.Path(b.Path)); err == nil {
-		s = fmt.Sprintf("%d@%d", fi.Size(), fi.ModTime().UnixNano())
-	}
+	s := b.logStamp()
 	if fi, err := os.Stat(linePath(b.Path)); err == nil {
 		s += fmt.Sprintf("+%d", fi.ModTime().UnixNano())
 	}

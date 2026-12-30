@@ -39,15 +39,26 @@ const second = pull("atlas-148", "Save pinned searches", 275, { main: "behind", 
 const outside = pull("atlas-21a", "Refresh project names after an import", 276, {
   ci: "mainRed", next: "outside", reason: "The same integration check is failing on main.",
 });
+const sample = { runs: 1, seconds: 273, usd: 1.76, estimated: 1.76, unknown: 0, inferred: 1, missing: 0,
+  input: 90000, output: 100000, cache_read: 300000, cache_write: 220000, changes: 0, reworkUSD: 0 };
+const totals = { ...sample, runs: 2, seconds: 541, usd: 4.12, input: 252000, output: 170000, changes: 1, reworkUSD: 2.36 };
+const other = { ...sample, seconds: 268, usd: 2.36, estimated: 0, cost_usd: 2.36, inferred: 0, input: 162000, output: 70000,
+  cache_read: 0, cache_write: 0, changes: 1, reworkUSD: 2.36 };
+const summary = {
+  total: totals, outcomes: { merged: 1, escalated: 1, escapes: 0, reviewed: 1, accepted: 0 },
+  stages: [{ ...other, label: "changes" }, { ...sample, label: "review" }],
+  models: [{ ...other, label: "claude:claude-opus-5-6" }, { ...sample, label: "codex:gpt-6.2-sol" }],
+  days: [{ ...totals, label: updated.slice(0, 10) }],
+};
 const view: View = {
   revision: 1, version: 1, settled: true, columns: [],
   repos: [
     {
-      name: "factory", read: 1, idle: [],
+      name: "factory", read: 1, idle: [], usage: { week: summary, all: summary },
       goals: [{ id: "reliability", goal: "Keep the queue moving" }, { id: "observability", goal: "Make each run easy to trace" }],
       beads: [
         bead("factory-k29", "Handle intermittent CI failures", "needs-you", {
-          type: "bug", priority: 1, goal: "reliability", needs: true, waiting: true,
+          type: "bug", priority: 1, goal: "reliability", needs: true, waiting: true, usage: sample,
           question, signal: "Answer needed", tone: "alarm",
           source: "follow-up", sourceMeans: "Filed off another bead’s work.",
           from: { id: "factory-n21", title: "Handle interrupted reviews" },
@@ -143,7 +154,10 @@ const server = await createServer({
           if (!item) return res.writeHead(404).end(JSON.stringify({ error: "Unknown preview bead" }));
           const { parent, ...fields } = item;
           const detail: Detail = {
-            ...fields, hash: item.seen, planning: item.questions ? planning : undefined,
+            ...fields, hash: item.seen,
+            runs: item.usage ? [{ id: "preview", stage: "review", time: updated, outcome: "escalated", total: sample,
+              models: [{ ...sample, model: "codex:gpt-6.2-sol", inferred: true, estimated_usd: sample.usd }] }] : undefined,
+            planning: item.questions ? planning : undefined,
             description: item.question ? "A network error can stall the entire merge queue." : undefined,
           };
           return res.end(JSON.stringify(detail));

@@ -1,8 +1,8 @@
 import type { Bead, Detail } from "./api";
 
-// The bead's revision as the board shows it: its update time and content hash.
+// The journal can finish a run without changing the bead itself.
 export function revision(onBoard: Bead | undefined): string {
-  return onBoard ? `${onBoard.updated} ${onBoard.seen ?? ""}` : "";
+  return onBoard ? `${onBoard.updated} ${onBoard.seen ?? ""} ${onBoard.usage?.runs ?? 0}` : "";
 }
 
 // Whether the board has the bead at the update time and content hash the
@@ -29,7 +29,7 @@ export function rereads(shown: Detail | null, onBoard: Bead | undefined, held: s
   if (held !== null && held === revision(onBoard)) return false;
   if (!shown) return true;
   if (!onBoard) return false;
-  return !sameRevision(shown, onBoard);
+  return !sameRevision(shown, onBoard) || (onBoard.usage?.runs ?? 0) > (shown.usage?.runs ?? 0);
 }
 
 export type Shown =

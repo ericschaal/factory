@@ -435,3 +435,43 @@ for (const state of ["current", "stale", "held", "missing"]) {
     }
   });
 }
+
+test("Usage switches period and grouping without changing repo scope", async (t) => {
+  location.hash = "#key=test&view=usage&repo=alpha";
+  const total = { runs: 2, seconds: 100, usd: 1.2, estimated: 1.2, missing: 1, unknown: 1,
+    inferred: 1, changes: 1, reworkUSD: .3, cache_read: 900, output: 100 };
+  const all = { total, models: [{ ...total, label: "codex:gpt-6.2-sol" }], stages: [{ ...total, label: "changes" }],
+    days: [{ ...total, label: "2026-12-30" }], outcomes: { merged: 1, escalated: 0, escapes: 0, reviewed: 2, accepted: 1 } };
+  const week = { ...all, total: { ...total, runs: 0 } };
+  await showBoard(t, [{ ...pickerRepos[0], usage: { week, all } }, pickerRepos[1]]);
+  const main = document.querySelector("main")!;
+  assert.match(main.textContent!, /No completed runs/);
+  const click = (name: string) => flushSync(() =>
+    [...main.querySelectorAll("button")].find((b) => b.textContent!.trim() === name)!.click());
+  click("All time");
+  assert.match(main.textContent!, /≈\$1\.20\+/);
+  assert.match(main.textContent!, /25\.0%/);
+  assert.doesNotMatch(main.textContent!, /beta/);
+  click("Model");
+  assert.match(main.querySelector("table")!.textContent!, /codex:gpt-6.2-sol/);
+  click("Day");
+  assert.match(main.querySelector("table")!.textContent!, /2026-12-30/);
+});
+
+test("bead card and detail show the same estimate, duration and model attribution", async (t) => {
+  location.hash = "#key=test&stage=queued&repo=alpha";
+  const repo = pickerRepos[0];
+  const usage = { runs: 1, seconds: 73, usd: .25, estimated: .25, missing: 0, unknown: 0,
+    inferred: 1, changes: 0, reworkUSD: 0, input: 10, output: 8 };
+  const bead = { ...repo.beads[0], column: "queued", usage };
+  const runs = [{ id: "r", stage: "review", time: "2026-12-30T12:00:00Z", outcome: "ended", total: usage,
+    models: [{ model: "codex:example", inferred: true, input: 10, output: 8, estimated_usd: .25 }] }];
+  await showBoard(t, [{ ...repo, beads: [bead] }], { ...bead, runs });
+  assert.match(document.querySelector(".bead .foot")!.textContent!, /≈\$0.25 · 1m 13s/);
+  flushSync(() => document.querySelector<HTMLButtonElement>("main button[data-key]")!.click());
+  await setImmediate();
+  const panel = document.querySelector(".panel")!;
+  assert.match(panel.textContent!, /review · ≈\$0.25 · 1m 13s/);
+  assert.match(panel.textContent!, /codex:example \(inferred\)/);
+  assert.match(panel.textContent!, /10 in · 8 out/);
+});

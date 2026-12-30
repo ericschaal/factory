@@ -16,6 +16,7 @@ const onBoard = (over: Partial<Bead> = {}): Bead => ({ ...base, ...over });
 const detail: Detail = { ...base, hash: "h1" };
 
 test("rereads", async (t) => {
+  const usage = { runs: 1, seconds: 1, usd: 1, estimated: 0, missing: 0, unknown: 0, inferred: 0, changes: 0, reworkUSD: 0 };
   const cases: [string, Detail | null, Bead | undefined, boolean, string?][] = [
     ["nothing shown yet", null, onBoard(), true],
     ["nothing shown, a read out at this revision", null, onBoard(), false, revision(onBoard())],
@@ -26,6 +27,8 @@ test("rereads", async (t) => {
     ["updated again, a read out at the old revision", detail, onBoard({ updated: "2026-12-08T11:00:00Z" }), true, revision(onBoard())],
     ["nothing shown, bead off the board", null, undefined, true],
     ["unchanged", detail, onBoard(), false],
+    ["new run, unchanged bead", detail, onBoard({ usage }), true, revision(onBoard())],
+    ["panel already has the newer run", { ...detail, usage }, onBoard(), false],
     ["unchanged, with its hash", detail, onBoard({ seen: "h1" }), false],
     ["unchanged, other fields of the board moved", detail, onBoard({ signal: "Queued", epic: "E" }), false],
     ["updated again", detail, onBoard({ updated: "2026-12-08T11:00:00Z" }), true],
