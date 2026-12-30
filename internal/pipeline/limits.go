@@ -102,13 +102,17 @@ func ProbeModel(scope string, l config.Limit, models iter.Seq[config.Models]) st
 }
 
 // PausedBy is the scope in paused whose limit stops model, a pinned id; ""
-// if none does. When several do, the first in sorted order.
+// if none does. When several do, report the last to reset.
 func PausedBy(paused map[string]config.Limit, model string) string {
-	var first string
+	var last string
 	for scope, limit := range paused {
-		if (first == "" || scope < first) && Covers(scope, limit, model) {
-			first = scope
+		if !Covers(scope, limit, model) {
+			continue
+		}
+		until := paused[last].Until
+		if last == "" || limit.Until.After(until) || (limit.Until.Equal(until) && scope < last) {
+			last = scope
 		}
 	}
-	return first
+	return last
 }
