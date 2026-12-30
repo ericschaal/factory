@@ -194,7 +194,7 @@ answers, on Telegram or with `factory answer`: nothing proceeds on silence.
   a full queue takes only a slot no build wants, and reviews and changes go
   before both ([`pipeline.TakeTurns`](../internal/pipeline/turn.go)). Each move is one guarded write,
   skipped if the bead changed since the brief
-  ([`applyRefine`](../internal/dispatch/refine.go)); its record keeps the
+  ([`applyRefine`](../internal/dispatch/refine_apply.go)); its record keeps the
   bead as it was.
 - **Judge the factory by its escapes.** An escape is a bug an agent filed
   and traced to a commit the factory itself merged; an agent's guess counts
