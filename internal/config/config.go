@@ -159,11 +159,11 @@ retro = false
 # agent backend: claude (Claude Code), agy (Antigravity, for Gemini models)
 # or codex. An "@" after the id sets the reasoning effort, as in
 # "codex:gpt-6.2-sol@high". Omit it for the provider's default.
-# Each key takes one id or a list of them. Every role skips a model
-# at its usage limit. implement, implement_advanced and review spread their
-# runs over the list; the review prefers a model that did not write the code.
-# plan runs replans the same way, and factory plan on its first model with an
-# interactive session. helper runs its first. These are the defaults.
+# Each key takes one id or a list of them. Unattended runs skip models at
+# their usage limits. implement, implement_advanced, review and replans spread
+# runs over the list. Review prefers a model that did not write the code.
+# Put your preferred live planner first in plan. Use factory plan --model
+# to choose another for one conversation. helper runs its first.
 # plan = "claude:claude-opus-5-5"
 # implement = "claude:claude-opus-5-5"
 # For beads labelled tier:advanced: the planner marks a bead it judges hard,
@@ -340,10 +340,7 @@ func (m *Models) check() error {
 			return fmt.Errorf("models.%s: no model", r.key)
 		}
 		for _, id := range *r.list {
-			if p, model := agentrun.Split(id); p == "" || model == "" {
-				return fmt.Errorf("models.%s: %q has no provider; write it as <provider>:<model id>, such as \"claude:claude-opus-5-5\"", r.key, id)
-			}
-			if err := agentrun.CheckEffort(id); err != nil {
+			if err := agentrun.CheckModel(id); err != nil {
 				return fmt.Errorf("models.%s: %w", r.key, err)
 			}
 		}

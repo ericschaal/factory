@@ -20,6 +20,12 @@ func TestParseFreeText(t *testing.T) {
 		{[]string{"answer", "x", "--help is not what I need"}, func(c cli) bool {
 			return c.Answer.Text == "--help is not what I need"
 		}},
+		{[]string{"plan", "--model", "claude:m@high", "add", "an", "export", "button"}, func(c cli) bool {
+			return c.Plan.Model != nil && *c.Plan.Model == "claude:m@high" && strings.Join(c.Plan.Goal, " ") == "add an export button"
+		}},
+		{[]string{"plan", "explain", "--model", "selection"}, func(c cli) bool {
+			return c.Plan.Model == nil && strings.Join(c.Plan.Goal, " ") == "explain --model selection"
+		}},
 		{[]string{"plan", "fix", "the", "--cap", "parsing"}, func(c cli) bool {
 			return len(c.Plan.Goal) == 4 && c.Plan.Goal[2] == "--cap"
 		}},
