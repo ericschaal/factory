@@ -394,97 +394,33 @@ func (d *Dispatcher) move(ctx context.Context, r *Repo, clock func() time.Time, 
 	if pipeline.Hash(cur) != shown.Hash {
 		return nil, beads.Update{}, beads.ErrGuard
 	}
-	u, s, err := refineUpdate(cur, s, m, shown.Closable)
+	decided, err := pipeline.RefineMove(cur, s, m, shown.Closable)
 	if err != nil {
 		d.logf("%s %s: refinement %s skipped: %v", r.Name, m.ID, m.Action, err)
 		return nil, beads.Update{}, nil
 	}
+	u := refineUpdate(cur, decided)
 	w := runrec.Write{Run: run, Skill: runrec.SkillRefine, Mode: m.Action, Model: model, Session: session,
 		Started: clock(), Ended: clock(), Outcome: m.Action, Handoff: m.Reason + "\n\n" + before(cur)}
 	if m.Spec != nil {
 		w.Covered = contract.Recorded(m.Spec.Goal, m.Spec.Covered)
 	}
-	if err := d.commit(ctx, r, m.ID, actorDispatcher, s, &w, u); err != nil {
+	if err := d.commit(ctx, r, m.ID, actorDispatcher, decided.State, &w, u); err != nil {
 		return nil, beads.Update{}, err
 	}
 	return cur, u, nil
 }
 
-// refineUpdate is move m on bead cur, with state s, as one guarded bd
-// update, and the state after it. The move table decides its status and
-// lifecycle labels (pipeline.Apply) and refuses a move the bead's state does
-// not allow; closable is whether refinement may close cur. An update, which
-// leaves the bead where it is, is no move of the table: it writes the spec
-// alone, and takes back the checks the old one had (pipeline.Respec).
-func refineUpdate(cur *beads.Bead, s pipeline.State, m contract.Move, closable bool) (beads.Update, pipeline.State, error) {
-	var text *beads.Text
-	var spec *beads.Bead
-	var unrated []string // the rating labels the spec replaces
-	if rs := m.Spec; rs != nil {
-		// The priority stays until the next tick computes it from the rating.
-		text = &beads.Text{Title: rs.Title, Description: rs.Description, Acceptance: rs.Acceptance(), Design: rs.Design, Priority: cur.Priority}
-		if pipeline.SourceOf(cur) == beadtype.Retro {
-			text.Description = pipeline.KeepRetroTrail(cur.Description, rs.Description)
-		}
-		spec = &beads.Bead{Title: text.Title, Description: text.Description, AcceptanceCriteria: text.Acceptance, Design: text.Design}
-		spec.Labels, unrated = specLabels(cur, rs)
+// refineUpdate is refinement's decision w on bead cur as one bd update,
+// guarded on cur as read: a direct bd edit can change the spec or answers
+// without taking a claim.
+func refineUpdate(cur *beads.Bead, w pipeline.RefineWrite) beads.Update {
+	u := beads.Update{IfAssignee: beads.Ptr(""), IfStatus: cur.Status, IfRevision: cur.Revision,
+		Status: w.Status, Add: w.Add, Remove: w.Remove}
+	if t := w.Text; t != nil {
+		u.Text = &beads.Text{Title: t.Title, Description: t.Description, Acceptance: t.Acceptance, Design: t.Design, Priority: t.Priority}
 	}
-	var u beads.Update
-	var err error
-	switch m.Action {
-	case "ready":
-		u, s, err = lifecycleMove(cur, s, pipeline.LifecycleAction{Kind: pipeline.MoveRefineShape, Spec: spec})
-	case "plan":
-		u, s, err = lifecycleMove(cur, s, pipeline.LifecycleAction{Kind: pipeline.MoveRefineSend})
-	case "defer":
-		u, s, err = lifecycleMove(cur, s, pipeline.LifecycleAction{Kind: pipeline.MoveRefineDefer})
-	case "close":
-		u, s, err = lifecycleMove(cur, s, pipeline.LifecycleAction{Kind: pipeline.MoveRefineClose, EligibleToClose: closable})
-	case "update":
-		if spec == nil {
-			return beads.Update{}, s, fmt.Errorf("update requires a spec")
-		}
-		u.Remove = append(pipeline.StaleLabels(cur, spec.Labels), pipeline.Respec(cur, spec)...)
-		for _, l := range spec.Labels {
-			if !cur.Has(l) {
-				u.Add = append(u.Add, l)
-			}
-		}
-	default:
-		return beads.Update{}, s, fmt.Errorf("unknown action %q", m.Action)
-	}
-	if err != nil {
-		return beads.Update{}, s, err
-	}
-	for _, l := range unrated {
-		if !slices.Contains(u.Remove, l) {
-			u.Remove = append(u.Remove, l)
-		}
-	}
-	// A direct bd edit can change the spec or answers without taking a claim.
-	u.IfAssignee, u.IfStatus, u.IfRevision = beads.Ptr(""), cur.Status, cur.Revision
-	u.Text = text
-	if m.Spec != nil {
-		s.WritePaths = slices.Sorted(slices.Values(m.Spec.WritePaths))
-		s.WritePaths = slices.Compact(s.WritePaths)
-	}
-	return u, s, nil
-}
-
-// specLabels are the labels refinement's spec rs gives cur: its rating,
-// size, tier and risks, with the risks its goal covers. unrated are the
-// rating labels of cur they replace.
-func specLabels(cur *beads.Bead, rs *contract.Respec) (labels, unrated []string) {
-	labels = []string{pipeline.UrgentPrefix + rs.Urgent}
-	if rs.Goal != "" {
-		labels = append(labels, pipeline.GoalPrefix+rs.Goal)
-	}
-	_, unrated = pipeline.RatingLabels(cur, rs.Urgent, rs.Goal)
-	labels = append(labels, "size:"+rs.Size)
-	if rs.Advanced {
-		labels = append(labels, beads.TierAdvanced)
-	}
-	return append(labels, rs.RiskLabels()...), unrated
+	return u
 }
 
 // before is the bead as it was, kept in the move's record so the lead can
