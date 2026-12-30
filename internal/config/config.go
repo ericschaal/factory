@@ -478,9 +478,6 @@ func DefaultControl() ControlFile { return ControlFile(filepath.Join(Home(), "st
 // LoadControl reads the control state from DefaultControl.
 func LoadControl() (*Control, error) { return DefaultControl().Load() }
 
-// UpdateControl changes the control state in DefaultControl.
-func UpdateControl(f func(*Control)) (*Control, error) { return DefaultControl().Update(f) }
-
 // Load reads the control state. Missing: running. The cap key that files
 // written before the cap moved to the config hold is ignored.
 func (p ControlFile) Load() (*Control, error) {
