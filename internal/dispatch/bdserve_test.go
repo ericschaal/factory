@@ -20,6 +20,7 @@ import (
 
 	"github.com/ericschaal/factory/internal/beads"
 	"github.com/ericschaal/factory/internal/beads/beadtype"
+	"github.com/ericschaal/factory/internal/sh"
 )
 
 type httpBeads struct {
@@ -30,28 +31,42 @@ type httpBeads struct {
 
 func startBDServer(t *testing.T, repo string) *httpBeads {
 	t.Helper()
-	ctx, cancel := context.WithCancel(context.Background())
-	cmd := exec.CommandContext(ctx, "bd", "serve", "--addr", "127.0.0.1:0")
+	cmd := exec.Command("bd", "serve", "--addr", "127.0.0.1:0")
 	cmd.Dir = repo
 	cmd.Env = append(cmd.Environ(), "BEADS_SERVE_TOKEN_FILE=")
-	log := &lockedBuffer{}
-	cmd.Stderr = log
-	output, err := cmd.StdoutPipe()
+	server, err := tryBDServer(t, cmd)
 	if err != nil {
-		cancel()
 		t.Fatal(err)
 	}
+	return server
+}
+
+func tryBDServer(t *testing.T, cmd *exec.Cmd) (*httpBeads, error) {
+	t.Helper()
+	var log bytes.Buffer
+	cmd.Stderr = &log
+	cmd.WaitDelay = sh.WaitDelay
+	output, err := cmd.StdoutPipe()
+	if err != nil {
+		return nil, err
+	}
 	if err := cmd.Start(); err != nil {
-		cancel()
-		t.Fatal(err)
+		return nil, err
+	}
+
+	address, err := bdServeAddress(output)
+	if err != nil {
+		_ = cmd.Process.Kill()
+		waitErr := cmd.Wait()
+		return nil, fmt.Errorf("%w (%v)\n%s", err, waitErr, log.String())
 	}
 
 	server := &httpBeads{
-		Client: &beads.Client{Dir: repo},
-		client: &http.Client{Timeout: 10 * time.Second, Transport: &http.Transport{}},
+		Client:  &beads.Client{Dir: cmd.Dir},
+		address: address,
+		client:  &http.Client{Timeout: 10 * time.Second, Transport: &http.Transport{}},
 	}
 	t.Cleanup(func() {
-		defer cancel()
 		server.client.CloseIdleConnections()
 		_ = cmd.Process.Signal(os.Interrupt)
 		wait := make(chan error, 1)
@@ -62,11 +77,14 @@ func startBDServer(t *testing.T, repo string) *httpBeads {
 				t.Errorf("stop bd serve: %v\n%s", err, log.String())
 			}
 		case <-time.After(5 * time.Second):
-			cancel()
+			_ = cmd.Process.Kill()
 			t.Errorf("timed out stopping bd serve (%v)\n%s", <-wait, log.String())
 		}
 	})
+	return server, nil
+}
 
+func bdServeAddress(output io.ReadCloser) (string, error) {
 	address := make(chan string, 1)
 	go func() {
 		defer close(address)
@@ -79,14 +97,16 @@ func startBDServer(t *testing.T, repo string) *httpBeads {
 		}
 	}()
 	select {
-	case server.address = <-address:
-		if server.address == "" {
-			t.Fatalf("bd serve exited before listening\n%s", log.String())
+	case addr := <-address:
+		if addr == "" {
+			return "", errors.New("bd serve exited before listening")
 		}
+		return addr, nil
 	case <-time.After(30 * time.Second):
-		t.Fatalf("timed out starting bd serve\n%s", log.String())
+		_ = output.Close()
+		<-address
+		return "", errors.New("timed out starting bd serve")
 	}
-	return server
 }
 
 func (s *httpBeads) request(ctx context.Context, method, path string, body, result any) error {
