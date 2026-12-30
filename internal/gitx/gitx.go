@@ -308,3 +308,17 @@ func (r *Repo) Changed(ctx context.Context, from, to string) ([]string, error) {
 	}
 	return strings.Split(out, "\n"), nil
 }
+
+// Identity is the name and email this repository commits with, or the
+// factory's when git has none.
+func (r *Repo) Identity(ctx context.Context) (name, email string) {
+	name, _ = r.git(ctx, "config", "--get", "user.name")
+	email, _ = r.git(ctx, "config", "--get", "user.email")
+	if name == "" {
+		name = "factory"
+	}
+	if email == "" {
+		email = "factory@localhost"
+	}
+	return name, email
+}

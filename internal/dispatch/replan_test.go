@@ -766,3 +766,55 @@ func TestE2EReplanFailedIsGuarded(t *testing.T) {
 		})
 	}
 }
+
+// replanListFails is a bead store that cannot list the beads waiting for a
+// replan while err is set.
+type replanListFails struct {
+	beadStore
+	err error
+}
+
+func (f *replanListFails) List(ctx context.Context, status, label string) ([]beads.Bead, error) {
+	if f.err != nil && label == beads.Replan {
+		return nil, f.err
+	}
+	return f.beadStore.List(ctx, status, label)
+}
+
+// A failed read of the beads waiting for a replan is logged and starts
+// nothing; the replan starts once the read succeeds.
+func TestE2EReplanListFails(t *testing.T) {
+	h := newHarness(t, 1, false)
+	id, err := h.bd.File(h.ctx, "eric", beads.Spec{Source: beadtype.Planned, Title: "Waiting for the planner", Type: "task", Description: "why", Priority: 2})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := RequestReplan(h.ctx, h.r, id, pipeline.Hash(h.show(id)), nil, ""); err != nil {
+		t.Fatal(err)
+	}
+	h.be.script = func(agent.Spec) script {
+		return func(context.Context, agent.Spec, <-chan struct{}) agentrun.Result { return agentrun.Result{} }
+	}
+	ctrl, err := h.d.Control.Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	store := &replanListFails{beadStore: h.bd, err: errors.New("the bead database is locked")}
+	h.setBD(store)
+
+	h.d.maybeReplan(h.ctx, h.r, ctrl)
+	h.waitRefine()
+	if want := h.r.Name + ": replan: bd list: " + store.err.Error() + "\n"; !strings.Contains(h.out.String(), want) {
+		t.Errorf("log lacks %q:\n%s", want, h.out.String())
+	}
+	if got := h.refineEvents(events.ReplanStarted); len(got) != 0 {
+		t.Fatalf("replan starts after the failed list: %+v, want none", got)
+	}
+
+	store.err = nil
+	h.d.maybeReplan(h.ctx, h.r, ctrl)
+	h.waitRefine()
+	if got := h.refineEvents(events.ReplanStarted); len(got) != 1 || got[0].Bead != id {
+		t.Errorf("replan starts after the list succeeded: %+v, want one on %s", got, id)
+	}
+}

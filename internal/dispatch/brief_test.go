@@ -1,6 +1,9 @@
 package dispatch
 
 import (
+	"context"
+	"encoding/json"
+	"errors"
 	"os"
 	"path/filepath"
 	"slices"
@@ -14,6 +17,149 @@ import (
 	"github.com/ericschaal/factory/internal/events"
 	"github.com/ericschaal/factory/internal/pipeline"
 )
+
+type briefKVStore struct {
+	beadStore
+	kv map[string]string
+}
+
+func (s *briefKVStore) KVGet(_ context.Context, key string) (string, bool, error) {
+	v, ok := s.kv[key]
+	return v, ok, nil
+}
+
+func (s *briefKVStore) KVSet(_ context.Context, key, value string) error {
+	if s.kv == nil {
+		s.kv = map[string]string{}
+	}
+	s.kv[key] = value
+	return nil
+}
+
+func migrationEvents(t *testing.T, log *events.Log) int {
+	t.Helper()
+	evs, err := log.Read()
+	if err != nil {
+		t.Fatalf("read events: %v", err)
+	}
+	n := 0
+	for _, ev := range evs {
+		if ev.Event == events.BriefMigrated {
+			n++
+		}
+	}
+	return n
+}
+
+func TestLoadBriefLegacyCharter(t *testing.T) {
+	t.Parallel()
+
+	newRepo := func(t *testing.T) (*Repo, *briefKVStore) {
+		t.Helper()
+		dir := t.TempDir()
+		store := &briefKVStore{}
+		return &Repo{Name: "sample", Path: dir, BD: store, Log: events.Open(dir, "sample")}, store
+	}
+
+	t.Run("unreadable charter then readable charter", func(t *testing.T) {
+		t.Parallel()
+		r, store := newRepo(t)
+		path := charterPath(r.Path)
+		if err := os.MkdirAll(path, 0o755); err != nil {
+			t.Fatal(err)
+		}
+
+		b, err := LoadBrief(context.Background(), r)
+		if err == nil {
+			t.Fatalf("LoadBrief() with directory at %s = %+v, nil; want error", path, b)
+		}
+		if !strings.Contains(err.Error(), path) {
+			t.Errorf("LoadBrief() error = %q, want it to name %q", err.Error(), path)
+		}
+		pathErr, ok := errors.AsType[*os.PathError](err)
+		if !ok || pathErr.Path != path || pathErr.Err == nil {
+			t.Errorf("LoadBrief() error = %v, want wrapped *os.PathError for %q", err, path)
+		}
+		if _, stored := store.kv[BriefKey]; stored {
+			t.Errorf("stored brief on unreadable charter: %q", store.kv[BriefKey])
+		}
+		if n := migrationEvents(t, r.Log); n != 0 {
+			t.Errorf("brief.migrated events = %d, want 0", n)
+		}
+
+		if err := os.Remove(path); err != nil {
+			t.Fatal(err)
+		}
+		writeFile(t, path, "\n  1. Prune dead code.  \n")
+
+		b, err = LoadBrief(context.Background(), r)
+		if err != nil {
+			t.Fatalf("LoadBrief() after replacing directory: %v", err)
+		}
+		if b.Purpose != "1. Prune dead code." || len(b.Goals) != 0 {
+			t.Errorf("LoadBrief() = %+v, want trimmed purpose and no goals", b)
+		}
+		raw, stored := store.kv[BriefKey]
+		if !stored {
+			t.Fatal("brief was not stored after migration")
+		}
+		var got contract.Brief
+		if err := json.Unmarshal([]byte(raw), &got); err != nil {
+			t.Fatalf("unmarshal stored brief: %v", err)
+		}
+		if got.Purpose != "1. Prune dead code." || len(got.Goals) != 0 {
+			t.Errorf("stored brief = %+v, want trimmed purpose and no goals", got)
+		}
+		if n := migrationEvents(t, r.Log); n != 1 {
+			t.Errorf("brief.migrated events = %d, want 1", n)
+		}
+	})
+
+	t.Run("missing charter", func(t *testing.T) {
+		t.Parallel()
+		r, store := newRepo(t)
+
+		b, err := LoadBrief(context.Background(), r)
+		if err != nil || !b.Empty() {
+			t.Fatalf("LoadBrief() with missing charter = %+v, %v; want empty brief and nil error", b, err)
+		}
+		if _, stored := store.kv[BriefKey]; stored {
+			t.Errorf("missing charter stored brief: %q", store.kv[BriefKey])
+		}
+		if n := migrationEvents(t, r.Log); n != 0 {
+			t.Errorf("brief.migrated events = %d, want 0", n)
+		}
+	})
+
+	t.Run("cleared brief takes precedence over charter", func(t *testing.T) {
+		t.Parallel()
+		r, _ := newRepo(t)
+		if _, err := SaveBrief(context.Background(), r, []byte(`{"purpose":"","goals":[]}`)); err != nil {
+			t.Fatal(err)
+		}
+		path := charterPath(r.Path)
+		writeFile(t, path, "1. Prune dead code.\n")
+
+		b, err := LoadBrief(context.Background(), r)
+		if err != nil || !b.Empty() {
+			t.Fatalf("LoadBrief() with cleared brief and readable charter = %+v, %v; want empty brief", b, err)
+		}
+		if n := migrationEvents(t, r.Log); n != 0 {
+			t.Errorf("brief.migrated events = %d, want 0", n)
+		}
+
+		if err := os.Remove(path); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.MkdirAll(path, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		b, err = LoadBrief(context.Background(), r)
+		if err != nil || !b.Empty() {
+			t.Fatalf("LoadBrief() with cleared brief and unreadable charter = %+v, %v; want empty brief", b, err)
+		}
+	})
+}
 
 // The charter becomes the brief's purpose once; after that the brief is the
 // product owner's, a cleared one stays cleared, and a change to it starts a

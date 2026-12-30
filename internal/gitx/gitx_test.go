@@ -66,6 +66,24 @@ func commit(t *testing.T, dir, msg string, files map[string]string) string {
 	return run(t, dir, "rev-parse", "HEAD")
 }
 
+// hostWithOrigin is a repo with a bare origin, branches main and feature on
+// it, fetched.
+func hostWithOrigin(t *testing.T) (host, origin string) {
+	t.Helper()
+	host = newRepo(t)
+	commit(t, host, "start", map[string]string{"a.txt": "a\n"})
+	origin = filepath.Join(t.TempDir(), "origin.git")
+	run(t, host, "init", "--quiet", "--bare", origin)
+	run(t, host, "remote", "add", "origin", origin)
+	run(t, host, "push", "--quiet", "origin", "main")
+	run(t, host, "checkout", "--quiet", "-b", "feature")
+	commit(t, host, "feature", map[string]string{"f.txt": "f\n"})
+	run(t, host, "push", "--quiet", "origin", "feature")
+	run(t, host, "checkout", "--quiet", "main")
+	run(t, host, "fetch", "--quiet", "origin")
+	return host, origin
+}
+
 func TestCleanUpdate(t *testing.T) {
 	needGit(t)
 	dir := newRepo(t)
@@ -363,5 +381,19 @@ func TestCheckoutDetachedObjectFormat(t *testing.T) {
 				t.Errorf("clone at %s, want %s", got, want)
 			}
 		})
+	}
+}
+
+func TestIdentity(t *testing.T) {
+	needGit(t)
+	ctx := context.Background()
+	dir := newRepo(t)
+	if n, e := (&Repo{Dir: dir}).Identity(ctx); n != "Test" || e != "test@example.com" {
+		t.Errorf("Identity = %s <%s>", n, e)
+	}
+	bare := filepath.Join(t.TempDir(), "bare")
+	run(t, filepath.Dir(bare), "init", "--quiet", "--bare", bare)
+	if n, e := (&Repo{Dir: bare}).Identity(ctx); n != "factory" || e != "factory@localhost" {
+		t.Errorf("Identity without config = %s <%s>", n, e)
 	}
 }
