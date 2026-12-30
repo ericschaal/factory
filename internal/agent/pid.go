@@ -15,23 +15,13 @@ import (
 	"github.com/ericschaal/factory/internal/sh"
 )
 
-// writePID writes a run's pid file: its pid, then the binary the adapter
-// started, so KillStale knows the process to look for whatever the adapter,
-// then the run's container when it has one.
+// Record the adapter's binary so CleanupStale can identify the process.
 func writePID(path string, pid int, bin, ctr string) error {
 	b := fmt.Sprintf("%d\n%s\n", pid, filepath.Base(bin))
 	if ctr != "" {
 		b += ctr + "\n"
 	}
 	return writeRunFile(path, []byte(b))
-}
-
-// KillStale stops a run left behind by an earlier dispatcher, from its pid
-// file, and removes its container. It reports whether a process or a
-// container was found.
-func KillStale(pidPath string) bool {
-	found, _ := CleanupStale(context.Background(), pidPath)
-	return found
 }
 
 // CleanupStale stops the recorded process or container. An error leaves its
@@ -135,13 +125,6 @@ func waitGroup(ctx context.Context, pgid int, err error) error {
 			err = syscall.Kill(-pgid, 0)
 		}
 	}
-}
-
-// isRun reports whether pid is a live process whose command names bin and
-// that started within a minute before its pid file was written.
-func isRun(pid int, bin string, written time.Time) bool {
-	ok, _ := checkRun(context.Background(), pid, bin, written)
-	return ok
 }
 
 func checkRun(ctx context.Context, pid int, bin string, written time.Time) (bool, error) {

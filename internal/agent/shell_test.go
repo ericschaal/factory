@@ -5,6 +5,18 @@ import (
 	"testing"
 )
 
+// texts is each command as a rule's specifier is matched against it.
+func (sh shellInfo) texts() []string {
+	if len(sh.cmds) == 0 {
+		return nil
+	}
+	texts := make([]string, len(sh.cmds))
+	for i, c := range sh.cmds {
+		texts[i] = c.text()
+	}
+	return texts
+}
+
 func TestParseShell(t *testing.T) {
 	cases := []struct {
 		name string

@@ -1,3 +1,5 @@
+import type { View } from "./api";
+
 // What the page does when the event stream announces a board version.
 export type Announced = "skip" | "read" | "after";
 
@@ -18,6 +20,22 @@ export function onAnnounce(announced: number | undefined, shown: Shown | undefin
   if (announced === undefined) return "read";
   if (shown && (shown.version > announced || (shown.version === announced && shown.settled))) return "skip";
   return reading ? "after" : "read";
+}
+
+// A goal answer the server took: the board shows it from version on.
+export type GoalAnswer = { repo: string; id: string; version: number };
+
+// goalAnswerShown says whether board v has read answer a, so its question
+// can be asked again if v still shows it. A repo with an error or an older
+// read keeps its idle goals as they were, and so does an unsettled board
+// until the repo's goals are read: there, only the goal having left the idle
+// ones shows the answer.
+export function goalAnswerShown(a: GoalAnswer, v: Pick<View, "version" | "settled" | "repos"> | null): boolean {
+  if (!v || v.version < a.version) return false;
+  const repo = v.repos.find((r) => r.name === a.repo);
+  if (!repo) return true;
+  if (repo.error || repo.read < a.version) return false;
+  return v.settled || !repo.idle.includes(a.id);
 }
 
 // readTimeout is how long one board read, its body included, may take

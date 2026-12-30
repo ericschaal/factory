@@ -118,7 +118,7 @@ func RiskQuestion(risks []string) *contract.Question {
 		}
 	}
 	return &contract.Question{
-		Proposal: "I'll merge it as it is: the review found it ready.",
+		Proposal: "I'll merge this reviewed change if you accept that it " + strings.Join(words, "; and that it ") + ".",
 		Ask:      "The change " + strings.Join(words, "; ") + ", and the bead was not queued to.",
 		Options: []contract.Option{
 			{Choice: "Approve", Consequence: "the bead is allowed these risks, and the PR goes to the merge line as reviewed.", Grants: labels, To: beadtype.StageMerge},
