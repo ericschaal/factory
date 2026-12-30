@@ -53,6 +53,9 @@ type UsageRun struct {
 	Version string            `json:"-"`
 	Models  []agentrun.Charge `json:"models"`
 	Total   UsageTotals       `json:"total"`
+	// stop is why a restart or a usage limit stopped the run, "" for any
+	// other end.
+	stop events.StopCause
 }
 
 func runStage(e events.Event, start events.Event) string {
@@ -106,6 +109,22 @@ func usageOutcome(e events.Event) string {
 	return "ended"
 }
 
+// stopCause is the cause e records, or the one its outcome names in a
+// journal written before events carried it. A "stopped" outcome is not one:
+// a lead's drop and a planning session that ended in an error both record it.
+func stopCause(e events.Event) events.StopCause {
+	if e.Stop != "" {
+		return e.Stop
+	}
+	switch usageOutcome(e) {
+	case "interrupted":
+		return events.StopInterrupted
+	case "usage limit":
+		return events.StopUsageLimit
+	}
+	return ""
+}
+
 func isRunEnd(e events.Event) bool {
 	switch e.Event {
 	case events.RunEnded, events.RunCrashed, events.RefineEnded, events.ReplanEnded, events.AuditEnded,
@@ -144,6 +163,7 @@ func UsageRuns(evs []events.Event) []UsageRun {
 		r := UsageRun{
 			ID: e.Run, Repo: e.Repo, Bead: cmp.Or(e.Bead, start.Bead), Title: cmp.Or(e.Title, start.Title),
 			Stage: runStage(e, start), Time: e.Time, Outcome: usageOutcome(e), Version: e.Version,
+			stop: stopCause(e),
 		}
 		model := cmp.Or(e.Model, start.Model)
 		pricing := e.Pricing

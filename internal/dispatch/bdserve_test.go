@@ -20,6 +20,7 @@ import (
 
 	"github.com/ericschaal/factory/internal/beads"
 	"github.com/ericschaal/factory/internal/beads/beadtype"
+	"github.com/ericschaal/factory/internal/sh"
 )
 
 type httpBeads struct {
@@ -30,28 +31,53 @@ type httpBeads struct {
 
 func startBDServer(t *testing.T, repo string) *httpBeads {
 	t.Helper()
-	ctx, cancel := context.WithCancel(context.Background())
-	cmd := exec.CommandContext(ctx, "bd", "serve", "--addr", "127.0.0.1:0")
-	cmd.Dir = repo
-	cmd.Env = append(cmd.Environ(), "BEADS_SERVE_TOKEN_FILE=")
-	log := &lockedBuffer{}
-	cmd.Stderr = log
-	output, err := cmd.StdoutPipe()
+	server, err := launchBDServer(t, func() *exec.Cmd {
+		cmd := exec.Command("bd", "serve", "--addr", "127.0.0.1:0")
+		cmd.Dir = repo
+		cmd.Env = append(cmd.Environ(), "BEADS_SERVE_TOKEN_FILE=")
+		return cmd
+	})
 	if err != nil {
-		cancel()
 		t.Fatal(err)
 	}
+	return server
+}
+
+func launchBDServer(t *testing.T, newCmd func() *exec.Cmd) (*httpBeads, error) {
+	t.Helper()
+	server, err := tryBDServer(t, newCmd())
+	if errors.Is(err, errBDServeExited) && strings.Contains(err.Error(), "timeout waiting for proxy to become ready") {
+		return tryBDServer(t, newCmd())
+	}
+	return server, err
+}
+
+func tryBDServer(t *testing.T, cmd *exec.Cmd) (*httpBeads, error) {
+	t.Helper()
+	var log bytes.Buffer
+	cmd.Stderr = &log
+	cmd.WaitDelay = sh.WaitDelay
+	output, err := cmd.StdoutPipe()
+	if err != nil {
+		return nil, err
+	}
 	if err := cmd.Start(); err != nil {
-		cancel()
-		t.Fatal(err)
+		return nil, err
+	}
+
+	address, err := bdServeAddress(output)
+	if err != nil {
+		_ = cmd.Process.Kill()
+		err = errors.Join(err, cmd.Wait())
+		return nil, fmt.Errorf("%w\n%s", err, log.String())
 	}
 
 	server := &httpBeads{
-		Client: &beads.Client{Dir: repo},
-		client: &http.Client{Timeout: 10 * time.Second, Transport: &http.Transport{}},
+		Client:  &beads.Client{Dir: cmd.Dir},
+		address: address,
+		client:  &http.Client{Timeout: 10 * time.Second, Transport: &http.Transport{}},
 	}
 	t.Cleanup(func() {
-		defer cancel()
 		server.client.CloseIdleConnections()
 		_ = cmd.Process.Signal(os.Interrupt)
 		wait := make(chan error, 1)
@@ -62,11 +88,16 @@ func startBDServer(t *testing.T, repo string) *httpBeads {
 				t.Errorf("stop bd serve: %v\n%s", err, log.String())
 			}
 		case <-time.After(5 * time.Second):
-			cancel()
+			_ = cmd.Process.Kill()
 			t.Errorf("timed out stopping bd serve (%v)\n%s", <-wait, log.String())
 		}
 	})
+	return server, nil
+}
 
+var errBDServeExited = errors.New("bd serve exited before listening")
+
+func bdServeAddress(output io.ReadCloser) (string, error) {
 	address := make(chan string, 1)
 	go func() {
 		defer close(address)
@@ -79,14 +110,91 @@ func startBDServer(t *testing.T, repo string) *httpBeads {
 		}
 	}()
 	select {
-	case server.address = <-address:
-		if server.address == "" {
-			t.Fatalf("bd serve exited before listening\n%s", log.String())
+	case addr := <-address:
+		if addr == "" {
+			return "", errBDServeExited
 		}
+		return addr, nil
 	case <-time.After(30 * time.Second):
-		t.Fatalf("timed out starting bd serve\n%s", log.String())
+		_ = output.Close()
+		<-address
+		return "", errors.New("timed out starting bd serve")
 	}
-	return server
+}
+
+func TestStartBDServer(t *testing.T) {
+	if _, err := exec.LookPath("sh"); err != nil {
+		t.Skip("sh not installed")
+	}
+	const (
+		proxyTimeout = "echo 'timeout waiting for proxy to become ready on 127.0.0.1:1234' >&2; exit 1"
+		listen       = `trap 'exit 0' INT
+echo 'bd serve: listening on http://127.0.0.1:4321'
+read -r line`
+	)
+	for _, tc := range []struct {
+		name    string
+		scripts []string
+		wantErr string
+	}{
+		{
+			name:    "proxy timeout then success",
+			scripts: []string{proxyTimeout, listen},
+		},
+		{
+			name:    "permanent error",
+			scripts: []string{"echo 'permission denied' >&2; exit 1"},
+			wantErr: "permission denied",
+		},
+		{
+			name:    "second proxy timeout",
+			scripts: []string{proxyTimeout, "echo 'second attempt' >&2; " + proxyTimeout},
+			wantErr: "second attempt\ntimeout waiting for proxy to become ready",
+		},
+		{
+			name:    "stdout closed while still running",
+			scripts: []string{"exec >&-; read -r line"},
+			wantErr: "bd serve exited before listening",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var cmd *exec.Cmd
+			attempts := 0
+			server, err := launchBDServer(t, func() *exec.Cmd {
+				if cmd != nil && cmd.ProcessState == nil {
+					t.Fatal("previous attempt was not reaped before retry")
+				}
+				if attempts >= len(tc.scripts) {
+					t.Fatal("unexpected startup attempt")
+				}
+				cmd = exec.Command("sh", "-c", tc.scripts[attempts])
+				attempts++
+				// Keep read blocked until the server is stopped.
+				if _, err := cmd.StdinPipe(); err != nil {
+					t.Fatal(err)
+				}
+				return cmd
+			})
+			if attempts != len(tc.scripts) {
+				t.Fatalf("got %d attempts, want %d: %v", attempts, len(tc.scripts), err)
+			}
+			if tc.wantErr != "" {
+				if server != nil || err == nil || !strings.Contains(err.Error(), tc.wantErr) {
+					t.Fatalf("got server %v, error %v, want failure containing %q", server, err, tc.wantErr)
+				}
+				if cmd.ProcessState == nil {
+					t.Fatal("failed attempt was not reaped before return")
+				}
+				return
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			if server.address != "http://127.0.0.1:4321" {
+				t.Fatalf("got address %q, want second server", server.address)
+			}
+		})
+	}
 }
 
 func (s *httpBeads) request(ctx context.Context, method, path string, body, result any) error {

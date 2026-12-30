@@ -95,6 +95,49 @@ func (f FailedRun) Record() (w runrec.Write, event, detail string) {
 	return w, events.RunCrashed, fmt.Sprintf("%s, failure %d → needs-human", next.Mode, next.Count)
 }
 
+// InterruptedRun is what the dispatcher saw of an interrupted run.
+type InterruptedRun struct {
+	State State  // the bead's state while the run held it
+	Err   error  // error from the run or its container setup, if any
+	Infra bool   // the container runtime failed to run the agent (InfraExit)
+	Log   string // path of the run's log
+}
+
+// Record is what the interruption leaves on the bead, and the event that
+// announces it. Container runtime failures ask the lead a question once
+// MaxInfra happen in a row.
+func (r InterruptedRun) Record() (w runrec.Write, event, detail string) {
+	if limit, ok := errors.AsType[*agentrun.LimitError](r.Err); ok {
+		why := "usage limit: " + limit.Line
+		return runrec.Write{
+			Mode:    runrec.ModeInterrupted,
+			Handoff: "interrupted (" + why + "); not counted as a failure",
+		}, events.RunEnded, "interrupted: " + why
+	}
+	if errors.Is(r.Err, ErrInfra) || r.Infra {
+		why := "docker could not run the agent (exit 125); see " + r.Log
+		if errors.Is(r.Err, ErrInfra) {
+			why = "docker could not ready the run: " + OneLine(r.Err.Error(), 300)
+		}
+		n := r.State.Infra + 1
+		w = runrec.Write{Mode: runrec.ModeInterrupted, Infra: true, Question: InfraQuestion(n, why)}
+		if w.Question != nil {
+			w.Handoff = why
+			return w, events.RunEnded, fmt.Sprintf("interrupted: %s; %d in a row → needs-human", why, n)
+		}
+		w.Handoff = "interrupted (" + why + "); not counted as a failure"
+		return w, events.RunEnded, "interrupted: " + why + "; not counted as a failure"
+	}
+	why := "the dispatcher stopped while it ran"
+	if errors.Is(r.Err, agentrun.ErrLogRead) || errors.Is(r.Err, agentrun.ErrCleanup) {
+		why = OneLine(r.Err.Error(), 300)
+	}
+	return runrec.Write{
+		Mode:    runrec.ModeInterrupted,
+		Handoff: "interrupted (" + why + "); not counted as a failure",
+	}, events.RunEnded, "interrupted: " + why
+}
+
 // MaxRepairs bounds the extra turns spent getting a valid result.
 const MaxRepairs = 3
 

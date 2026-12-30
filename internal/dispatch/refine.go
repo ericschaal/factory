@@ -113,7 +113,9 @@ func (d *Dispatcher) refineDue(ctx context.Context, r *Repo, ctrl *config.Contro
 			d.logf("%s: waiting for refinement %s to stop: %v", r.Name, last.Run, err)
 			return nil
 		}
-		d.noteRefine(r, events.Event{Event: events.RefineEnded, Run: last.Run, Detail: pipeline.LostRound})
+		if !d.noteRefine(r, events.Event{Event: events.RefineEnded, Run: last.Run, Detail: pipeline.LostRound}) {
+			return nil
+		}
 		if last, err = d.lastRefine(r); err != nil {
 			d.logf("%s: refinement waits: %v", r.Name, err)
 			return nil
@@ -208,9 +210,12 @@ func (d *Dispatcher) refine(ctx context.Context, r *Repo, clock func() time.Time
 	now := pipeline.RoundFingerprint(all, w.writes, queue, briefPrint(brief))
 	ev := events.Event{Event: events.RefineEnded, Run: id, Detail: pipeline.EndFingerprint(applied, w.outdated, now), Time: clock()}
 	ev.Measure(model, res)
+	limit, limited := errors.AsType[*agentrun.LimitError](res.Err)
+	if limited {
+		ev.Stop = events.StopUsageLimit
+	}
 	d.noteRefine(r, ev)
-	var limit *agentrun.LimitError
-	if errors.As(res.Err, &limit) {
+	if limited {
 		d.pauseForLimit(model, limit)
 	}
 	if failure != "" {

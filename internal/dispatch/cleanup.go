@@ -2,6 +2,7 @@ package dispatch
 
 import (
 	"context"
+	"errors"
 	"strings"
 
 	"github.com/ericschaal/factory/internal/beads"
@@ -45,11 +46,16 @@ func (d *Dispatcher) closeOutWaiting(ctx context.Context, r *Repo, blocked []bea
 			continue
 		}
 		s, err := r.state(ctx, b)
-		if err != nil || s.PR == "" {
+		if err != nil {
+			d.logf("%s %s: waiting PR state: %v", r.Name, b.ID, err)
+			continue
+		}
+		if s.PR == "" {
 			continue
 		}
 		pr, err := r.GH.PR(ctx, s.PR)
 		if err != nil {
+			d.logf("%s %s: read waiting PR %s: %v", r.Name, b.ID, s.PR, err)
 			continue
 		}
 		if a := pipeline.WaitingPR(pr); a != nil {
@@ -80,6 +86,8 @@ func (d *Dispatcher) cleanLeftovers(ctx context.Context, r *Repo, listed []beads
 		}
 		if b, err := r.BD.Show(ctx, id); err == nil {
 			status[id] = b.Status
+		} else if !errors.Is(err, beads.ErrNotFound) {
+			d.logf("%s %s: lookup for cleanup: %v", r.Name, id, err)
 		}
 	}
 	for _, br := range branches {

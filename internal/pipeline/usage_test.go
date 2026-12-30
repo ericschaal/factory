@@ -1,6 +1,7 @@
 package pipeline
 
 import (
+	"encoding/json"
 	"testing"
 	"time"
 
@@ -41,6 +42,38 @@ func TestUsageRuns(t *testing.T) {
 			}
 			if len(rows) != count || sum.Tokens() != 1000003 || sum.USD != 4 {
 				t.Errorf("%+v", rows)
+			}
+		})
+	}
+}
+
+// Journal lines as they were written before events carried a stop cause, and
+// one as written since.
+func TestUsageRunsStopCause(t *testing.T) {
+	t.Parallel()
+	for _, tt := range []struct {
+		name, line, outcome string
+		want                events.StopCause
+	}{
+		{"legacy restart", `{"event":"run.ended","run":"r","detail":"interrupted: the dispatcher stopped while it ran"}`, "interrupted", events.StopInterrupted},
+		{"legacy run usage limit", `{"event":"run.ended","run":"r","detail":"interrupted: usage limit: Claude usage limit reached"}`, "interrupted", events.StopInterrupted},
+		{"legacy replan restart", `{"event":"replan.ended","run":"r","detail":"interrupted"}`, "interrupted", events.StopInterrupted},
+		{"legacy replan usage limit", `{"event":"replan.ended","run":"r","detail":"usage limit"}`, "usage limit", events.StopUsageLimit},
+		{"legacy lead drop", `{"event":"run.ended","run":"r","detail":"stopped: the lead asked to drop it"}`, "stopped", ""},
+		{"legacy planning error", `{"event":"plan.ended","run":"r","detail":"stopped"}`, "stopped", ""},
+		{"legacy refinement not applied", `{"event":"refine.ended","run":"r","detail":"not applied"}`, "ended", ""},
+		{"refinement usage limit", `{"event":"refine.ended","run":"r","detail":"not applied","stop":"usage limit"}`, "ended", events.StopUsageLimit},
+		{"finished", `{"event":"run.ended","run":"r","detail":"stage:ci after 9m"}`, "stage:ci", ""},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			var e events.Event
+			if err := json.Unmarshal([]byte(tt.line), &e); err != nil {
+				t.Fatal(err)
+			}
+			runs := UsageRuns([]events.Event{e})
+			if len(runs) != 1 || runs[0].stop != tt.want || runs[0].Outcome != tt.outcome {
+				t.Errorf("UsageRuns = %+v, want one run with stop %q and outcome %q", runs, tt.want, tt.outcome)
 			}
 		})
 	}
