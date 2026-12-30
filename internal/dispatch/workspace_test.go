@@ -35,6 +35,8 @@ type fakeWorkspace struct {
 	mu   sync.Mutex
 	// bundles counts the bundles written, by workspace.
 	bundles map[string]int
+	// signedIn is the providers each workspace was last prepared with.
+	signedIn map[string][]string
 	// failClone, when set, fails the clone step of workspace id with the
 	// error it returns, after the volume is made, as a killed step does.
 	failClone func(id string) error
@@ -160,7 +162,7 @@ func (w *fakeWorkspace) PinRules(_ context.Context, _ *Repo, id, base string) er
 }
 
 // Prepare delivers the inputs into the volume, as the input step does.
-func (w *fakeWorkspace) Prepare(_ context.Context, _ *Repo, id, _ string, spec *agent.Spec, inputs []string) error {
+func (w *fakeWorkspace) Prepare(_ context.Context, _ *Repo, id string, providers []string, spec *agent.Spec, inputs []string) error {
 	if w.failPrepare != nil {
 		if err := w.failPrepare(id); err != nil {
 			return err
@@ -179,6 +181,12 @@ func (w *fakeWorkspace) Prepare(_ context.Context, _ *Repo, id, _ string, spec *
 			return err
 		}
 	}
+	w.mu.Lock()
+	if w.signedIn == nil {
+		w.signedIn = map[string][]string{}
+	}
+	w.signedIn[id] = providers
+	w.mu.Unlock()
 	spec.Dir = w.repo(id)
 	return nil
 }

@@ -69,8 +69,9 @@ with its own copy in `.factory/skills/<name>/`.
 A repo's own skills reach its runs when they are committed where each agent
 looks for a project's skills: `.claude/skills/` for Claude Code,
 `.agents/skills/` for Codex and agy. `npx skills add` writes both when
-Claude Code is one of its targets. `factory plan` starts Claude Code in
-restricted mode, which loads no project skills.
+Claude Code is one of its targets. `factory plan` starts Claude Code in a
+container of its own, like a run's, so it needs Docker running
+([docs/containers.md](docs/containers.md)).
 
 ## Run
 

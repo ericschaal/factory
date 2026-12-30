@@ -1,6 +1,6 @@
 // Package door is the planner's one way to bd and GitHub. The planner runs
-// in Claude Code's sandbox, where its shell can read the repo and nothing
-// else; this MCP server runs outside it, for one repo fixed when it starts,
+// in a container with no credentials for either; this MCP server runs on
+// the host, for one repo fixed when it starts,
 // and offers reads of beads and GitHub, the filing of a checked plan, and the
 // repo's product brief. Nothing here queues, approves, drops, answers or writes to
 // GitHub.

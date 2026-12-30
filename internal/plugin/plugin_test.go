@@ -1,6 +1,7 @@
 package plugin
 
 import (
+	"bytes"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -9,6 +10,7 @@ import (
 	"testing"
 
 	factory "github.com/ericschaal/factory"
+	"github.com/ericschaal/factory/internal/container"
 )
 
 // TestMaterialize: the plugin on disk holds every embedded file, including
@@ -188,4 +190,31 @@ func TestMaterializeOverridesSkills(t *testing.T) {
 			t.Error("implement-bead/SKILL.md differs from the embedded file")
 		}
 	})
+}
+
+// The live plan session's plugin directory is the image's, built from the
+// materialized plugin (container/Dockerfile copies it to
+// container.PluginDir): it holds the shared files plan-beads points to.
+func TestMaterializedPluginHoldsSharedFiles(t *testing.T) {
+	t.Setenv("FACTORY_HOME", t.TempDir())
+	dir, err := Materialize("app-plan", t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	skill, err := os.ReadFile(filepath.Join(dir, "skills", "plan-beads", "SKILL.md"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	refs := regexp.MustCompile(`\.\./\.\./shared/[a-z-]+\.md`).FindAllString(string(skill), -1)
+	if len(refs) == 0 {
+		t.Fatal("plan-beads points to no shared file")
+	}
+	for _, ref := range refs {
+		if _, err := os.Stat(filepath.Join(dir, "skills", "plan-beads", ref)); err != nil {
+			t.Errorf("plan-beads points to %s, which the plugin lacks: %v", ref, err)
+		}
+	}
+	if !bytes.Contains(factory.Dockerfile, []byte("COPY plugin "+container.PluginDir)) {
+		t.Errorf("the image's Dockerfile does not put the plugin at %s", container.PluginDir)
+	}
 }
