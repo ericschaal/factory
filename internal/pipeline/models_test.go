@@ -259,3 +259,43 @@ func TestDecideModelLabel(t *testing.T) {
 		}
 	}
 }
+
+func TestPlanModel(t *testing.T) {
+	live := map[string]bool{"claude": true, "agy": false, "codex": false}
+	list := config.ModelList{"claude:a@high", "agy:g", "claude:b", "claude:c@max", "unknown:m"}
+	reset := time.Date(2026, 12, 31, 12, 0, 0, 0, time.UTC)
+	limits := map[string]config.Limit{
+		"claude:daily":  {Model: "claude:a", Until: reset.Add(-time.Hour)},
+		"claude:weekly": {Model: "claude:a@low", Until: reset},
+	}
+	const alternatives = "factory plan --model claude:b\n  factory plan --model claude:c@max"
+	for _, tc := range []struct {
+		name          string
+		list          config.ModelList
+		override      *string
+		paused        map[string]config.Limit
+		want, refusal string
+	}{
+		{"first", list, nil, nil, "claude:a@high", ""},
+		{"listed", list, new("claude:b"), limits, "claude:b", ""},
+		{"unlisted", list, new("claude:d@low"), limits, "claude:d@low", ""},
+		{"default at two limits", list, nil, limits, "", "claude:a@high is at the claude:weekly usage limit until 2026-12-31T12:00:00Z. Try:\n  " + alternatives},
+		{"override at limit", list[1:], new("claude:a"), limits, "", "claude:a is at the claude:weekly usage limit until 2026-12-31T12:00:00Z. Try:\n  " + alternatives},
+		{"none available", list, nil, map[string]config.Limit{"claude": {Until: reset}}, "", "claude usage limit until 2026-12-31T12:00:00Z. No model in models.plan"},
+		{"headless default", list[1:], nil, nil, "", "agy has no interactive session for agy:g. Try:\n  " + alternatives},
+		{"quoted alternative", config.ModelList{"agy:g", "claude:a b"}, nil, nil, "", "factory plan --model 'claude:a b'"},
+		{"headless override", list, new("codex:m"), nil, "", "codex has no interactive session"},
+		{"unknown provider", list, new("unknown:m"), nil, "", "unknown provider \"unknown\""},
+		{"empty override", list, new(""), nil, "", "<provider>:<model id>"},
+		{"missing provider", list, new("opus"), nil, "", "<provider>:<model id>"},
+		{"missing model", list, new("claude:@high"), nil, "", "<provider>:<model id>"},
+		{"invalid effort", list, new("claude:a@huge"), nil, "", "claude takes the efforts"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got, err := PlanModel(tc.list, tc.override, tc.paused, live)
+			if got != tc.want || (err == nil) != (tc.refusal == "") || (err != nil && !strings.Contains(err.Error(), tc.refusal)) {
+				t.Errorf("PlanModel = %q, %v, want %q and refusal containing %q", got, err, tc.want, tc.refusal)
+			}
+		})
+	}
+}

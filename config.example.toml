@@ -23,12 +23,11 @@ retro = false
 # claude (Claude Code), agy (Antigravity, for Gemini models) or codex, as in
 # "agy:gemini-4-neon-high". An "@" after the id sets the reasoning effort,
 # as in "codex:gpt-6.2-sol@high". Omit it for the provider's default.
-# Each key takes one id or a list of them.
-# Every role skips a model at its usage limit. implement, implement_advanced
-# and review spread their runs over the list; the review prefers a model that
-# did not write the code. plan runs replans the same way, and factory plan on
-# its first model with an interactive session. helper runs its first. Every
-# repo runs on them.
+# Each key takes one id or a list of them. Unattended runs skip models at
+# their usage limits. implement, implement_advanced, review and replans spread
+# runs over the list. Review prefers a model that did not write the code.
+# Put your preferred live planner first in plan. Use factory plan --model
+# to choose another for one conversation. helper runs its first.
 [models]
 plan = "claude:claude-opus-5-5"
 implement = "claude:claude-opus-5-5"

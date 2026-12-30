@@ -14,7 +14,6 @@ import (
 	"time"
 
 	"github.com/ericschaal/factory/internal/agent"
-	"github.com/ericschaal/factory/internal/agentrun"
 	"github.com/ericschaal/factory/internal/config"
 	"github.com/ericschaal/factory/internal/dispatch"
 	"github.com/ericschaal/factory/internal/events"
@@ -34,52 +33,6 @@ func TestInteractiveBackends(t *testing.T) {
 		if _, ok := backend.(interactiveBackend); ok != (name == "claude") {
 			t.Errorf("%s interactive support = %v", name, ok)
 		}
-	}
-}
-
-// factory plan starts the interactive session of models.plan's first model
-// that no limit stops and whose provider has one, with the provider's own
-// model id, and says in one line when there is none.
-func TestOwnerCommand(t *testing.T) {
-	backends := map[string]agent.Backend{"claude": &agent.Claude{Bin: "/bin/sh"}, "agy": &agent.Agy{}}
-	limited := map[string]config.Limit{"claude": {Until: time.Now().Add(time.Hour)}}
-	for _, c := range []struct {
-		name   string
-		list   []string
-		paused map[string]config.Limit
-		id     string
-		err    string
-	}{
-		{"claude", []string{"claude:claude-opus-5-5"}, nil, "claude:claude-opus-5-5", ""},
-		{"past a provider with no interactive session", []string{"agy:gemini-4-neon", "claude:claude-opus-5-5"}, nil, "claude:claude-opus-5-5", ""},
-		{"past a model at a limit", []string{"claude:claude-opus-5-5", "claude:claude-sonnet-5-5"}, map[string]config.Limit{"claude:opus": {Model: "claude:claude-opus-5-5", Until: time.Now().Add(time.Hour)}}, "claude:claude-sonnet-5-5", ""},
-		{"agy has no interactive session", []string{"agy:gemini-4-neon"}, nil, "", "agy has no interactive session"},
-		{"no backend", []string{"ollama:llama-5"}, nil, "", `no "ollama" provider`},
-		{"every model at a limit", []string{"claude:claude-opus-5-5"}, limited, "", "claude:claude-opus-5-5 is at the claude usage limit"},
-	} {
-		t.Run(c.name, func(t *testing.T) {
-			var model string
-			cmd, id, err := ownerCommand(backends, c.list, c.paused, func(_, m string) agent.Spec {
-				model = m
-				return agent.Spec{Dir: "/repo", Model: m, Env: []string{"K=v"}, Sandbox: &agent.Sandbox{}}
-			})
-			if c.err != "" {
-				if err == nil || !strings.Contains(err.Error(), c.err) || strings.Contains(err.Error(), "\n") {
-					t.Fatalf("ownerCommand(%q) = %v; want one line saying %q", c.list, err, c.err)
-				}
-				return
-			}
-			if err != nil {
-				t.Fatal(err)
-			}
-			_, want := agentrun.Split(c.id)
-			if id != c.id || model != want || !slices.Contains(cmd.Args, want) {
-				t.Errorf("session on %q for model %q, args %q; want %q", id, model, cmd.Args, c.id)
-			}
-			if cmd.Dir != "/repo" || !slices.Contains(cmd.Env, "K=v") {
-				t.Errorf("dir %q, env has K=v: %t; want the spec's", cmd.Dir, slices.Contains(cmd.Env, "K=v"))
-			}
-		})
 	}
 }
 
@@ -121,9 +74,7 @@ type recordingBackend struct {
 
 func (b *recordingBackend) Interactive(s agent.Spec) (*exec.Cmd, error) {
 	b.spec = s
-	cmd := exec.Command("true")
-	cmd.Dir = s.Dir
-	return cmd, nil
+	return (&agent.Claude{Bin: "true"}).Interactive(s)
 }
 
 // factory plan runs the planner in a clone of origin's default branch as
@@ -183,13 +134,18 @@ func TestPlanSessionRunsInAFreshCloneOfOrigin(t *testing.T) {
 	}
 	before := git(lead, "show-ref", "--heads") + "\n" + git(lead, "rev-parse", "HEAD") + "\n" + git(lead, "status", "--porcelain")
 
-	cfg := &config.Repo{Models: config.Models{Plan: config.ModelList{"claude:m"}}}
+	cfg := &config.Repo{Models: config.Models{Plan: config.ModelList{"claude:m@high", "claude:other"}}}
 	r := dispatch.NewRepo(lead, cfg)
 	r.SetFacts(dispatch.Facts{Branch: "main"})
 	be := &recordingBackend{}
 	backends := map[string]agent.Backend{"claude": be}
 	var during string
-	err := planSession(context.Background(), r, backends, nil, "/plugin", "/bin/factory", "a goal", func(cmd *exec.Cmd) (bool, error) {
+	override := "claude:outside@max"
+	c := planCmd{Model: &override, Goal: []string{"a", "goal"}}
+	err := c.planSession(context.Background(), r, backends, nil, "/plugin", "/bin/factory", func(cmd *exec.Cmd) (bool, error) {
+		if !slices.Contains(cmd.Args, "outside") || !slices.Contains(cmd.Args, "max") {
+			t.Errorf("planner arguments = %q", cmd.Args)
+		}
 		b, err := os.ReadFile(filepath.Join(cmd.Dir, "f"))
 		if err != nil {
 			return false, err
@@ -208,7 +164,10 @@ func TestPlanSessionRunsInAFreshCloneOfOrigin(t *testing.T) {
 	if clone == "" || clone == lead || during != "new" {
 		t.Errorf("session in %q reading f = %q; want a clone of origin's main reading %q", clone, during, "new")
 	}
-	if want := []string{"/bin/factory", "mcp", "--repo", lead, "--model", "claude:m"}; !slices.Equal(be.spec.MCP["factory"], want) {
+	if be.spec.Model != "outside" || be.spec.Effort != "max" || be.spec.Prompt != "plan a goal" {
+		t.Errorf("planner got model %q effort %q prompt %q", be.spec.Model, be.spec.Effort, be.spec.Prompt)
+	}
+	if want := []string{"/bin/factory", "mcp", "--repo", lead, "--model", override}; !slices.Equal(be.spec.MCP["factory"], want) {
 		t.Errorf("door %q, want %q", be.spec.MCP["factory"], want)
 	}
 	if _, err := os.Stat(clone); !errors.Is(err, os.ErrNotExist) {
@@ -226,7 +185,7 @@ func TestPlanSessionRunsInAFreshCloneOfOrigin(t *testing.T) {
 
 	t.Run("removed when the session does not start", func(t *testing.T) {
 		be := &recordingBackend{}
-		err := planSession(context.Background(), r, map[string]agent.Backend{"claude": be}, nil, "/plugin", "/bin/factory", "", func(*exec.Cmd) (bool, error) {
+		err := (planCmd{}).planSession(context.Background(), r, map[string]agent.Backend{"claude": be}, nil, "/plugin", "/bin/factory", func(*exec.Cmd) (bool, error) {
 			return false, errors.New("no terminal")
 		})
 		if err == nil || be.spec.Dir == "" {
@@ -241,11 +200,14 @@ func TestPlanSessionRunsInAFreshCloneOfOrigin(t *testing.T) {
 	// is in the one they trusted the first time.
 	t.Run("the same folder every session", func(t *testing.T) {
 		be := &recordingBackend{}
-		err := planSession(context.Background(), r, map[string]agent.Backend{"claude": be}, nil, "/plugin", "/bin/factory", "", func(cmd *exec.Cmd) (bool, error) {
+		err := (planCmd{}).planSession(context.Background(), r, map[string]agent.Backend{"claude": be}, nil, "/plugin", "/bin/factory", func(cmd *exec.Cmd) (bool, error) {
 			return false, cmd.Run()
 		})
 		if err != nil {
 			t.Fatal(err)
+		}
+		if be.spec.Model != "m" || be.spec.Effort != "high" {
+			t.Errorf("configured planner got model %q effort %q", be.spec.Model, be.spec.Effort)
 		}
 		if be.spec.Dir != clone {
 			t.Errorf("second session in %s, want the first's %s", be.spec.Dir, clone)
@@ -254,8 +216,8 @@ func TestPlanSessionRunsInAFreshCloneOfOrigin(t *testing.T) {
 
 	t.Run("refused while another session runs", func(t *testing.T) {
 		var second error
-		err := planSession(context.Background(), r, map[string]agent.Backend{"claude": &recordingBackend{}}, nil, "/plugin", "/bin/factory", "", func(cmd *exec.Cmd) (bool, error) {
-			second = planSession(context.Background(), r, map[string]agent.Backend{"claude": &recordingBackend{}}, nil, "/plugin", "/bin/factory", "", func(*exec.Cmd) (bool, error) {
+		err := (planCmd{}).planSession(context.Background(), r, map[string]agent.Backend{"claude": &recordingBackend{}}, nil, "/plugin", "/bin/factory", func(cmd *exec.Cmd) (bool, error) {
+			second = (planCmd{}).planSession(context.Background(), r, map[string]agent.Backend{"claude": &recordingBackend{}}, nil, "/plugin", "/bin/factory", func(*exec.Cmd) (bool, error) {
 				return false, errors.New("a second session ran")
 			})
 			if _, err := os.Stat(filepath.Join(cmd.Dir, "f")); err != nil {
@@ -270,4 +232,17 @@ func TestPlanSessionRunsInAFreshCloneOfOrigin(t *testing.T) {
 			t.Errorf("second session = %v, want %v", second, dispatch.ErrPlanRunning)
 		}
 	})
+}
+
+func TestPlanRefusesLimitedModelBeforeClone(t *testing.T) {
+	cfg := &config.Repo{Models: config.Models{Plan: config.ModelList{"claude:a", "claude:b"}}}
+	r := dispatch.NewRepo(t.TempDir(), cfg)
+	paused := map[string]config.Limit{"claude:weekly": {Model: "claude:a", Until: time.Now().Add(time.Hour)}}
+	err := (planCmd{}).planSession(t.Context(), r, agent.Backends(), paused, "", "", func(*exec.Cmd) (bool, error) {
+		t.Fatal("started a session")
+		return false, nil
+	})
+	if err == nil || !strings.Contains(err.Error(), "factory plan --model claude:b") {
+		t.Fatalf("want alternative before cloning, got %v", err)
+	}
 }
