@@ -329,3 +329,86 @@ func RefineDue(r RefineNow) bool {
 	}
 	return r.Fingerprint != r.Last.Fingerprint
 }
+
+// RefineWrite is what a refinement move writes on a bead: the planning text
+// (nil keeps it), and the status, label changes and state after it.
+type RefineWrite struct {
+	Text *beadtype.Spec
+	LifecycleUpdate
+}
+
+// RefineMove is refinement move m on bead cur, with state s. The move table
+// decides its status and lifecycle labels (Apply) and refuses a move the
+// bead's state does not allow; closable is whether refinement may close cur.
+// An update, which leaves the bead where it is, is no move of the table: it
+// writes the spec alone, and takes back the checks the old one had (Respec).
+func RefineMove(cur *beadtype.Bead, s State, m contract.Move, closable bool) (RefineWrite, error) {
+	var w RefineWrite
+	var spec *beadtype.Bead
+	var unrated []string // the rating labels the spec replaces
+	if rs := m.Spec; rs != nil {
+		// The priority stays until the next tick computes it from the rating.
+		w.Text = &beadtype.Spec{Title: rs.Title, Description: rs.Description, Acceptance: rs.Acceptance(), Design: rs.Design, Priority: cur.Priority}
+		if SourceOf(cur) == beadtype.Retro {
+			w.Text.Description = KeepRetroTrail(cur.Description, rs.Description)
+		}
+		spec = &beadtype.Bead{Title: w.Text.Title, Description: w.Text.Description, AcceptanceCriteria: w.Text.Acceptance, Design: w.Text.Design}
+		spec.Labels, unrated = respecLabels(cur, rs)
+	}
+	var action LifecycleAction
+	switch m.Action {
+	case "ready":
+		action = LifecycleAction{Kind: MoveRefineShape, Spec: spec}
+	case "plan":
+		action = LifecycleAction{Kind: MoveRefineSend}
+	case "defer":
+		action = LifecycleAction{Kind: MoveRefineDefer}
+	case "close":
+		action = LifecycleAction{Kind: MoveRefineClose, EligibleToClose: closable}
+	case "update":
+		if spec == nil {
+			return RefineWrite{}, fmt.Errorf("update requires a spec")
+		}
+		w.State = s
+		w.Remove = append(StaleLabels(cur, spec.Labels), Respec(cur, spec)...)
+		for _, l := range spec.Labels {
+			if !cur.Has(l) {
+				w.Add = append(w.Add, l)
+			}
+		}
+	default:
+		return RefineWrite{}, fmt.Errorf("unknown action %q", m.Action)
+	}
+	if action.Kind != "" {
+		u, err := Apply(LifecycleInput{Bead: *cur, State: s}, action)
+		if err != nil {
+			return RefineWrite{}, err
+		}
+		w.LifecycleUpdate = u
+	}
+	for _, l := range unrated {
+		if !slices.Contains(w.Remove, l) {
+			w.Remove = append(w.Remove, l)
+		}
+	}
+	if m.Spec != nil {
+		w.State.WritePaths = slices.Compact(slices.Sorted(slices.Values(m.Spec.WritePaths)))
+	}
+	return w, nil
+}
+
+// respecLabels are the labels refinement's spec rs gives cur: its rating,
+// size, tier and risks, with the risks its goal covers. unrated are the
+// rating labels of cur they replace.
+func respecLabels(cur *beadtype.Bead, rs *contract.Respec) (labels, unrated []string) {
+	labels = []string{UrgentPrefix + rs.Urgent}
+	if rs.Goal != "" {
+		labels = append(labels, GoalPrefix+rs.Goal)
+	}
+	_, unrated = RatingLabels(cur, rs.Urgent, rs.Goal)
+	labels = append(labels, "size:"+rs.Size)
+	if rs.Advanced {
+		labels = append(labels, beadtype.TierAdvanced)
+	}
+	return append(labels, rs.RiskLabels()...), unrated
+}
