@@ -34,9 +34,10 @@ type Workspace interface {
 	// workspace's branch, as name <email>: container.MergeClean,
 	// MergeConflicts (left for the run to resolve) or MergeUpToDate.
 	Merge(ctx context.Context, r *Repo, id, base, baseCommit, name, email string) (string, error)
-	// Prepare readies spec to run the agent of provider in workspace id, with
-	// the host files inputs delivered where InputPath says the run sees them.
-	Prepare(ctx context.Context, r *Repo, id, provider string, spec *agent.Spec, inputs []string) error
+	// Prepare readies spec to run an agent in workspace id, signed in to
+	// providers, with the host files inputs delivered where InputPath says
+	// the run sees them.
+	Prepare(ctx context.Context, r *Repo, id string, providers []string, spec *agent.Spec, inputs []string) error
 	// PinRules puts the rules the agents load by themselves as they are on
 	// base in place of the clone's (container.PinRulesScript).
 	PinRules(ctx context.Context, r *Repo, id, base string) error
@@ -75,6 +76,7 @@ func wsPrefix(r *Repo) string              { return config.WorkspaceName(r.Name)
 func beadWS(r *Repo, bead string) string   { return wsPrefix(r) + pipeline.WorkspaceBead + bead }
 func reviewWS(r *Repo, bead string) string { return wsPrefix(r) + pipeline.WorkspaceReview + bead }
 func planningWS(r *Repo) string            { return wsPrefix(r) + pipeline.WorkspacePlanning }
+func sessionWS(r *Repo) string             { return wsPrefix(r) + pipeline.WorkspaceSession }
 func probeWS(r *Repo, scope string) string {
 	return wsPrefix(r) + pipeline.WorkspaceProbe + config.WorkspaceName(scope)
 }
@@ -150,6 +152,12 @@ func (d *Dispatcher) removeBead(ctx context.Context, r *Repo, bead, branch strin
 // prepareSpec readies spec to run in workspace ws with the run's input files,
 // named in runDir, on the provider of the run's model.
 func (d *Dispatcher) prepareSpec(ctx context.Context, r *Repo, id, ws, model string, spec *agent.Spec, inputs []string) error {
+	provider, _ := agentrun.Split(model)
+	return d.prepareSignedIn(ctx, r, id, ws, []string{provider}, spec, inputs)
+}
+
+// prepareSignedIn is prepareSpec for a run signed in to providers.
+func (d *Dispatcher) prepareSignedIn(ctx context.Context, r *Repo, id, ws string, providers []string, spec *agent.Spec, inputs []string) error {
 	var files []string
 	for _, name := range inputs {
 		files = append(files, filepath.Join(runDir(r, id), name))
@@ -157,8 +165,7 @@ func (d *Dispatcher) prepareSpec(ctx context.Context, r *Repo, id, ws, model str
 	name, email := r.Git.Identity(ctx)
 	spec.Env = append(spec.Env, "GIT_AUTHOR_NAME="+name, "GIT_AUTHOR_EMAIL="+email,
 		"GIT_COMMITTER_NAME="+name, "GIT_COMMITTER_EMAIL="+email)
-	provider, _ := agentrun.Split(model)
-	return d.Workspace.Prepare(ctx, r, ws, provider, spec, files)
+	return d.Workspace.Prepare(ctx, r, ws, providers, spec, files)
 }
 
 // probeSpec readies spec to probe the usage limit on scope in a new
@@ -195,7 +202,7 @@ func (d *Dispatcher) probeIn(ctx context.Context, r *Repo, scope, provider strin
 	if err := d.Workspace.Make(ctx, ws); err != nil {
 		return nil, err
 	}
-	if err := d.Workspace.Prepare(ctx, r, ws, provider, spec, nil); err != nil {
+	if err := d.Workspace.Prepare(ctx, r, ws, []string{provider}, spec, nil); err != nil {
 		remove()
 		return nil, err
 	}

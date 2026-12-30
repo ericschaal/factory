@@ -8,6 +8,7 @@ import (
 	"os/exec"
 	"os/signal"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"syscall"
 	"time"
@@ -15,6 +16,7 @@ import (
 	"github.com/ericschaal/factory/internal/agent"
 	"github.com/ericschaal/factory/internal/agentrun"
 	"github.com/ericschaal/factory/internal/config"
+	"github.com/ericschaal/factory/internal/container"
 	"github.com/ericschaal/factory/internal/dispatch"
 	"github.com/ericschaal/factory/internal/events"
 	"github.com/ericschaal/factory/internal/pipeline"
@@ -63,11 +65,14 @@ func (c planCmd) Run(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	repo := r.Path
+	g, err := config.LoadGlobal()
+	if err != nil {
+		return err
+	}
+	r.Mirror = filepath.Join(g.Containers.Mirrors, r.Name)
 	// Its own copy: rewriting the dispatcher's while it runs would pull the
 	// skills out from under a live run.
-	dir, err := plugin.Materialize(filepath.Base(repo)+"-plan", repo)
-	if err != nil {
+	if r.PluginDir, err = plugin.Materialize(r.Name+"-plan", r.Path); err != nil {
 		return err
 	}
 	self, err := os.Executable()
@@ -81,7 +86,7 @@ func (c planCmd) Run(ctx context.Context) error {
 		ctrl = &config.Control{}
 	}
 	paused := pipeline.InForce(ctrl.Limits, time.Now())
-	if err := c.planSession(ctx, r, agent.Backends(), paused, dir, self, runOwner); err != nil {
+	if err := c.planSession(ctx, r, g.Containers, agent.Backends(), paused, self, dockerReady); err != nil {
 		return err
 	}
 	ready, err := dispatch.ReadyBeads(ctx, r)
@@ -89,11 +94,24 @@ func (c planCmd) Run(ctx context.Context) error {
 	return err
 }
 
-// planSession runs the planner on the terminal with run, in a clone of
-// origin's default branch made for it (dispatch.PlanClone) and removed when
-// it ends; its door, self's MCP server, reads and files r's beads.
-func (c planCmd) planSession(ctx context.Context, r *dispatch.Repo, backends map[string]agent.Backend, paused map[string]config.Limit, pluginDir, self string,
-	run func(*exec.Cmd) (bool, error)) error {
+// dockerReady pins the docker context and makes the runtime check
+// `factory run` makes.
+func dockerReady(ctx context.Context) error {
+	if _, err := container.PinContext(ctx, container.Docker{}); err != nil {
+		return fmt.Errorf("docker is not working, and the planner runs in a container: see `factory doctor`: %w", err)
+	}
+	if !container.Doctor(ctx, container.Docker{}, runtime.GOOS, os.Stderr) {
+		return errors.New("docker can't run the planner safely here: fix what `factory doctor` failed")
+	}
+	return nil
+}
+
+// planSession runs the planner on the terminal, in a container
+// (dispatch.OpenPlanSession) removed when it ends; its door, self's MCP
+// server on the host, reads and files r's beads. It starts no session
+// unless ready passes.
+func (c planCmd) planSession(ctx context.Context, r *dispatch.Repo, containers config.Containers, backends map[string]agent.Backend,
+	paused map[string]config.Limit, self string, ready func(context.Context) error) error {
 	live := make(map[string]bool, len(backends))
 	for provider, backend := range backends {
 		_, live[provider] = backend.(interactiveBackend)
@@ -102,87 +120,146 @@ func (c planCmd) planSession(ctx context.Context, r *dispatch.Repo, backends map
 	if err != nil {
 		return err
 	}
-	clone, remove, err := dispatch.PlanClone(ctx, r)
+	// From here on a SIGTERM, or the SIGHUP of a closed terminal, stops the
+	// session and still cleans up after it: neither may end the process.
+	stopped, release := signal.NotifyContext(context.Background(), syscall.SIGTERM, syscall.SIGHUP)
+	defer release()
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	defer context.AfterFunc(stopped, cancel)()
+	if err := ready(ctx); err != nil {
+		return err
+	}
+	fmt.Fprintln(os.Stderr, "Starting the planner's container.")
+	place, err := dispatch.OpenPlanSession(ctx, r, containers, id)
 	if err != nil {
-		return fmt.Errorf("cloning origin's %s for the planner: %w", r.Branch(), err)
+		return fmt.Errorf("readying the planner's container with origin's %s: %w", r.Branch(), err)
 	}
 	defer func() {
-		if err := remove(); err != nil {
-			fmt.Fprintf(os.Stderr, "factory: removing the planner's clone %s: %v\n", clone, err)
+		if err := place.Close(); err != nil {
+			fmt.Fprintln(os.Stderr, "factory: removing the planner's container and volume:", err)
 		}
 	}()
 	session := agent.NewSessionID()
 	provider, model := agentrun.Split(id)
-	door := []string{self, "mcp", "--repo", r.Path, "--model", id}
 	goal := strings.TrimSpace(strings.Join(c.Goal, " "))
-	spec := dispatch.OwnerSession(clone, model, pluginDir, planPrompt(goal), door)
+	spec := dispatch.OwnerSession(model, planPrompt(goal))
 	spec.SessionID = session
 	spec.Effort = agentrun.Effort(id)
-	cmd, err := backends[provider].(interactiveBackend).Interactive(spec)
+	spec.Container = place.Container
+	name := container.AgentName(place.Container.RunID)
+	cmd, err := backends[provider].(interactiveBackend).Interactive(spec, name, isTerminal(os.Stdin))
 	if err != nil {
 		return err
 	}
 	cmd.Stdin, cmd.Stdout, cmd.Stderr = os.Stdin, os.Stdout, os.Stderr
-	ev := events.Event{Event: events.PlanStarted, Run: "plan-" + session, Model: id}
+	run := "plan-" + session
+	ev := events.Event{Event: events.PlanStarted, Run: run, Model: id}
 	if err := r.Log.Add(ev); err != nil {
 		fmt.Fprintln(os.Stderr, "factory: recording planning start:", err)
 	}
 	fmt.Fprintln(os.Stderr, "Planning with", id)
-	terminated, err := run(cmd)
+	terminated, err := runOwner(stopped, cmd, name, []string{self, "mcp", "--repo", r.Path, "--model", id})
 	ev.Event = events.PlanEnded
 	if terminated || err != nil {
 		ev.Detail = "stopped"
 	}
-	if provider == "claude" {
-		res, readErr := agent.InteractiveUsage(session)
-		if readErr != nil {
-			fmt.Fprintln(os.Stderr, "factory: reading planning usage:", readErr)
-		}
-		ev.Measure(id, res)
+	main, subagents := dispatch.TranscriptPaths(r, run)
+	if saveErr := place.Container.EndSession(main, subagents); saveErr != nil {
+		fmt.Fprintln(os.Stderr, "factory: keeping what the session left:", saveErr)
 	}
+	res, readErr := agent.InteractiveUsage(main, subagents)
+	if readErr != nil {
+		fmt.Fprintln(os.Stderr, "factory: reading planning usage:", readErr)
+	}
+	ev.Measure(id, res)
 	if logErr := r.Log.Add(ev); logErr != nil {
 		fmt.Fprintln(os.Stderr, "factory: recording planning end:", logErr)
 	}
-	var exit *exec.ExitError
-	if err != nil && !errors.As(err, &exit) {
-		return fmt.Errorf("the %s session did not run: %w", id, err)
-	}
 	if terminated {
-		return errors.New("stopped by SIGTERM")
+		return errors.New("stopped by a signal")
+	}
+	// An exit code of -1 is the docker CLI killed by a signal: not the
+	// session's own exit either, and a SIGHUP sent to the whole process
+	// group can end the CLI before it is seen here.
+	if exit, ok := errors.AsType[*exec.ExitError](err); ok && exit.ExitCode() >= 0 && !dockerFailed(exit.ExitCode()) {
+		return nil // the session's own exit
+	}
+	if err != nil {
+		return fmt.Errorf("the %s session did not run to its end: %w", id, err)
 	}
 	return nil
 }
 
-// runOwner runs the interactive child and waits for it. The child
-// stays in factory's process group, the terminal's foreground one, so it can
-// read the terminal and gets Ctrl-C from it: factory catches Ctrl-C too, so
-// it does not end factory, and handles it (not ignores it), so the child still
-// gets it. A SIGTERM sent to factory alone is passed on to the child, which
-// would otherwise outlive it. It reports whether factory got one.
-func runOwner(cmd *exec.Cmd) (terminated bool, err error) {
+// dockerFailed reports whether docker run's exit code is docker's own
+// failure, or a command it could not run, not the session's (notSignedIn).
+func dockerFailed(code int) bool { return code >= 125 && code <= 127 }
+
+// stopDeadline is how long a stopped session's docker CLI gets to end once
+// its container is being removed, before it is killed.
+const stopDeadline = 30 * time.Second
+
+// runOwner runs the session's docker command, for the container name, with
+// door, its tools' server, on the host (dispatch.ServeDoor), and waits for
+// it. On a terminal Ctrl-C is a key the session reads; factory catches the
+// signal too, so one sent to its process group does not end it before it
+// has cleaned up. When stopped ends, a SIGTERM or SIGHUP sent to factory,
+// the session ends, and runOwner reports it; one that was stopped already
+// does not start. Signalling the docker CLI does not reliably end the
+// container, so on every way out the container is removed by name, and then
+// the door's processes are stopped. A stopped session's container may not
+// exist yet, so it is removed again until the docker CLI ends, which is
+// killed at stopDeadline.
+func runOwner(stopped context.Context, cmd *exec.Cmd, name string, door []string) (terminated bool, err error) {
 	sigs := make(chan os.Signal, 1)
-	signal.Notify(sigs, os.Interrupt, syscall.SIGTERM)
+	signal.Notify(sigs, os.Interrupt)
 	defer signal.Stop(sigs)
+	if stopped.Err() != nil {
+		return true, nil
+	}
 	if err := cmd.Start(); err != nil {
 		return false, err
 	}
+	ctx, cancel := context.WithCancel(context.Background())
+	served := make(chan error, 1)
+	go func() { served <- dispatch.ServeDoor(ctx, name, door) }()
 	done := make(chan error, 1)
 	go func() { done <- cmd.Wait() }()
+	remove := func() {
+		if err := removeContainer(name); err != nil && !strings.Contains(strings.ToLower(err.Error()), "no such container") {
+			fmt.Fprintf(os.Stderr, "factory: removing the planner's container %s: %v\n", name, err)
+		}
+	}
+	defer func() {
+		remove()
+		cancel()
+		if err := <-served; err != nil {
+			fmt.Fprintln(os.Stderr, "factory: the planner's factory tools:", err)
+		}
+	}()
+	select {
+	case err := <-done:
+		return stopped.Err() != nil, err
+	case <-stopped.Done():
+	}
+	deadline := time.After(stopDeadline)
+	again := time.NewTicker(500 * time.Millisecond)
+	defer again.Stop()
 	for {
+		remove()
 		select {
-		case s := <-sigs:
-			if s == syscall.SIGTERM {
-				terminated = true
-				_ = cmd.Process.Signal(syscall.SIGTERM)
-			}
 		case err := <-done:
-			return terminated, err
+			return true, err
+		case <-deadline:
+			_ = cmd.Process.Kill()
+			return true, <-done
+		case <-again.C:
 		}
 	}
 }
 
 type interactiveBackend interface {
-	Interactive(agent.Spec) (*exec.Cmd, error)
+	Interactive(s agent.Spec, name string, tty bool) (*exec.Cmd, error)
 }
 
 // planPrompt is plan-beads' arguments: plan the goal, or no mode so it asks

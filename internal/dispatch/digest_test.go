@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -321,6 +322,17 @@ func TestDigestBeadsFetchesPROnlyWhenStuck(t *testing.T) {
 }
 
 func TestDigestRetryAfterPartialWrite(t *testing.T) {
+	// Keep the file size limit away from the package's test-access log.
+	const child = "FACTORY_TEST_DIGEST_PARTIAL_WRITE"
+	if os.Getenv(child) != "1" {
+		cmd := exec.CommandContext(t.Context(), os.Args[0], "-test.run=^"+t.Name()+"$")
+		cmd.Env = append(os.Environ(), child+"=1")
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("partial write child: %v\n%s", err, out)
+		}
+		return
+	}
+
 	dir := t.TempDir()
 	stub := filepath.Join(dir, "bd-empty")
 	if err := os.WriteFile(stub, []byte("#!/bin/sh\necho '[]'\n"), 0o755); err != nil {

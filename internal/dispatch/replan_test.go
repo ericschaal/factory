@@ -102,6 +102,14 @@ func TestE2EReplan(t *testing.T) {
 	if turns != 2 {
 		t.Errorf("%d turns, want 2 (one repair)", turns)
 	}
+	// An unattended planner is signed in as the live session is; a build
+	// run to its own provider alone (TestSignIn).
+	h.ws.mu.Lock()
+	signedIn := h.ws.signedIn[planningWS(h.r)]
+	h.ws.mu.Unlock()
+	if want := PlannerSignIns(h.r, h.r.Config().Models.Plan[0]); !slices.Equal(signedIn, want) || len(want) == 0 {
+		t.Errorf("the replan was signed in to %q, want %q", signedIn, want)
+	}
 	for _, want := range []string{"# Replan " + export, "CSV or JSON?", "B) JSON", "Keep it small."} {
 		if !strings.Contains(brief, want) {
 			t.Errorf("brief lacks %q:\n%s", want, brief)
