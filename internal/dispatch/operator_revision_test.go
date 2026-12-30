@@ -17,6 +17,7 @@ import (
 type editBeforeOperatorWrite struct {
 	beadStore
 	current beads.Bead
+	update  beads.Update
 	reads   int
 	wrote   bool
 	notes   []string
@@ -34,6 +35,7 @@ func (s *editBeforeOperatorWrite) Show(context.Context, string) (*beads.Bead, er
 }
 
 func (s *editBeforeOperatorWrite) Update(_ context.Context, _, _ string, u beads.Update) error {
+	s.update = u
 	s.current.Description = "Edited directly after Factory read the approval scope"
 	s.current.Revision = "3000000000000000002"
 	if u.IfRevision != "" && u.IfRevision != s.current.Revision {
@@ -108,6 +110,9 @@ func TestOperatorWriteRejectsEditBetweenCheckAndWrite(t *testing.T) {
 		{"queue request", "", nil, Queue},
 		{"drop", "", nil, Drop},
 		{"later", "", nil, Later},
+		{"take back", beads.Replan, nil, func(ctx context.Context, r *Repo, id, _ string) (string, error) {
+			return CancelReplan(ctx, r, id)
+		}},
 		{"send to planner", "", nil, func(ctx context.Context, r *Repo, id, seen string) (string, error) {
 			return RequestReplan(ctx, r, id, seen, nil, "")
 		}},
@@ -125,8 +130,21 @@ func TestOperatorWriteRejectsEditBetweenCheckAndWrite(t *testing.T) {
 			}
 			path := t.TempDir()
 			r := &Repo{Name: "sample", Path: path, BD: store, Log: events.Open(path, "sample")}
+			snapshot := store.current
 			if out, err := test.act(t.Context(), r, "sample-a", pipeline.Hash(&store.current)); !errors.Is(err, pipeline.ErrStale) || store.wrote {
 				t.Fatalf("changed bead write: output %q, err %v, committed %v", out, err, store.wrote)
+			}
+			if u := store.update; u.IfStatus != snapshot.Status || u.IfRevision != snapshot.Revision {
+				t.Errorf("write guards = (%q, %q), want (%q, %q)", u.IfStatus, u.IfRevision, snapshot.Status, snapshot.Revision)
+			}
+			evs, err := r.Log.Read()
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, e := range evs {
+				if e.Event == events.ReplanEnded {
+					t.Errorf("replan ended on a refused write: %+v", e)
+				}
 			}
 			if store.current.Description != edited {
 				t.Errorf("description after the refused write = %q, want the edit %q", store.current.Description, edited)
