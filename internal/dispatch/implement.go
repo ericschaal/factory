@@ -351,13 +351,13 @@ func (j *implementJob) apply(ctx context.Context, d *Dispatcher, lr *liveRun, b 
 		return err
 	}
 	if out.Outcome.Kind == contract.OutcomeAdvanced {
-		_ = r.Log.Add(events.Event{Bead: lr.bead.ID, Title: lr.bead.Title, Run: lr.id, Model: lr.start.Model, Event: events.HandedUp, Detail: oneLine(out.Outcome.Advanced, 300)})
+		_ = r.Log.Add(events.Event{Bead: lr.bead.ID, Title: lr.bead.Title, Run: lr.id, Model: lr.start.Model, Event: events.HandedUp, Detail: pipeline.OneLine(out.Outcome.Advanced, 300)})
 	}
 	if a, ok := act.(pipeline.Reshape); ok {
 		if err := d.removeBeadWorkspace(ctx, r, lr.bead.ID); err != nil {
 			d.logf("%s %s: removing reshaped bead's workspace: %v", r.Name, lr.bead.ID, err)
 		}
-		_ = r.Log.Add(events.Event{Bead: lr.bead.ID, Title: lr.bead.Title, Run: lr.id, Model: lr.start.Model, Event: events.BeadReshaped, Detail: oneLine(a.Reason, 300)})
+		_ = r.Log.Add(events.Event{Bead: lr.bead.ID, Title: lr.bead.Title, Run: lr.id, Model: lr.start.Model, Event: events.BeadReshaped, Detail: pipeline.OneLine(a.Reason, 300)})
 	}
 	d.ended(ctx, lr, w, "")
 	return nil
@@ -437,7 +437,7 @@ func (j *implementJob) publish(ctx context.Context, lr *liveRun, filed []string)
 	// have moved that.
 	if err := r.Git.PushRef(ctx, j.wt.Head, in.Branch); err != nil {
 		if errors.Is(err, gitx.ErrNonFastForward) {
-			return "", failRun{"push of " + in.Branch + " was refused (the remote has commits this run lacks): " + oneLine(err.Error(), 300)}
+			return "", failRun{"push of " + in.Branch + " was refused (the remote has commits this run lacks): " + pipeline.OneLine(err.Error(), 300)}
 		}
 		return "", fmt.Errorf("push %s: %w", in.Branch, err)
 	}

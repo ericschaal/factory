@@ -122,7 +122,7 @@ func tooLateToDrop(tag string, b *beads.Bead) string {
 	case pipeline.ClosedDropped:
 		return tag + " is already dropped."
 	}
-	return tag + " is already closed: " + oneLine(b.CloseReason, 160)
+	return tag + " is already closed: " + pipeline.OneLine(b.CloseReason, 160)
 }
 
 // dropRequested carries out the drop requests on beads in any status but
@@ -336,7 +336,7 @@ func (d *Dispatcher) unreadyDependents(ctx context.Context, r *Repo, b *beads.Be
 // error: the drop is tried again each tick and the bead waits meanwhile.
 func (d *Dispatcher) dropFailed(ctx context.Context, r *Repo, b *beads.Bead, err error) {
 	d.logf("%s %s: drop: %v", r.Name, b.ID, err)
-	detail := oneLine(err.Error(), 160)
+	detail := pipeline.OneLine(err.Error(), 160)
 	d.noticeOnce(ctx, r,
 		events.Event{Bead: b.ID, Title: b.Title, Event: events.DropFailed, Detail: detail},
 		notify.Notice{Kind: notify.Failed, Repo: r.Name, Bead: b.ID, Title: b.Title,
