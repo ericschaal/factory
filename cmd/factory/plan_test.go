@@ -406,11 +406,49 @@ func TestPlanOnCodexNeedsATerminal(t *testing.T) {
 	}
 }
 
+// A planning session removes a leftover host clone folder from an earlier
+// version, leaves other entries in the throwaway clones folder alone, and
+// starts cleanly when no leftover folder is there.
+func TestPlanSessionRemovesLeftoverHostClone(t *testing.T) {
+	r, c, dir, door := planFixture(t)
+	if err := os.WriteFile(filepath.Join(dir, "exit"), nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	leftover := filepath.Join(r.Git.WorktreesDir(), "plan")
+	if err := os.MkdirAll(leftover, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(leftover, "stale"), []byte("old"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	other := filepath.Join(r.Git.WorktreesDir(), "other", "keep")
+	if err := os.MkdirAll(filepath.Dir(other), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(other, []byte("keep"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := (planCmd{}).planSession(context.Background(), r, c, agent.Backends(), noControl(t), door, true, ready); err != nil {
+		t.Fatalf("first session: %v", err)
+	}
+	if _, err := os.Stat(leftover); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("leftover plan folder after session: err = %v, want not exist", err)
+	}
+	if b, err := os.ReadFile(other); err != nil || string(b) != "keep" {
+		t.Errorf("other entry after session: %q, %v; want keep", b, err)
+	}
+
+	if err := (planCmd{}).planSession(context.Background(), r, c, agent.Backends(), noControl(t), door, true, ready); err != nil {
+		t.Fatalf("session without leftover plan folder: %v", err)
+	}
+}
+
 // Ctrl-C does not end the session; a SIGTERM sent to factory plan does, and
 // so does the SIGHUP of a closed terminal, even before docker has made the
 // container: each leaves no container, volume or door process, and the
 // session's end is still recorded. A second session of the repo is refused
-// while the first runs.
+// while the first runs, and leaves any leftover plan folder in place.
 func TestPlanSessionStopsOnASignal(t *testing.T) {
 	for name, tc := range map[string]struct {
 		sig  syscall.Signal
@@ -431,8 +469,8 @@ func TestPlanSessionStopsOnASignal(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
-			var second error
-			var early bool
+			var second, staleErr error
+			var early, staleKept bool
 			signalled := make(chan struct{})
 			go func() {
 				defer close(signalled)
@@ -450,10 +488,16 @@ func TestPlanSessionStopsOnASignal(t *testing.T) {
 						}
 						time.Sleep(50 * time.Millisecond)
 					}
+					stale := filepath.Join(r.Git.WorktreesDir(), "plan", "keep")
+					if staleErr = os.MkdirAll(filepath.Dir(stale), 0o755); staleErr == nil {
+						staleErr = os.WriteFile(stale, []byte("x"), 0o644)
+					}
 					second = (planCmd{}).planSession(context.Background(), r, c, agent.Backends(), noControl(t), door, true, ready)
+					_, err := os.Stat(stale)
+					staleKept = err == nil
 					_ = syscall.Kill(os.Getpid(), syscall.SIGINT)
 					time.Sleep(300 * time.Millisecond)
-					_, err := os.Stat(filepath.Join(dir, "removed"))
+					_, err = os.Stat(filepath.Join(dir, "removed"))
 					early = err == nil
 				}
 				_ = syscall.Kill(os.Getpid(), tc.sig)
@@ -470,8 +514,14 @@ func TestPlanSessionStopsOnASignal(t *testing.T) {
 			if early {
 				t.Error("Ctrl-C removed the session's container")
 			}
+			if staleErr != nil {
+				t.Fatalf("create leftover plan folder: %v", staleErr)
+			}
 			if !tc.late && !errors.Is(second, dispatch.ErrPlanRunning) {
 				t.Errorf("second session = %v, want %v", second, dispatch.ErrPlanRunning)
+			}
+			if !tc.late && !staleKept {
+				t.Error("refused second session removed the leftover plan folder")
 			}
 			checkNothingLeft(t, dir, !tc.late)
 			if log, err := r.Log.Read(); err != nil || len(log) != 2 || log[1].Event != events.PlanEnded || log[1].Detail != "stopped" {
