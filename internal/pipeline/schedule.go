@@ -29,7 +29,7 @@ func Schedule(cands []Candidate, busy map[string]string, slots Slots) []Candidat
 	return picks
 }
 
-// SchedulePaths also reserves expected write paths. waits records the path
+// SchedulePaths also reserves estimated and published paths. waits records the path
 // and holder for candidates skipped while a slot was still free.
 func SchedulePaths(cands []Candidate, busy map[string]string, slots Slots) ([]Candidate, map[string]WorkWait) {
 	return schedule(cands, busy, slots, true)
@@ -110,6 +110,11 @@ func HoldWork(busy map[string]string, b *beadtype.Bead) {
 	holdWork(busy, b, true)
 }
 
+func workPaths(b *beadtype.Bead) []string {
+	s, _, _ := LoadState(b)
+	return slices.Concat(s.WritePaths, s.ObservedPaths)
+}
+
 func holdWork(busy map[string]string, b *beadtype.Bead, paths bool) {
 	hold := func(key string) {
 		if id := busy[key]; id == "" || b.ID < id {
@@ -120,8 +125,7 @@ func holdWork(busy map[string]string, b *beadtype.Bead, paths bool) {
 		hold("area:" + area)
 	}
 	if paths {
-		s, _, _ := LoadState(b)
-		for _, p := range s.WritePaths {
+		for _, p := range workPaths(b) {
 			hold("path:" + p)
 		}
 	}
@@ -140,8 +144,7 @@ func workWait(b *beadtype.Bead, holders map[string]string, paths bool) WorkWait 
 		}
 	}
 	if paths {
-		s, _, _ := LoadState(b)
-		for _, p := range s.WritePaths {
+		for _, p := range workPaths(b) {
 			key := "path:" + p
 			if id := holders[key]; id != "" && id != b.ID {
 				return WorkWait{Resource: key, Holder: id}

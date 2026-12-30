@@ -55,11 +55,19 @@ func TestE2EPRClosedOnGitHubDropsBead(t *testing.T) {
 	h := newHarness(t, 1, false)
 	id := h.bead("Closed", "c.txt", "c\n")
 	h.until("ready to merge", 20, func() bool { return h.r.Log.Seen(id, events.ReadyToMerge, h.headOf(id)) })
+	before, _, err := pipeline.LoadState(h.show(id))
+	if err != nil || !slices.Equal(before.ObservedPaths, []string{"c.txt"}) {
+		t.Fatalf("published paths %v, error %v", before.ObservedPaths, err)
+	}
 	h.gh.mu.Lock()
 	h.gh.find("1").state = "CLOSED"
 	h.gh.mu.Unlock()
 	h.until("dropped", 5, h.closed(id))
 	h.assertDropped(id)
+	after, ok, err := pipeline.LoadState(h.show(id))
+	if err != nil || !ok || after.PR != before.PR || len(after.ObservedPaths) != 0 {
+		t.Errorf("after drop got PR %q, paths %v, error %v", after.PR, after.ObservedPaths, err)
+	}
 	if strings.Contains(h.n.texts(), "closed without merging") {
 		t.Errorf("the lead was asked about a closed PR: %s", h.n.texts())
 	}

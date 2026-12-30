@@ -133,12 +133,14 @@ func ClosedLeftovers(b *beadtype.Bead, s State) (u LifecycleUpdate, writeState, 
 		return LifecycleUpdate{}, false, false
 	}
 	var remove []string
+	writeState = s.pendingPlan()
 	if ClosedAs(b.CloseReason) == ClosedDropped {
 		remove = DropLabels(b)
+		writeState = writeState || len(s.ObservedPaths) > 0
+		s.ObservedPaths = nil
 	} else if hasPending(b, s) {
 		remove = slices.Clone(pendingLabels)
 	}
-	writeState = s.pendingPlan()
 	if len(remove) == 0 && !writeState {
 		return LifecycleUpdate{}, false, false
 	}

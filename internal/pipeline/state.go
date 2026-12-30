@@ -28,7 +28,8 @@ type State struct {
 	// V is the version of this layout, StateVersion.
 	V int `json:"v"`
 	// PR is the bead's PR, from the latest record that names one.
-	PR string `json:"pr,omitempty"`
+	PR            string   `json:"pr,omitempty"`
+	ObservedPaths []string `json:"observed_paths,omitempty"`
 	// Author is the latest implement run.
 	Author *Author `json:"author,omitempty"`
 	// Authors are the models of the bead's implement runs, first run first.
@@ -262,8 +263,8 @@ func stepAnswer(s State, e Event) State {
 // stepRecord keeps what any record may carry, whoever wrote it.
 func stepRecord(s State, d *runrec.Doc, at time.Time) State {
 	s.Updated = at
-	if d.PR != "" {
-		s.PR = d.PR
+	if d.PR != "" && d.PR != s.PR {
+		s.PR, s.ObservedPaths = d.PR, nil
 	}
 	if d.Question != nil {
 		s.Question = d.Question
@@ -342,6 +343,9 @@ func stepImplement(s State, d *runrec.Doc) State {
 	}
 	a := &Author{Model: d.Model, Head: d.Head}
 	if d.Implement != nil {
+		if d.Outcome == beadtype.StageCI && d.Implement.Outcome.Kind == contract.OutcomeDone {
+			s.ObservedPaths = d.ObservedPaths
+		}
 		a.Flaky = d.Implement.Outcome.Flaky
 		if d.Session != "none" {
 			a.Session = d.Session
@@ -374,6 +378,7 @@ func stepDispatch(s State, d *runrec.Doc) State {
 	}
 	if d.Mode == runrec.ModeNoPR && d.Outcome == beadtype.StageImplement {
 		s.NoPR = true
+		s.ObservedPaths = nil
 	}
 	return s
 }
