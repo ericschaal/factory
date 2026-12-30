@@ -3,6 +3,7 @@ package dispatch
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -42,7 +43,10 @@ func LoadBrief(ctx context.Context, r *Repo) (contract.Brief, error) {
 		}
 		return b, nil
 	}
-	charter, _ := os.ReadFile(charterPath(r.Path))
+	charter, err := os.ReadFile(charterPath(r.Path))
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
+		return contract.Brief{}, fmt.Errorf("read the legacy charter: %w", err)
+	}
 	b := contract.Brief{Purpose: strings.TrimSpace(string(charter)), Goals: []contract.Goal{}}
 	if b.Purpose == "" {
 		return b, nil
