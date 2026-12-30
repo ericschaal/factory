@@ -233,7 +233,9 @@ func TestPlanSessionStopsOnSIGTERM(t *testing.T) {
 	r, c, dir, door := planFixture(t)
 	var second error
 	var early bool
+	signalled := make(chan struct{})
 	go func() {
+		defer close(signalled)
 		for range 400 {
 			if _, err := os.Stat(filepath.Join(dir, "running")); err == nil {
 				break
@@ -248,6 +250,7 @@ func TestPlanSessionStopsOnSIGTERM(t *testing.T) {
 		_ = syscall.Kill(os.Getpid(), syscall.SIGTERM)
 	}()
 	err := (planCmd{}).planSession(context.Background(), r, c, agent.Backends(), nil, door, ready)
+	<-signalled
 	if err == nil || !strings.Contains(err.Error(), "SIGTERM") {
 		t.Fatalf("planSession = %v, want stopped by SIGTERM", err)
 	}
