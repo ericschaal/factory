@@ -868,6 +868,10 @@ func TestE2EDropRefusedDependentKeepsItBlocked(t *testing.T) {
 	if texts := h.n.texts(); !strings.Contains(texts, "Your drop failed") || !strings.Contains(texts, dep) {
 		t.Errorf("lead not told why, naming %s:\n%s", dep, texts)
 	}
+	want := "Needs you\n  drop failed " + id + ` "Base": the factory tries again each tick; look at why (factory logs)` + "\n"
+	if st := Status(h.ctx, h.global, h.d.Control, h.d.Repos, h.d.Now()); !strings.Contains(st, want) {
+		t.Errorf("status does not open with the failed drop:\n%s", st)
+	}
 }
 
 // A drop takes stage:implement off the beads it blocks that nothing has
