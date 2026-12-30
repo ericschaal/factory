@@ -238,6 +238,7 @@ func (d *Dispatcher) startRuns(ctx context.Context, r *Repo, ctrl *config.Contro
 	}
 	ready, err := r.BD.Ready(ctx, []string{beads.StageImplement, beads.StageChanges, beads.StageReview})
 	if err != nil {
+		d.logf("%s: bd ready: %v", r.Name, err)
 		return ""
 	}
 	isReady := map[string]bool{}

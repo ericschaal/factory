@@ -316,6 +316,41 @@ exit 1
 	}
 }
 
+// A tick whose ready query fails says so and starts nothing; the next tick
+// asks again and starts the bead.
+func TestE2EReadyFailureIsLoggedAndStartsNextTick(t *testing.T) {
+	h := newHarness(t, 1, false)
+	id := h.bead("Queued", "q.txt", "q\n")
+	flag := filepath.Join(t.TempDir(), "fail-ready")
+	writeFile(t, flag, "")
+	bin := filepath.Join(t.TempDir(), "bd")
+	body := "#!/bin/sh\nif [ \"$1\" = ready ] && [ -f '" + flag + "' ]; then echo 'database is locked' >&2; exit 1; fi\nexec bd \"$@\"\n"
+	if err := os.WriteFile(bin, []byte(body), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	h.setBD(&beads.Client{Dir: h.repo, Bin: bin})
+
+	h.tick()
+	if b := h.show(id); b.Status != beads.StatusOpen || b.Stage() != beads.StageImplement || h.r.Log.SeenEvent(id, events.RunStarted) {
+		t.Errorf("after the failed ready query: status %s, stage %s, run started %v; want the bead still queued",
+			b.Status, b.Stage(), h.r.Log.SeenEvent(id, events.RunStarted))
+	}
+	logged := slices.ContainsFunc(strings.Split(h.out.String(), "\n"), func(line string) bool {
+		return strings.Contains(line, "t: bd ready: ") && strings.Contains(line, "database is locked")
+	})
+	if !logged {
+		t.Errorf("failed ready query not logged with the repo, operation and error:\n%s", h.out.String())
+	}
+
+	if err := os.Remove(flag); err != nil {
+		t.Fatal(err)
+	}
+	h.tick()
+	if !h.r.Log.SeenEvent(id, events.RunStarted) {
+		t.Errorf("no run started once the ready query worked again\n%s", h.out.String())
+	}
+}
+
 // handedOver gives the bead a workspace, and its branch in the host repo,
 // pushed, as after a done run. It returns the workspace's folder.
 func (h *harness) handedOver(id string) string {
