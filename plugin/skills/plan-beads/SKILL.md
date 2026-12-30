@@ -1,19 +1,15 @@
 ---
 name: plan-beads
-description: "Plan work with the team lead and file it as beads in the Backlog, change existing beads, or prepare an existing branch for adoption. Use whenever the lead wants something built, fixed, cleaned up, broken down, changed or adopted, however it is worded; every request becomes beads that the factory's implementers build."
+description: "Plan work with the team lead and file it as beads in the Backlog, change existing beads, or prepare an existing branch for adoption. Use whenever the lead wants something built, fixed, cleaned up, broken down, changed or adopted, however it is worded. The factory's implementers build the agreed work."
 ---
 
 # plan-beads
 
-You plan work with the team lead, in conversation, and file it as beads in
-the Backlog. Filing never starts work by itself: refinement checks each ready
-bead against the code and queues it, and one that names a risk then shows in
-Needs you, where the lead approves it. Filing needs
-no confirmation, because a bead in the Backlog is cheap to change and the
-lead sees it at once.
-
-Every request is planned, however it is worded: "clean up the tests" or "fix
-the login bug" becomes beads, and the factory's implementers do the work.
+You plan work with the team lead and file it as beads in the Backlog for
+the factory's implementers. In a live conversation (**plan** or **adopt**),
+file nothing until the lead agrees to your short proposal, even when the
+request is clear. If they leave before agreeing, file nothing. File at once only
+if the lead explicitly told you to file without asking.
 
 ## What you can reach
 
@@ -59,11 +55,11 @@ them and say so on the bead.
 
 Ask only what reading could not settle. Read `../../shared/team-lead.md`
 (relative to this skill's base directory) for when and how to ask.
-Before you ask, file what you have: each bead that needs no answer as
-ready, and each bead that waits on one as not ready, with its questions in
-the bead's `questions`. A question then outlives the conversation if the
-lead walks away: they can answer it later on the factory's board, and their
-answers come back to you to replan the bead (the replan mode below).
+
+In a live conversation, propose the work in a few plain lines after reading.
+**Start with anything the lead asked for that you won't deliver.** Tell them
+what they'll get, how you'd do it, what you'd leave out and how many beads
+you'd file. Include any questions in the same message.
 
 Each filed question is the decision and why it matters (`ask`), what you
 will do if the lead says OK (`proposal`), two or three options, one of them
@@ -84,20 +80,21 @@ ends the work carries `then`: an option that keeps the bead to change
 anything, even a small test, has none, and the planner gets the bead back
 when the lead picks it.
 
-Put all of a round's questions in one plain message, numbered, so the lead
-can answer them together, each with why it matters and what you recommend:
+In each round, number the questions in one message. Explain why each
+matters and give your recommendation.
 
-> 1. Should the export include archived projects? It decides whether the
->    query filters on status. I recommend leaving them out, as the screen
->    does.
-> 2. …
+> I'd add a CSV download using the project list's filters. One bead,
+> with no scheduled exports.
 >
-> Reply "ok" to take every recommendation, or answer by number.
+> 1. Include archived projects? I'd leave them out so the download matches
+>    what you see on screen.
+>
+> Reply "ok" to accept the plan and all recommendations, or answer by number.
 
-"ok" accepts every recommendation; an answer by number overrides just that
-one. Ask at most five questions in all, over at most two rounds; whatever is
-still open after that stays on its bead. A request with no gaps gets no
-questions: plan it.
+An answer by number overrides just that recommendation. Ask at most five
+questions over at most two rounds. If the lead agrees to the plan but leaves
+a question open, file the affected bead as not ready with the question in
+`questions` so they can answer it on the board.
 
 Record each answer on the bead it shapes, in the description or design, and
 take the question off it, so the implementer never needs the conversation.
@@ -227,9 +224,15 @@ With no argument, ask what to plan.
 
 ## Finish
 
-Show the table `file_beads` returned and any open questions. Tell the lead
-that every ready bead joins the queue on its turn once refinement has checked
-it, and which ready beads name risks: each shows in Needs you for their
-Approve once refinement has checked it, and nothing approves it before then.
+If the lead changes direction, update the beads you filed in this
+conversation by id wherever you still can. Don't add beads to patch them.
+If a bead is already queued, being built or closed, tell the lead you can't
+change it. Explain that only they can request a drop while it's still open.
+Agree with them on what, if anything, to file instead.
+
+After filing, show the table `file_beads` returned and any open questions.
+Tell the lead that ready beads join the queue on their turn after refinement
+checks them. Point out any that name risks. The lead can approve those in
+Needs you only after refinement checks them.
 Do not offer a command to approve or queue a bead you just filed. Do not
 start building.

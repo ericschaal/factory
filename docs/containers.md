@@ -21,7 +21,7 @@ of its reach. The factory drives the `docker` CLI only ([internal/container](../
 - **Codex's sign-in comes back out.** Codex rotates the refresh token of a
   ChatGPT sign-in and a superseded copy stops working, so the volume has a
   sign-in of its own, not a copy of the host's, and a run that refreshed it
-  writes it back ([`CodexSaveArgs`](../internal/container/args.go)); the
+  writes it back ([`CodexSaveArgs`](../internal/container/auth.go)); the
   later refresh of two always wins. Two runs that refresh at once leave one
   failing to sign in, which the retry of a failed run covers.
 - **One way to sign in, whatever the CLI keeps.** `factory login <provider>`

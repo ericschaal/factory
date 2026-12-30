@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"io"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -38,11 +37,6 @@ func (a *Agy) bin() string {
 		return a.Bin
 	}
 	return "agy"
-}
-
-// Interactive is unsupported: the factory starts agy only headless.
-func (a *Agy) Interactive(Spec) (*exec.Cmd, error) {
-	return nil, errors.ErrUnsupported
 }
 
 // alwaysProceed turns agy's own permission checks off for a confined run:
