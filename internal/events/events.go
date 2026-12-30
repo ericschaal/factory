@@ -101,6 +101,15 @@ const (
 	ImprovementChecked  = "improvement.checked"
 )
 
+// StopCause is why a run ended before it finished, through no fault of its
+// own.
+type StopCause string
+
+const (
+	StopInterrupted StopCause = "interrupted" // the dispatcher stopped or restarted while it ran
+	StopUsageLimit  StopCause = "usage limit"
+)
+
 // Event is one line of the log.
 type Event struct {
 	Time   time.Time `json:"time"`
@@ -118,6 +127,9 @@ type Event struct {
 	// Usage is what the run used, on the one event that ends it.
 	Usage   *agentrun.Usage   `json:"usage,omitempty"`
 	Pricing *agentrun.Pricing `json:"pricing,omitempty"`
+	// Stop is set on an end event whose Detail cannot say why the run
+	// stopped, because something else reads it.
+	Stop StopCause `json:"stop,omitempty"`
 	// Version is the factory build that wrote the event (Build), so friction
 	// can be traced to the revision that caused it.
 	Version string `json:"version,omitempty"`
