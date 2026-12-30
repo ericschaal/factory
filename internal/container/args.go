@@ -251,6 +251,9 @@ type Agent struct {
 	Mounts []SubpathMount
 	Limits Limits
 	Cmd    []string
+	// Attach is "" for a headless run. A live session's is "tty", on a
+	// terminal, or "stdin": docker's detach keys are then SessionDetachKeys.
+	Attach string
 }
 
 // AgentArgs runs the agent CLI on the factory's network with the run volume,
@@ -282,7 +285,17 @@ func AgentArgs(a Agent) ([]string, error) {
 	if err != nil {
 		return nil, err
 	}
-	args := append([]string{"run", "--rm", "--init", "--name", a.Name, "--label", RunLabel + "=" + a.RunID}, home...)
+	args := []string{"run", "--rm", "--init"}
+	switch a.Attach {
+	case "":
+	case "tty":
+		args = append(args, "--interactive", "--tty", "--detach-keys", SessionDetachKeys)
+	case "stdin":
+		args = append(args, "--interactive")
+	default:
+		return nil, fmt.Errorf("agent attach %q: want tty or stdin", a.Attach)
+	}
+	args = append(append(args, "--name", a.Name, "--label", RunLabel+"="+a.RunID), home...)
 	args = append(append(args, "--network", Network, "--cap-drop", "NET_RAW"), limits...)
 	args = append(args,
 		"--mount", "type=volume,src="+Volume(a.RunID)+",dst="+WorkDir,

@@ -10,7 +10,7 @@ import (
 	"io"
 	"os"
 	"os/exec"
-	"slices"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"time"
@@ -44,20 +44,13 @@ func prompt(s Spec) string {
 	return "/factory:" + s.Skill + " " + s.Prompt
 }
 
-// InteractiveArgs builds the command line for a session the lead talks to in
-// the terminal, starting with s's skill and prompt. It runs in restricted
-// mode, so no user, project or local settings, MCP servers or plugins but
-// s's apply and the file tools stay in s.Dir; with s.Sandbox, in Claude
-// Code's sandbox, which it refuses to start without. Only the plugin,
-// model, tools, MCP servers, subagents and sandbox of s apply. Auto mode decides what
-// is left to ask: the sandbox, not a prompt, is the boundary.
+// InteractiveArgs is the command a live session starts in its container
+// (Interactive): Claude Code on the terminal, starting with s's skill and
+// prompt, with the image's plugin and every permission, since the container
+// is the boundary: no tool list, no sandbox and no prompt to answer. Of MCP
+// servers it has s's only.
 func (c *Claude) InteractiveArgs(s Spec) ([]string, error) {
-	tools := s.Tools
-	if len(s.Subagents) > 0 {
-		tools = append(slices.Clone(tools), "Agent")
-	}
-	args := []string{"--model", s.Model, "--restricted", "--strict-mcp-config", "--permission-mode", "auto",
-		"--tools", strings.Join(tools, ",")}
+	args := []string{"claude", "--model", s.Model, "--strict-mcp-config", "--permission-mode", "bypassPermissions"}
 	if s.SessionID != "" {
 		args = append(args, "--session-id", s.SessionID)
 	}
@@ -65,22 +58,13 @@ func (c *Claude) InteractiveArgs(s Spec) ([]string, error) {
 		args = append(args, "--effort", s.Effort)
 	}
 	if len(s.Subagents) > 0 {
-		agents, err := sessionAgents(s)
+		b, err := json.Marshal(s.Subagents)
 		if err != nil {
 			return nil, err
 		}
-		args = append(args, "--agents", agents, "--agent", sessionAgent)
+		args = append(args, "--agents", string(b))
 	}
-	if s.PluginDir != "" {
-		args = append(args, "--plugin-dir", s.PluginDir)
-	}
-	if s.Sandbox != nil {
-		settings, err := sandboxSettings(s.Dir, s.Sandbox)
-		if err != nil {
-			return nil, err
-		}
-		args = append(args, "--settings", settings)
-	}
+	args = append(args, "--plugin-dir", container.PluginDir)
 	if len(s.MCP) > 0 {
 		servers := map[string]any{}
 		for name, argv := range s.MCP {
@@ -98,90 +82,97 @@ func (c *Claude) InteractiveArgs(s Spec) ([]string, error) {
 	if s.SystemPrompt != "" {
 		args = append(args, "--append-system-prompt", s.SystemPrompt)
 	}
-	if len(s.AllowedTools) > 0 {
-		args = append(args, "--allowedTools", strings.Join(s.AllowedTools, ","))
-	}
-	// The prompt goes after "--": --allowedTools otherwise swallows it.
+	// The prompt goes after "--": --mcp-config otherwise swallows it.
 	return append(args, "--", prompt(s)), nil
 }
 
-// sessionAgent is the agent an interactive session with subagents runs as:
-// Claude Code starts only the subagents an agent's tools name, as
-// Agent(<name>, ...), so none of its built-in ones, which have every tool.
-// Its empty prompt keeps Claude Code's own system prompt.
-const sessionAgent = "factory-session"
-
-// sessionAgents is the --agents of a session with subagents: each of
-// s.Subagents with only its own tools, and sessionAgent with s's tools, its
-// MCP servers' and the subagents. A subagent with no tools is refused, since
-// Claude Code gives one every tool, the MCP servers' included.
-func sessionAgents(s Spec) (string, error) {
-	type def struct {
-		Description string   `json:"description"`
-		Prompt      string   `json:"prompt"`
-		Tools       []string `json:"tools"`
-	}
-	agents := map[string]def{}
-	var names []string
-	for name, a := range s.Subagents {
-		if name == sessionAgent {
-			return "", fmt.Errorf("subagent %s: the session's own name", name)
-		}
-		if len(a.Tools) == 0 {
-			return "", fmt.Errorf("subagent %s has no tools", name)
-		}
-		agents[name] = def(a)
-		names = append(names, name)
-	}
-	slices.Sort(names)
-	tools := slices.Clone(s.Tools)
-	for name := range s.MCP {
-		tools = append(tools, "mcp__"+name)
-	}
-	slices.Sort(tools[len(s.Tools):])
-	tools = append(tools, "Agent("+strings.Join(names, ", ")+")")
-	agents[sessionAgent] = def{"The session the lead started.", "", tools}
-	b, err := json.Marshal(agents)
-	return string(b), err
-}
-
-// sandboxSettings is Claude Code settings that run every shell command of a
-// session in dir in the sandbox, or not at all: it reads dir and sb.Read
-// and nothing else of the home directory, writes nothing in dir, and has
-// no network. A sandboxed command runs without asking.
-func sandboxSettings(dir string, sb *Sandbox) (string, error) {
-	b, err := json.Marshal(map[string]any{"sandbox": map[string]any{
-		"enabled":                  true,
-		"failIfUnavailable":        true,
-		"allowUnsandboxedCommands": false,
-		"autoAllowBashIfSandboxed": true,
-		"filesystem": map[string]any{
-			"denyRead":  []string{"~/"},
-			"allowRead": append([]string{dir}, sb.Read...),
-			"denyWrite": []string{dir},
-		},
-	}})
-	return string(b), err
-}
-
-// Interactive is Claude Code started with InteractiveArgs, on the host: a
-// session with no sandbox is refused.
-func (c *Claude) Interactive(s Spec) (*exec.Cmd, error) {
-	if s.Sandbox == nil {
+// Interactive is the docker command that runs a live session, s, in the
+// container name of s.Container, on this process's terminal when tty: there
+// is no session on the host. The container has every sign-in s.Container
+// holds, and the caller removes it by name however the session ends
+// (PrepareSession, EndSession).
+func (c *Claude) Interactive(s Spec, name string, tty bool) (*exec.Cmd, error) {
+	if s.Container == nil {
 		return nil, errUncontained
-	}
-	bin, err := exec.LookPath(c.bin())
-	if err != nil {
-		return nil, err
 	}
 	args, err := c.InteractiveArgs(s)
 	if err != nil {
 		return nil, err
 	}
-	cmd := exec.Command(bin, args...)
-	cmd.Dir = s.Dir
-	cmd.Env = append(os.Environ(), s.Env...)
-	return cmd, nil
+	ctr := s.Container
+	cmd, vars, mounts := ctr.others("claude", container.WithClaudeToken(args...), claudeVars, claudeAuth(ctr))
+	var names []string
+	for _, kv := range vars {
+		k, _, _ := strings.Cut(kv, "=")
+		names = append(names, k)
+	}
+	attach := "stdin"
+	if tty {
+		attach = "tty"
+	}
+	docker, err := container.AgentArgs(container.Agent{RunID: ctr.RunID, Home: ctr.Home, Name: name, Image: ctr.Image, Mirror: ctr.Mirror,
+		Env: names, Mounts: mounts, Limits: ctr.Limits, Cmd: cmd, Attach: attach})
+	if err != nil {
+		return nil, err
+	}
+	env, err := container.HostEnv(os.Environ(), vars)
+	if err != nil {
+		return nil, err
+	}
+	run := exec.Command("docker", docker...)
+	run.Env = env
+	return run, nil
+}
+
+// PrepareSession readies the volume of a live session's container, c, for
+// Interactive: Claude's sign-in is there, the other providers' sign-ins c
+// holds are seeded, and Claude Code's settings skip its first-run screens.
+func (c *Container) PrepareSession(ctx context.Context) error {
+	if err := c.check(ctx); err != nil {
+		return err
+	}
+	if err := c.checkClaudeAuth(ctx); err != nil {
+		return err
+	}
+	if err := c.seedOthers(ctx, "claude"); err != nil {
+		return err
+	}
+	args, err := container.SessionSeedArgs(c.step())
+	if err != nil {
+		return err
+	}
+	if err := (container.Docker{}).Run(ctx, args...); err != nil {
+		return fmt.Errorf("readying the session's volume: %w", err)
+	}
+	return nil
+}
+
+// EndSession saves what a live session in c leaves, once its container is
+// gone: the Codex sign-in it refreshed, as runs do, and the transcript of
+// Claude Code's session, written to the host files main and subagents,
+// which it makes.
+func (c *Container) EndSession(session, main, subagents string) error {
+	var errs []error
+	if c.CodexAuth != "" {
+		if err := c.saveCodex(); err != nil {
+			errs = append(errs, fmt.Errorf("saving the sign-in codex refreshed: %w", err))
+		}
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 2*(stepDeadline+removeTimeout))
+	defer cancel()
+	for file, sub := range map[string]bool{main: false, subagents: true} {
+		args, err := container.TranscriptArgs(c.step(), session, sub)
+		if err == nil {
+			err = os.MkdirAll(filepath.Dir(file), 0o755)
+		}
+		if err == nil {
+			err = container.Docker{}.OutputFile(ctx, file, args...)
+		}
+		if err != nil {
+			errs = append(errs, fmt.Errorf("copying the transcript to %s: %w", file, err))
+		}
+	}
+	return errors.Join(errs...)
 }
 
 // Args builds the command line for a confined run on the host: nobody can
@@ -253,14 +244,14 @@ func (c *Claude) Start(ctx context.Context, s Spec) (Run, error) {
 	if in {
 		s.SystemPrompt = strings.TrimSpace(s.SystemPrompt + "\n\n" + ContainerNote)
 		ctr := *s.Container
-		return startIn(ctx, s, claudeCmd(s), claudeVars, claudeAuth(&ctr), ctr.checkClaudeAuth, parseLog)
+		return startIn(ctx, "claude", s, claudeCmd(s), claudeVars, claudeAuth(&ctr), ctr.checkClaudeAuth, parseLog)
 	}
 	return start(c.bin(), c.Args(s), s, append(os.Environ(), s.Env...), parseLog, "")
 }
 
 // claudeVars are set in a container run's container. Claude Code keeps its
 // sessions in the run volume, so a later run's --resume finds them.
-var claudeVars = []string{"CLAUDE_CONFIG_DIR=" + container.WorkDir + "/.claude-config"}
+var claudeVars = []string{container.ClaudeConfigVar}
 
 // claudeCmd is the command a container run starts: claude -p with the
 // image's plugin and every permission, since the container is the boundary.

@@ -167,18 +167,20 @@ func (w *DockerWorkspace) PinRules(ctx context.Context, r *Repo, id, base string
 	return nil
 }
 
-func (w *DockerWorkspace) Prepare(ctx context.Context, r *Repo, id, provider string, spec *agent.Spec, inputs []string) error {
+func (w *DockerWorkspace) Prepare(ctx context.Context, r *Repo, id string, providers []string, spec *agent.Spec, inputs []string) error {
 	img, err := w.image(ctx, r)
 	if err != nil {
 		return err
 	}
 	c := &agent.Container{Image: img, RunID: id, Home: w.Home, Mirror: r.Mirror, Limits: w.Limits, Inputs: inputs}
-	w.signIn(c, provider)
+	for _, p := range providers {
+		w.signIn(c, p)
+	}
 	spec.Container, spec.Dir = c, container.RepoDir
 	return nil
 }
 
-// signIn gives c provider's sign-in, and no other's.
+// signIn gives c provider's sign-in.
 func (w *DockerWorkspace) signIn(c *agent.Container, provider string) {
 	switch provider {
 	case "claude":

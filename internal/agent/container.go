@@ -143,11 +143,76 @@ func containerEnv(s Spec, vars []string) ([]string, error) {
 	return container.HostEnv(os.Environ(), slices.Concat(vars, s.Env))
 }
 
-// startIn checks s's container, runs prepare unless it is nil, delivers s's
-// inputs and starts its agent in its container, with its output in
-// s.LogPath as on the host.
-func startIn(ctx context.Context, s Spec, cmd, vars []string, mounts []container.SubpathMount, prepare func(context.Context) error, parse func(string, *agentrun.Result, time.Time)) (*proc, error) {
+// has reports whether c holds provider's sign-in for a run of another
+// provider, own: a planner's container has every sign-in the repo uses, so
+// it can try each CLI.
+func (c *Container) has(own, provider string) bool {
+	if own == provider {
+		return false
+	}
+	switch provider {
+	case "claude":
+		return c.ClaudeAuth != ""
+	case "agy":
+		return c.AgyAuth != ""
+	case "codex":
+		return c.CodexAuth != ""
+	}
+	return false
+}
+
+// others adds, to the command, variables and mounts of a run of provider
+// own, what the other providers' CLIs need to find the sign-ins c holds.
+func (c *Container) others(own string, cmd, vars []string, mounts []container.SubpathMount) ([]string, []string, []container.SubpathMount) {
+	vars, mounts = slices.Clone(vars), slices.Clone(mounts)
+	if c.has(own, "claude") {
+		cmd, vars, mounts = container.WithClaudeToken(cmd...), append(vars, claudeVars...), append(mounts, claudeAuth(c)...)
+	}
+	if c.has(own, "agy") {
+		vars, mounts = append(vars, agyVars...), append(mounts, agyHome(c)...)
+	}
+	if c.has(own, "codex") {
+		vars, mounts = append(vars, codexVars...), append(mounts, codexHome(c)...)
+	}
+	return cmd, vars, mounts
+}
+
+// seedOthers readies in c's volume the sign-ins others mounts.
+func (c *Container) seedOthers(ctx context.Context, own string) error {
+	if c.has(own, "claude") {
+		if err := c.checkClaudeAuth(ctx); err != nil {
+			return err
+		}
+	}
+	if c.has(own, "agy") {
+		if err := c.seedAgy(ctx); err != nil {
+			return err
+		}
+	}
+	if c.has(own, "codex") {
+		return c.seedCodex(ctx)
+	}
+	return nil
+}
+
+// startIn checks s's container, runs prepare unless it is nil, readies the
+// other providers' sign-ins it holds (others), delivers s's inputs and
+// starts the agent of provider own in its container, with its output in
+// s.LogPath as on the host. A Codex sign-in the run refreshed is saved back
+// when it exits, whichever provider it ran on.
+func startIn(ctx context.Context, own string, s Spec, cmd, vars []string, mounts []container.SubpathMount, prepare func(context.Context) error, parse func(string, *agentrun.Result, time.Time)) (*proc, error) {
 	name := container.AgentName(s.Container.RunID)
+	ctr := *s.Container
+	cmd, vars, mounts = ctr.others(own, cmd, vars, mounts)
+	if ctr.has(own, "codex") {
+		inner := parse
+		parse = func(path string, r *agentrun.Result, now time.Time) {
+			inner(path, r, now)
+			if err := ctr.saveCodex(); err != nil {
+				note(path, "saving the sign-in codex refreshed: %v", err)
+			}
+		}
+	}
 	args, err := dockerArgs(s, name, cmd, vars, mounts)
 	if err != nil {
 		return nil, err
@@ -163,6 +228,9 @@ func startIn(ctx context.Context, s Spec, cmd, vars []string, mounts []container
 		if err := prepare(ctx); err != nil {
 			return nil, err
 		}
+	}
+	if err := ctr.seedOthers(ctx, own); err != nil {
+		return nil, err
 	}
 	if err := s.Container.deliver(ctx); err != nil {
 		return nil, err
