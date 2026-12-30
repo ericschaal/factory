@@ -31,7 +31,7 @@ func TestPlanPromptAlwaysStartsTheSkill(t *testing.T) {
 
 func TestInteractiveBackends(t *testing.T) {
 	for name, backend := range agent.Backends() {
-		if _, ok := backend.(interactiveBackend); ok != (name == "claude") {
+		if _, ok := backend.(agent.Interactive); ok != (name != "agy") {
 			t.Errorf("%s interactive support = %v", name, ok)
 		}
 	}
@@ -141,11 +141,23 @@ func planFixture(t *testing.T) (r *dispatch.Repo, c config.Containers, dir, door
 	r = dispatch.NewRepo(lead, cfg)
 	r.SetFacts(dispatch.Facts{Branch: "main"})
 	r.Mirror, r.PluginDir = filepath.Join(tmp, "mirror"), plugin
+	skill := filepath.Join(plugin, "skills", "plan-beads")
+	if err := os.MkdirAll(skill, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(skill, "SKILL.md"), []byte("Plan with the lead.\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
 	c = config.Containers{CPUs: 1, Memory: "1g", PIDs: 64, ClaudeAuthVolume: "claude-vol", AgyAuthVolume: "agy-vol", CodexAuthVolume: "codex-vol"}
 	return r, c, dir, door
 }
 
 func ready(context.Context) error { return nil }
+
+// noControl is a control state with no limits, of the test's own.
+func noControl(t *testing.T) config.ControlFile {
+	return config.ControlFile(filepath.Join(t.TempDir(), "state.json"))
+}
 
 // dockerLog is what the stand-in docker ran, a command line each.
 func dockerLog(t *testing.T, dir string) []string {
@@ -157,14 +169,15 @@ func dockerLog(t *testing.T, dir string) []string {
 	return strings.Split(strings.TrimSpace(string(b)), "\n")
 }
 
-// checkNothingLeft: the session's container was removed by name and its
-// volume after it, nothing docker was asked to make carries the label a
+// checkNothingLeft: the session's container was removed by name, then the
+// Codex sign-in it may have refreshed was saved, and then its volume was
+// removed; nothing docker was asked to make carries the label a
 // dispatcher's sweep selects on, and no door process is left: with door,
 // one was started for the session's connection, and has exited.
 func checkNothingLeft(t *testing.T, dir string, door bool) {
 	t.Helper()
 	log := dockerLog(t, dir)
-	removed, volume := -1, -1
+	removed, saved, volume := -1, -1, -1
 	for i, line := range log {
 		if strings.Contains(line, container.HomeLabel) {
 			t.Errorf("a dispatcher's sweep would remove what this made: %s", line)
@@ -172,12 +185,15 @@ func checkNothingLeft(t *testing.T, dir string, door bool) {
 		if strings.HasPrefix(line, "rm --force factory-") && strings.Contains(line, ".plan-agent-") {
 			removed = i
 		}
+		if strings.Contains(line, "-save ") && strings.Contains(line, "src=codex-vol,dst=/auth ") {
+			saved = i
+		}
 		if strings.HasPrefix(line, "volume rm --force run-") && strings.HasSuffix(line, ".plan") {
 			volume = i
 		}
 	}
-	if removed < 0 || volume < removed {
-		t.Errorf("container removed at line %d, volume at %d; want the container by name, then the volume:\n%s", removed, volume, strings.Join(log, "\n"))
+	if removed < 0 || saved < removed || volume < saved {
+		t.Errorf("container removed at line %d, sign-in saved at %d, volume removed at %d; want them in that order:\n%s", removed, saved, volume, strings.Join(log, "\n"))
 	}
 	pids, _ := os.ReadFile(filepath.Join(dir, "door.pids"))
 	if door && len(strings.Fields(string(pids))) == 0 {
@@ -206,7 +222,7 @@ func TestPlanSessionRunsInAContainer(t *testing.T) {
 	}
 	override := "claude:outside@max"
 	cmd := planCmd{Model: &override, Goal: []string{"a", "goal"}}
-	if err := cmd.planSession(context.Background(), r, c, agent.Backends(), nil, door, ready); err != nil {
+	if err := cmd.planSession(context.Background(), r, c, agent.Backends(), noControl(t), door, ready); err != nil {
 		t.Fatal(err)
 	}
 	checkNothingLeft(t, dir, true)
@@ -249,6 +265,95 @@ func TestPlanSessionRunsInAContainer(t *testing.T) {
 	}
 }
 
+// factory plan on a Codex model runs Codex in the same container, with its
+// home readied, its door on the host, and its usage and transcript kept.
+func TestPlanSessionOnCodex(t *testing.T) {
+	r, c, dir, door := planFixture(t)
+	const thread = `{"type":"session_meta","payload":{"id":"t"}}
+{"type":"turn_context","payload":{"model":"gpt"}}
+{"type":"event_msg","payload":{"type":"token_count","info":{"total_token_usage":{"input_tokens":42},"last_token_usage":{"input_tokens":42}}}}
+`
+	for name, text := range map[string]string{"exit": "", "transcript": thread} {
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(text), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	cmd := planCmd{Model: new("codex:gpt@high"), Goal: []string{"a", "goal"}}
+	if err := cmd.planSession(context.Background(), r, c, agent.Backends(), noControl(t), door, ready); err != nil {
+		t.Fatal(err)
+	}
+	checkNothingLeft(t, dir, true)
+	all := strings.Join(dockerLog(t, dir), "\n")
+	_, session, ok := strings.Cut(all, "run --rm --init ")
+	if !ok {
+		t.Fatalf("no session:\n%s", all)
+	}
+	for _, want := range []string{"codex -m gpt --dangerously-bypass-approvals-and-sandbox", `model_reasoning_effort="high"`, "mcp_servers.factory.command",
+		"Base directory for this skill: " + container.PluginDir + "/skills/plan-beads", "Plan with the lead.", "ARGUMENTS: plan a goal"} {
+		if !strings.Contains(session, want) {
+			t.Errorf("no %q in the session's command line:\n%s", want, session)
+		}
+	}
+	for _, want := range []string{"src=codex-vol,dst=/auth,readonly", "-session-seed ", "-codex-session-seed ", `trust_level = "trusted"`} {
+		if !strings.Contains(all, want) {
+			t.Errorf("docker never ran %q:\n%s", want, all)
+		}
+	}
+	log, err := r.Log.Read()
+	if err != nil || len(log) != 2 || log[1].Event != events.PlanEnded || log[1].Model != "codex:gpt@high" || log[1].Usage == nil || log[1].Usage.Input != 42 {
+		t.Fatalf("planning journal = %+v, %v", log, err)
+	}
+	main, _ := dispatch.TranscriptPaths(r, log[1].Run)
+	if b, err := os.ReadFile(main); err != nil || string(b) != thread {
+		t.Errorf("transcript on the host: %q, %v", b, err)
+	}
+}
+
+// A session that ends at its usage limit leaves it in the control state, so
+// the next factory plan on that provider refuses until its reset time, and
+// one on another provider does not.
+func TestPlanRefusesAfterASessionHitItsLimit(t *testing.T) {
+	now := time.Now().UTC()
+	reset := now.Add(2 * time.Hour).Truncate(time.Second)
+	at := now.Format(time.RFC3339Nano)
+	for provider, tc := range map[string]struct{ transcript, model, other string }{
+		"claude": {fmt.Sprintf(`{"type":"assistant","timestamp":%q,"isApiErrorMessage":true,"apiErrorType":"rate_limit_error","apiErrorParams":{"rate_limit_info":{"status":"rejected","resetsAt":%d}},"message":{"id":"a","content":[{"type":"text","text":"limit"}]}}`, at, reset.Unix()),
+			"claude:m", "codex:m"},
+		"codex": {fmt.Sprintf(`{"type":"event_msg","timestamp":%q,"payload":{"type":"token_count","rate_limits":{"primary":{"used_percent":100,"resets_at":%d}}}}
+{"type":"event_msg","timestamp":%q,"payload":{"type":"task_complete","error":{"message":"You've hit your usage limit.","codex_error_info":"usage_limit_exceeded"}}}`, at, reset.Unix(), at),
+			"codex:m", "claude:m"},
+	} {
+		t.Run(provider, func(t *testing.T) {
+			r, c, dir, door := planFixture(t)
+			for name, text := range map[string]string{"exit": "", "transcript": tc.transcript + "\n"} {
+				if err := os.WriteFile(filepath.Join(dir, name), []byte(text), 0o644); err != nil {
+					t.Fatal(err)
+				}
+			}
+			control := noControl(t)
+			plan := func(model string, ready func(context.Context) error) error {
+				return planCmd{Model: &model}.planSession(context.Background(), r, c, agent.Backends(), control, door, ready)
+			}
+			if err := plan(tc.model, ready); err != nil {
+				t.Fatal(err)
+			}
+			state, err := control.Load()
+			if err != nil || len(state.Limits) != 1 || !state.Limits[provider].Until.Equal(reset) || state.Limits[provider].Model != tc.model {
+				t.Fatalf("limits %+v, %v; want %s until %s", state, err, provider, reset)
+			}
+			started := errors.New("started")
+			start := func(context.Context) error { return started }
+			until := state.Limits[provider].Until.Format(time.RFC3339)
+			if err := plan(provider+":another", start); err == nil || !strings.Contains(err.Error(), provider+" usage limit until "+until) {
+				t.Errorf("the next plan on %s = %v, want a refusal until %s", provider, err, until)
+			}
+			if err := plan(tc.other, start); !errors.Is(err, started) {
+				t.Errorf("a plan on %s = %v, want it to start", tc.other, err)
+			}
+		})
+	}
+}
+
 // Ctrl-C does not end the session; a SIGTERM sent to factory plan does, and
 // so does the SIGHUP of a closed terminal, even before docker has made the
 // container: each leaves no container, volume or door process, and the
@@ -258,7 +363,9 @@ func TestPlanSessionStopsOnASignal(t *testing.T) {
 	for name, tc := range map[string]struct {
 		sig  syscall.Signal
 		late bool
+		plan planCmd
 	}{
+		"SIGTERM to a Codex session":          {sig: syscall.SIGTERM, plan: planCmd{Model: new("codex:m")}},
 		"SIGTERM":                             {sig: syscall.SIGTERM},
 		"SIGHUP":                              {sig: syscall.SIGHUP},
 		"SIGTERM before the container exists": {sig: syscall.SIGTERM, late: true},
@@ -291,7 +398,7 @@ func TestPlanSessionStopsOnASignal(t *testing.T) {
 						}
 						time.Sleep(50 * time.Millisecond)
 					}
-					second = (planCmd{}).planSession(context.Background(), r, c, agent.Backends(), nil, door, ready)
+					second = (planCmd{}).planSession(context.Background(), r, c, agent.Backends(), noControl(t), door, ready)
 					_ = syscall.Kill(os.Getpid(), syscall.SIGINT)
 					time.Sleep(300 * time.Millisecond)
 					_, err := os.Stat(filepath.Join(dir, "removed"))
@@ -300,7 +407,7 @@ func TestPlanSessionStopsOnASignal(t *testing.T) {
 				_ = syscall.Kill(os.Getpid(), tc.sig)
 			}()
 			start := time.Now()
-			err := (planCmd{}).planSession(context.Background(), r, c, agent.Backends(), nil, door, ready)
+			err := tc.plan.planSession(context.Background(), r, c, agent.Backends(), noControl(t), door, ready)
 			<-signalled
 			if err == nil || !strings.Contains(err.Error(), "stopped by a signal") {
 				t.Fatalf("planSession = %v, want stopped by a signal", err)
@@ -337,13 +444,14 @@ func TestRunOwnerDoesNotStartOnceStopped(t *testing.T) {
 // signal (as a SIGHUP sent to the whole process group does, at times before
 // factory sees its own), factory plan fails: neither is the session's exit.
 func TestPlanFailsWhenDockerCannotRun(t *testing.T) {
-	for _, mode := range []string{"fail", "killed"} {
-		t.Run(mode, func(t *testing.T) {
+	for _, tc := range []struct{ mode, model string }{{"fail", "claude:m"}, {"killed", "claude:m"}, {"fail", "codex:m"}, {"killed", "codex:m"}} {
+		mode := tc.mode
+		t.Run(mode+" "+tc.model, func(t *testing.T) {
 			r, c, dir, door := planFixture(t)
 			if err := os.WriteFile(filepath.Join(dir, mode), nil, 0o644); err != nil {
 				t.Fatal(err)
 			}
-			err := (planCmd{}).planSession(context.Background(), r, c, agent.Backends(), nil, door, ready)
+			err := (planCmd{Model: &tc.model}).planSession(context.Background(), r, c, agent.Backends(), noControl(t), door, ready)
 			if err == nil || !strings.Contains(err.Error(), "did not run to its end") {
 				t.Fatalf("planSession = %v, want an error saying the session did not run to its end", err)
 			}
@@ -364,7 +472,7 @@ func TestPlanNeedsDocker(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(dir, "down"), nil, 0o644); err != nil {
 		t.Fatal(err)
 	}
-	err := (planCmd{}).planSession(context.Background(), r, c, agent.Backends(), nil, door, dockerReady)
+	err := (planCmd{}).planSession(context.Background(), r, c, agent.Backends(), noControl(t), door, dockerReady)
 	if err == nil || !strings.Contains(err.Error(), "factory doctor") {
 		t.Fatalf("planSession = %v, want a pointer to factory doctor", err)
 	}
@@ -378,8 +486,11 @@ func TestPlanNeedsDocker(t *testing.T) {
 func TestPlanRefusesLimitedModelBeforeClone(t *testing.T) {
 	cfg := &config.Repo{Models: config.Models{Plan: config.ModelList{"claude:a", "claude:b"}}}
 	r := dispatch.NewRepo(t.TempDir(), cfg)
-	paused := map[string]config.Limit{"claude:weekly": {Model: "claude:a", Until: time.Now().Add(time.Hour)}}
-	err := (planCmd{}).planSession(t.Context(), r, config.Containers{}, agent.Backends(), paused, "", func(context.Context) error {
+	control := noControl(t)
+	if err := control.Save(&config.Control{Limits: map[string]config.Limit{"claude:weekly": {Model: "claude:a", Until: time.Now().Add(time.Hour)}}}); err != nil {
+		t.Fatal(err)
+	}
+	err := (planCmd{}).planSession(t.Context(), r, config.Containers{}, agent.Backends(), control, "", func(context.Context) error {
 		t.Fatal("started a session")
 		return nil
 	})

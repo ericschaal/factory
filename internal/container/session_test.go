@@ -2,12 +2,16 @@ package container
 
 import (
 	"encoding/json"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/BurntSushi/toml"
 )
 
 // The session's seed step leaves the relay's control pipe and the settings
@@ -44,6 +48,84 @@ func TestSessionSeed(t *testing.T) {
 	}
 }
 
+// A live Codex session's home holds the sign-in, private to it, and marks
+// the clone trusted; its requirements let it start the factory's MCP server
+// and no other.
+func TestCodexSessionSeed(t *testing.T) {
+	if _, err := exec.LookPath("jq"); err != nil {
+		t.Skip("jq not on PATH")
+	}
+	work, auth := t.TempDir(), t.TempDir()
+	const signIn = `{"tokens":{"refresh_token":"r"},"last_refresh":"2026-12-30T12:00:00Z"}`
+	if err := os.WriteFile(filepath.Join(auth, "auth.json"), []byte(signIn), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	home := filepath.Join(work, CodexHome)
+	owner := fmt.Sprintf("%d:%d", os.Getuid(), os.Getgid())
+	if out, err := exec.Command("sh", "-c", codexSeedScript, "sh", auth, home, owner).CombinedOutput(); err != nil {
+		t.Fatalf("seed: %v\n%s", err, out)
+	}
+	args, err := CodexSessionSeedArgs(Step{RunID: "app.plan", Image: "img", Limits: Limits{CPUs: 1, Memory: "1g", PIDs: 10}, Deadline: time.Minute})
+	if err != nil {
+		t.Fatal(err)
+	}
+	step := args[slices.Index(args, "sh"):]
+	step[2] = strings.ReplaceAll(step[2], WorkDir, work)
+	if out, err := exec.Command(step[0], step[1:]...).CombinedOutput(); err != nil {
+		t.Fatalf("session seed: %v\n%s", err, out)
+	}
+	if b, err := os.ReadFile(filepath.Join(home, "auth.json")); err != nil || string(b) != signIn {
+		t.Errorf("auth.json %q, %v", b, err)
+	}
+	var config struct {
+		Projects map[string]struct {
+			TrustLevel string `toml:"trust_level"`
+		}
+	}
+	if _, err := toml.DecodeFile(filepath.Join(home, "config.toml"), &config); err != nil || config.Projects[RepoDir].TrustLevel != "trusted" {
+		t.Errorf("config.toml %+v, %v; want %s trusted", config, err, RepoDir)
+	}
+	var requirements struct {
+		Servers map[string]struct{ Identity struct{ Command string } } `toml:"mcp_servers"`
+	}
+	if _, err := toml.DecodeFile(filepath.Join(work, CodexSystem, "requirements.toml"), &requirements); err != nil ||
+		len(requirements.Servers) != 1 || requirements.Servers[SessionMCP].Identity.Command != RelayCmd()[0] {
+		t.Errorf("requirements.toml %+v, %v; want %s alone", requirements, err, SessionMCP)
+	}
+}
+
+// The step prints every thread's file, archived ones too, each ending in a
+// line break though its writer was killed, and nothing else in the home.
+func TestCodexTranscriptScript(t *testing.T) {
+	work := t.TempDir()
+	run := func() string {
+		out, err := exec.Command("sh", "-c", strings.ReplaceAll(codexTranscriptScript, WorkDir, work)).Output()
+		if err != nil {
+			t.Fatal(err)
+		}
+		return string(out)
+	}
+	if got := run(); got != "" {
+		t.Errorf("no session: %q", got)
+	}
+	for name, text := range map[string]string{"sessions/2026/12/30/rollout-b.jsonl": "b", "sessions/2026/12/29/rollout-a.jsonl": "a\n",
+		"archived_sessions/rollout-c.jsonl": "c\n", "auth.json": "secret", "sessions/2026/12/30/other.jsonl": "other"} {
+		f := filepath.Join(work, CodexHome, name)
+		if err := os.MkdirAll(filepath.Dir(f), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(f, []byte(text), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.Symlink(filepath.Join(work, CodexHome, "auth.json"), filepath.Join(work, CodexHome, "sessions", "rollout-link.jsonl")); err != nil {
+		t.Fatal(err)
+	}
+	if got := strings.Fields(run()); !slices.Equal(got, []string{"c", "a", "b"}) {
+		t.Errorf("transcript %q, want each thread's lines apart", got)
+	}
+}
+
 // The session's steps run with no network and, for a session with no
 // factory home, without the label a dispatcher's sweep selects on; the
 // transcript leaves read-only, as a stream, for a session id only.
@@ -57,7 +139,18 @@ func TestSessionSteps(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, args := range [][]string{seed, transcript} {
+	codexSeed, err := CodexSessionSeedArgs(s)
+	if err != nil {
+		t.Fatal(err)
+	}
+	codexTranscript, err := CodexTranscriptArgs(s)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if line := strings.Join(codexTranscript, " "); !strings.Contains(line, "dst=/work,readonly") {
+		t.Errorf("codex transcript step: %s", line)
+	}
+	for _, args := range [][]string{seed, transcript, codexSeed, codexTranscript} {
 		line := strings.Join(args, " ")
 		if !strings.Contains(line, "--network none") || strings.Contains(line, HomeLabel) || strings.Contains(line, "type=bind") {
 			t.Errorf("step: %s", line)

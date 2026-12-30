@@ -10,7 +10,6 @@ import (
 	"io"
 	"os"
 	"os/exec"
-	"path/filepath"
 	"strconv"
 	"strings"
 	"time"
@@ -86,11 +85,7 @@ func (c *Claude) InteractiveArgs(s Spec) ([]string, error) {
 	return append(args, "--", prompt(s)), nil
 }
 
-// Interactive is the docker command that runs a live session, s, in the
-// container name of s.Container, on this process's terminal when tty: there
-// is no session on the host. The container has every sign-in s.Container
-// holds, and the caller removes it by name however the session ends
-// (PrepareSession, EndSession).
+// Interactive is Container.interactive for a live Claude Code session, s.
 func (c *Claude) Interactive(s Spec, name string, tty bool) (*exec.Cmd, error) {
 	if s.Container == nil {
 		return nil, errUncontained
@@ -99,81 +94,24 @@ func (c *Claude) Interactive(s Spec, name string, tty bool) (*exec.Cmd, error) {
 	if err != nil {
 		return nil, err
 	}
-	ctr := s.Container
-	cmd, vars, mounts := ctr.others("claude", container.WithClaudeToken(args...), claudeVars, claudeAuth(ctr))
-	var names []string
-	for _, kv := range vars {
-		k, _, _ := strings.Cut(kv, "=")
-		names = append(names, k)
-	}
-	attach := "stdin"
-	if tty {
-		attach = "tty"
-	}
-	docker, err := container.AgentArgs(container.Agent{RunID: ctr.RunID, Home: ctr.Home, Name: name, Image: ctr.Image, Mirror: ctr.Mirror,
-		Env: names, Mounts: mounts, Limits: ctr.Limits, Cmd: cmd, Attach: attach})
-	if err != nil {
-		return nil, err
-	}
-	env, err := container.HostEnv(os.Environ(), vars)
-	if err != nil {
-		return nil, err
-	}
-	run := exec.Command("docker", docker...)
-	run.Env = env
-	return run, nil
+	return s.Container.interactive("claude", name, tty, container.WithClaudeToken(args...), claudeVars, claudeAuth(s.Container))
 }
 
-// PrepareSession readies the volume of a live session's container, c, for
-// Interactive: Claude's sign-in is there, the other providers' sign-ins c
-// holds are seeded, and Claude Code's settings skip its first-run screens.
-func (c *Container) PrepareSession(ctx context.Context) error {
-	if err := c.check(ctx); err != nil {
-		return err
-	}
-	if err := c.checkClaudeAuth(ctx); err != nil {
-		return err
-	}
-	if err := c.seedOthers(ctx, "claude"); err != nil {
-		return err
-	}
-	args, err := container.SessionSeedArgs(c.step())
-	if err != nil {
-		return err
-	}
-	if err := (container.Docker{}).Run(ctx, args...); err != nil {
-		return fmt.Errorf("readying the session's volume: %w", err)
-	}
-	return nil
+// Prepare readies the volume of a live session's container, c, for
+// Interactive: Claude's sign-in is there, and so is what
+// Container.prepareSession makes.
+func (*Claude) Prepare(ctx context.Context, c *Container) error {
+	return c.prepareSession(ctx, "claude", c.checkClaudeAuth)
 }
 
-// EndSession saves what a live session in c leaves, once its container is
-// gone: the Codex sign-in it refreshed, as runs do, and the transcripts of
-// every Claude Code session in its volume (a /clear goes on under a new
-// session id), written to the host files main and subagents, which it
-// makes.
-func (c *Container) EndSession(main, subagents string) error {
-	var errs []error
-	if c.CodexAuth != "" {
-		if err := c.saveCodex(); err != nil {
-			errs = append(errs, fmt.Errorf("saving the sign-in codex refreshed: %w", err))
-		}
-	}
-	ctx, cancel := context.WithTimeout(context.Background(), 2*(stepDeadline+removeTimeout))
-	defer cancel()
-	for file, sub := range map[string]bool{main: false, subagents: true} {
-		args, err := container.TranscriptArgs(c.step(), sub)
-		if err == nil {
-			err = os.MkdirAll(filepath.Dir(file), 0o755)
-		}
-		if err == nil {
-			err = container.Docker{}.OutputFile(ctx, file, args...)
-		}
-		if err != nil {
-			errs = append(errs, fmt.Errorf("copying the transcript to %s: %w", file, err))
-		}
-	}
-	return errors.Join(errs...)
+// End saves what a live session in c leaves, once its container is gone:
+// the Codex sign-in it refreshed, as runs do, and the transcripts of every
+// Claude Code session in its volume (a /clear goes on under a new session
+// id), written to the host files main and subagents, which it makes.
+func (*Claude) End(c *Container, main, subagents string) error {
+	return errors.Join(c.saveRefreshed(),
+		c.keepTranscript(main, func(s container.Step) ([]string, error) { return container.TranscriptArgs(s, false) }),
+		c.keepTranscript(subagents, func(s container.Step) ([]string, error) { return container.TranscriptArgs(s, true) }))
 }
 
 // Args builds the command line for a confined run on the host: nobody can

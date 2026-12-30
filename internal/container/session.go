@@ -19,8 +19,12 @@ const (
 	relayConn    = relayDir + "/c."
 )
 
+// SessionMCP is the name of a live session's MCP server, the only one it
+// has; its command is RelayCmd.
+const SessionMCP = "factory"
+
 // SessionDetachKeys replaces docker's detach keys, whose default starts
-// with Ctrl-P, a key Claude Code uses.
+// with Ctrl-P, a key the agent CLIs use.
 const SessionDetachKeys = "ctrl-^,ctrl-^"
 
 // RelayCmd is the MCP server command of a session in a container: it copies
@@ -126,6 +130,54 @@ printf '%s\n' "$2" > ` + claudeConfigDir + `/settings.json`
 // pipes, and the settings that skip Claude Code's first-run screens.
 func SessionSeedArgs(s Step) ([]string, error) {
 	return s.args("session-seed", stepOpts{rw: true}, sessionSeedScript, SessionClaudeJSON, SessionSettingsJSON)
+}
+
+// Where a live Codex session finds its requirements file: a subfolder of the
+// run volume, mounted at Codex's system folder.
+const (
+	CodexSystem       = "codex-system"
+	CodexSystemTarget = "/etc/codex"
+)
+
+// Codex's settings for a live session, so it opens straight into the
+// conversation: a new CODEX_HOME otherwise asks to trust the clone.
+const sessionCodexConfig = `check_for_update_on_startup = false
+
+[projects."` + RepoDir + `"]
+trust_level = "trusted"
+`
+
+// sessionCodexRequirements is Codex's allowlist of MCP servers, by name and
+// command: SessionMCP alone. A trusted clone's own .codex/config.toml may
+// configure others, and Codex starts none that is not on the list.
+var sessionCodexRequirements = fmt.Sprintf("[mcp_servers.%s.identity]\ncommand = %q\n", SessionMCP, RelayCmd()[0])
+
+// codexSessionSeedScript writes a live Codex session's config.toml ($1) in
+// Codex's home, which CodexSeedArgs made, and its requirements ($2).
+const codexSessionSeedScript = `set -eu
+mkdir -p ` + WorkDir + `/` + CodexSystem + `
+printf '%s' "$1" > ` + WorkDir + `/` + CodexHome + `/config.toml
+printf '%s' "$2" > ` + WorkDir + `/` + CodexSystem + `/requirements.toml`
+
+// CodexSessionSeedArgs readies Codex's home in the run volume for a live
+// session, which may start no MCP server but SessionMCP.
+func CodexSessionSeedArgs(s Step) ([]string, error) {
+	return s.args("codex-session-seed", stepOpts{rw: true}, codexSessionSeedScript, sessionCodexConfig, sessionCodexRequirements)
+}
+
+// codexTranscriptScript prints the rollout files of every Codex thread in
+// the run volume, one after another: a /new, a fork and a subagent each
+// have their own.
+const codexTranscriptScript = `set -eu
+cd ` + WorkDir + `/` + CodexHome + ` 2>/dev/null || exit 0
+for d in sessions archived_sessions; do
+  [ ! -d "$d" ] || find "$d" -type f -name 'rollout-*.jsonl'
+done | sort | while IFS= read -r f; do cat "$f"; echo; done`
+
+// CodexTranscriptArgs is TranscriptArgs for the Codex threads in the run
+// volume.
+func CodexTranscriptArgs(s Step) ([]string, error) {
+	return s.args("transcript", stepOpts{}, codexTranscriptScript)
 }
 
 // transcriptScript prints the transcripts of every Claude Code session in
