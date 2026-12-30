@@ -49,10 +49,9 @@ of its reach. The factory drives the `docker` CLI only ([internal/container](../
 - **A live Codex session starts no MCP server but the factory's.** The
   sign-in alone brings more: Codex starts the servers of the plugins and
   apps installed on the signed-in ChatGPT account, and those the clone's
-  `.codex/config.toml` configures. The first are turned off as features
-  ([`Codex.InteractiveArgs`](../internal/agent/codex_session.go)), the
+  `.codex/config.toml` configures. The first are turned off as features, the
   clone's by Codex's own allowlist
-  ([`CodexSessionSeedArgs`](../internal/container/session.go)).
+  ([`Codex.InteractiveArgs`](../internal/agent/codex_session.go)).
 - **A run's result leaves as a stream, never as files.** A container with
   no network and the run volume read-only prints a git bundle on stdout; the
   host writes it to a file it made and fetches that as hostile input

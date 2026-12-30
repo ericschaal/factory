@@ -18,9 +18,7 @@ import (
 // that open Claude Code straight into the conversation: onboarding done,
 // the clone trusted, and no screen to confirm the permission mode.
 func TestSessionSeed(t *testing.T) {
-	if _, err := exec.LookPath("mkfifo"); err != nil {
-		t.Skip("mkfifo not on PATH")
-	}
+	needTools(t, "sh", "mkdir", "rm", "mkfifo")
 	work := t.TempDir()
 	script := strings.ReplaceAll(sessionSeedScript, WorkDir, work)
 	if out, err := exec.Command("sh", "-c", script, "sh", SessionClaudeJSON, SessionSettingsJSON).CombinedOutput(); err != nil {
@@ -48,13 +46,21 @@ func TestSessionSeed(t *testing.T) {
 	}
 }
 
-// A live Codex session's home holds the sign-in, private to it, and marks
-// the clone trusted; its requirements let it start the factory's MCP server
-// and no other.
-func TestCodexSessionSeed(t *testing.T) {
-	if _, err := exec.LookPath("jq"); err != nil {
-		t.Skip("jq not on PATH")
+// needTools skips the test when one of tools, which its script runs, is
+// missing.
+func needTools(t *testing.T, tools ...string) {
+	t.Helper()
+	for _, tool := range tools {
+		if _, err := exec.LookPath(tool); err != nil {
+			t.Skip(tool + " not on PATH")
+		}
 	}
+}
+
+// A live Codex session's home holds the sign-in, private to it, and marks
+// the clone trusted, and its system folder is there to be mounted.
+func TestCodexSessionSeed(t *testing.T) {
+	needTools(t, "sh", "jq", "mkdir", "rm", "cp", "mv", "chmod", "chown", "date")
 	work, auth := t.TempDir(), t.TempDir()
 	const signIn = `{"tokens":{"refresh_token":"r"},"last_refresh":"2026-12-30T12:00:00Z"}`
 	if err := os.WriteFile(filepath.Join(auth, "auth.json"), []byte(signIn), 0o600); err != nil {
@@ -85,18 +91,27 @@ func TestCodexSessionSeed(t *testing.T) {
 	if _, err := toml.DecodeFile(filepath.Join(home, "config.toml"), &config); err != nil || config.Projects[RepoDir].TrustLevel != "trusted" {
 		t.Errorf("config.toml %+v, %v; want %s trusted", config, err, RepoDir)
 	}
-	var requirements struct {
-		Servers map[string]struct{ Identity struct{ Command string } } `toml:"mcp_servers"`
+	if fi, err := os.Stat(filepath.Join(work, CodexSystem)); err != nil || !fi.IsDir() {
+		t.Errorf("no folder to mount at %s: %v", CodexSystemTarget, err)
 	}
-	if _, err := toml.DecodeFile(filepath.Join(work, CodexSystem, "requirements.toml"), &requirements); err != nil ||
-		len(requirements.Servers) != 1 || requirements.Servers[SessionMCP].Identity.Command != RelayCmd()[0] {
-		t.Errorf("requirements.toml %+v, %v; want %s alone", requirements, err, SessionMCP)
+}
+
+// The command starts with its requirements in place, whatever they hold.
+func TestWithCodexRequirements(t *testing.T) {
+	needTools(t, "sh", "cat")
+	dir := t.TempDir()
+	const requirements = "[a]\nb = \"$(c) 100%\"\n"
+	cmd := WithCodexRequirements(requirements, "cat", filepath.Join(dir, "requirements.toml"))
+	cmd[2] = strings.ReplaceAll(cmd[2], CodexSystemTarget, dir)
+	if out, err := exec.Command(cmd[0], cmd[1:]...).CombinedOutput(); err != nil || string(out) != requirements {
+		t.Errorf("the command found %q, %v; want %q", out, err, requirements)
 	}
 }
 
 // The step prints every thread's file, archived ones too, each ending in a
 // line break though its writer was killed, and nothing else in the home.
 func TestCodexTranscriptScript(t *testing.T) {
+	needTools(t, "sh", "find", "sort", "cat")
 	work := t.TempDir()
 	run := func() string {
 		out, err := exec.Command("sh", "-c", strings.ReplaceAll(codexTranscriptScript, WorkDir, work)).Output()
@@ -180,6 +195,7 @@ func TestSessionSteps(t *testing.T) {
 // session that went on under a new id after /clear included, or every
 // session's subagents'.
 func TestTranscriptScript(t *testing.T) {
+	needTools(t, "sh", "cat")
 	work := t.TempDir()
 	const id, cleared = "01234567-89ab-4cde-8f01-23456789abcd", "11234567-89ab-4cde-8f01-23456789abcd"
 	project := filepath.Join(work, strings.TrimPrefix(claudeConfigDir, WorkDir), "projects", "-work-repo")

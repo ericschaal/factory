@@ -79,7 +79,7 @@ func (c planCmd) Run(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	if err := c.planSession(ctx, r, g.Containers, agent.Backends(), config.DefaultControl(), self, dockerReady); err != nil {
+	if err := c.planSession(ctx, r, g.Containers, agent.Backends(), config.DefaultControl(), self, isTerminal(os.Stdin), dockerReady); err != nil {
 		return err
 	}
 	ready, err := dispatch.ReadyBeads(ctx, r)
@@ -99,13 +99,14 @@ func dockerReady(ctx context.Context) error {
 	return nil
 }
 
-// planSession runs the planner on the terminal, in a container
-// (dispatch.OpenPlanSession) removed when it ends; its door, self's MCP
-// server on the host, reads and files r's beads. It starts no session on a
-// model at a usage limit in control, and keeps there the one the session
-// ends at; nor does it unless ready passes.
+// planSession runs the planner on standard input, a terminal when tty, in a
+// container (dispatch.OpenPlanSession) removed when it ends; its door,
+// self's MCP server on the host, reads and files r's beads. It keeps in
+// control the usage limit the session ends at. It starts no session on a
+// model at a limit there, on a provider that needs a terminal without one,
+// or unless ready passes.
 func (c planCmd) planSession(ctx context.Context, r *dispatch.Repo, containers config.Containers, backends map[string]agent.Backend,
-	control config.ControlFile, self string, ready func(context.Context) error) error {
+	control config.ControlFile, self string, tty bool, ready func(context.Context) error) error {
 	live := make(map[string]bool, len(backends))
 	for provider, backend := range backends {
 		_, live[provider] = backend.(agent.Interactive)
@@ -122,6 +123,9 @@ func (c planCmd) planSession(ctx context.Context, r *dispatch.Repo, containers c
 	}
 	provider, _ := agentrun.Split(id)
 	backend := backends[provider].(agent.Interactive)
+	if !tty && backend.NeedsTerminal() {
+		return fmt.Errorf("a live %s session needs a terminal, and standard input is not one: run factory plan in a terminal, with the goal on its command line", provider)
+	}
 	// From here on a SIGTERM, or the SIGHUP of a closed terminal, stops the
 	// session and still cleans up after it: neither may end the process.
 	stopped, release := signal.NotifyContext(context.Background(), syscall.SIGTERM, syscall.SIGHUP)
@@ -148,7 +152,7 @@ func (c planCmd) planSession(ctx context.Context, r *dispatch.Repo, containers c
 	spec.SessionID = session
 	spec.Container = place.Container
 	name := container.AgentName(place.Container.RunID)
-	cmd, err := backend.Interactive(spec, name, isTerminal(os.Stdin))
+	cmd, err := backend.Interactive(spec, name, tty)
 	if err != nil {
 		return err
 	}

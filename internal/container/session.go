@@ -19,8 +19,8 @@ const (
 	relayConn    = relayDir + "/c."
 )
 
-// SessionMCP is the name of a live session's MCP server, the only one it
-// has; its command is RelayCmd.
+// SessionMCP is the name of a live session's MCP server, whose command is
+// RelayCmd.
 const SessionMCP = "factory"
 
 // SessionDetachKeys replaces docker's detach keys, whose default starts
@@ -132,8 +132,8 @@ func SessionSeedArgs(s Step) ([]string, error) {
 	return s.args("session-seed", stepOpts{rw: true}, sessionSeedScript, SessionClaudeJSON, SessionSettingsJSON)
 }
 
-// Where a live Codex session finds its requirements file: a subfolder of the
-// run volume, mounted at Codex's system folder.
+// Codex's system folder in a live session: a subfolder of the run volume,
+// where the session's command writes its requirements.
 const (
 	CodexSystem       = "codex-system"
 	CodexSystemTarget = "/etc/codex"
@@ -147,22 +147,23 @@ const sessionCodexConfig = `check_for_update_on_startup = false
 trust_level = "trusted"
 `
 
-// sessionCodexRequirements is Codex's allowlist of MCP servers, by name and
-// command: SessionMCP alone. A trusted clone's own .codex/config.toml may
-// configure others, and Codex starts none that is not on the list.
-var sessionCodexRequirements = fmt.Sprintf("[mcp_servers.%s.identity]\ncommand = %q\n", SessionMCP, RelayCmd()[0])
-
 // codexSessionSeedScript writes a live Codex session's config.toml ($1) in
-// Codex's home, which CodexSeedArgs made, and its requirements ($2).
+// Codex's home, which CodexSeedArgs made, and makes its system folder.
 const codexSessionSeedScript = `set -eu
 mkdir -p ` + WorkDir + `/` + CodexSystem + `
-printf '%s' "$1" > ` + WorkDir + `/` + CodexHome + `/config.toml
-printf '%s' "$2" > ` + WorkDir + `/` + CodexSystem + `/requirements.toml`
+printf '%s' "$1" > ` + WorkDir + `/` + CodexHome + `/config.toml`
 
-// CodexSessionSeedArgs readies Codex's home in the run volume for a live
-// session, which may start no MCP server but SessionMCP.
+// CodexSessionSeedArgs readies Codex's folders in the run volume for a live
+// session.
 func CodexSessionSeedArgs(s Step) ([]string, error) {
-	return s.args("codex-session-seed", stepOpts{rw: true}, codexSessionSeedScript, sessionCodexConfig, sessionCodexRequirements)
+	return s.args("codex-session-seed", stepOpts{rw: true}, codexSessionSeedScript, sessionCodexConfig)
+}
+
+// WithCodexRequirements is cmd run once requirements, TOML that no other
+// Codex settings override, is where Codex reads it.
+func WithCodexRequirements(requirements string, cmd ...string) []string {
+	return append([]string{"sh", "-c",
+		`printf '%s' "$1" > ` + CodexSystemTarget + `/requirements.toml && shift && exec "$@"`, "sh", requirements}, cmd...)
 }
 
 // codexTranscriptScript prints the rollout files of every Codex thread in

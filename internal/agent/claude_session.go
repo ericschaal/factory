@@ -36,8 +36,7 @@ func (e *claudeEntry) limit() *agentrun.LimitError {
 	}
 	line := strings.Join(text, "\n")
 	l := claudeLog{rateLimit: e.Params.RateLimitInfo}
-	// A reset time in the text is in the container's zone, taken to be the
-	// timestamp's: UTC, unless a recipe's image sets another.
+	// A reset time in the text is in sessionZone, as the timestamp is.
 	return l.limit(&resultLine{Result: line, APIErrorType: e.APIErrorType}, []string{line}, e.Timestamp)
 }
 

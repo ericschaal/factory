@@ -85,6 +85,9 @@ func (c *Claude) InteractiveArgs(s Spec) ([]string, error) {
 	return append(args, "--", prompt(s)), nil
 }
 
+// NeedsTerminal: Claude Code answers its prompt without one.
+func (*Claude) NeedsTerminal() bool { return false }
+
 // Interactive is Container.interactive for a live Claude Code session, s.
 func (c *Claude) Interactive(s Spec, name string, tty bool) (*exec.Cmd, error) {
 	if s.Container == nil {

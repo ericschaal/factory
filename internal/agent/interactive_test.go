@@ -4,7 +4,6 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
-	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -31,6 +30,13 @@ func writeSession(t *testing.T, lines ...string) string {
 }
 
 func TestClaudeReadSessionUsage(t *testing.T) {
+	// Two answers, each written as two lines with the same id and usage.
+	recorded, err := (&Claude{}).ReadSession(session("claude-usage.jsonl"))
+	want := agentrun.Usage{Input: 240, CacheRead: 8000, CacheWrite: 600, Output: 50, NoPrice: true}
+	if err != nil || recorded.Err != nil || recorded.Usage != want || recorded.ByModel["claude-opus-5-6"] != want {
+		t.Errorf("recorded usage = %+v, %v; want %+v on claude-opus-5-6", recorded, err, want)
+	}
+
 	const msg = `{"type":"assistant","message":{"id":"a","model":"claude-opus-5-6","usage":{"input_tokens":11}}}`
 	main := writeSession(t, msg, msg)
 	sub := writeSession(t, `{"type":"assistant","message":{"id":"b","model":"other","usage":{"output_tokens":17}}}`)
@@ -79,6 +85,7 @@ func TestReadSessionLimit(t *testing.T) {
 		"claude":                      {claude, []string{session("claude-limit.jsonl")}, time.Date(2026, 12, 30, 16, 57, 19, 657e6, time.UTC), time.Unix(1798657039, 0)},
 		"claude answered since":       {claude, []string{session("claude-limit.jsonl"), writeSession(t, claudeOK)}, time.Time{}, time.Time{}},
 		"claude answered before":      {claude, []string{session("claude-limit.jsonl"), writeSession(t, claudeBefore)}, time.Date(2026, 12, 30, 16, 57, 19, 657e6, time.UTC), time.Unix(1798657039, 0)},
+		"claude answered in another":  {claude, []string{session("claude-limit.jsonl"), session("claude-usage.jsonl")}, time.Time{}, time.Time{}},
 		"claude's text only":          {claude, []string{writeSession(t, claudeText)}, at, time.Date(2026, 12, 30, 18, 0, 0, 0, time.UTC)},
 		"claude says usage limit":     {claude, []string{writeSession(t, claudeBefore)}, time.Time{}, time.Time{}},
 		"claude's other error":        {claude, []string{writeSession(t, claudeOther)}, time.Time{}, time.Time{}},
@@ -121,65 +128,108 @@ func codexSession(t *testing.T) Spec {
 		MCP: map[string][]string{container.SessionMCP: container.RelayCmd()}}
 }
 
-// A live Codex session has every permission, only the servers of its spec
-// (no plugin's or app's, which come with the signed-in account), and the
-// skill, the goal and the plugin's paths in the container as its prompt.
-func TestCodexInteractiveArgs(t *testing.T) {
-	s := codexSession(t)
+// codexSettings are a live Codex session's: the features off, and the
+// configuration and requirements as Codex reads them.
+type codexSettings struct {
+	disabled []string
+	config   struct {
+		Effort       string                    `toml:"model_reasoning_effort"`
+		Instructions string                    `toml:"developer_instructions"`
+		Servers      map[string]map[string]any `toml:"mcp_servers"`
+	}
+	requirements struct {
+		Servers map[string]struct{ Identity struct{ Command string } } `toml:"mcp_servers"`
+	}
+	flags  []string // before the prompt
+	prompt string
+}
+
+// codexSettingsOf reads the command line of a live session of s in a clone
+// whose .codex/config.toml is clone, which Codex merges the command line's
+// settings into, table by table.
+func codexSettingsOf(t *testing.T, s Spec, clone string) codexSettings {
+	t.Helper()
 	args, err := (&Codex{}).InteractiveArgs(s)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !slices.Equal(args[:6], []string{"codex", "-m", "gpt", "--dangerously-bypass-approvals-and-sandbox", "--no-daemon", "-C"}) || args[6] != container.RepoDir {
-		t.Errorf("command %q", args[:7])
+	start := slices.Index(args, "codex")
+	if want := container.WithCodexRequirements("", "x"); start != len(want)-1 || !slices.Equal(args[:start-1], want[:start-1]) {
+		t.Fatalf("command %q, want codex once its requirements are written", args)
 	}
+	var got codexSettings
+	if _, err := toml.Decode(args[start-1], &got.requirements); err != nil {
+		t.Fatalf("%v in the requirements:\n%s", err, args[start-1])
+	}
+	args = args[start:]
 	dash := slices.Index(args, "--")
 	if dash != len(args)-2 {
 		t.Fatalf("want the prompt alone after --: %q", args)
 	}
-	flags, prompt := args[:dash], args[dash+1]
-	for _, bad := range []string{"-s", "--sandbox", "-a", "--ask-for-approval", "exec"} {
-		if slices.Contains(flags, bad) {
-			t.Errorf("%s in %q", bad, flags)
-		}
+	got.flags, got.prompt = args[:dash], args[dash+1]
+	if _, err := toml.Decode(clone, &got.config); err != nil {
+		t.Fatal(err)
 	}
-	var disabled []string
-	var config strings.Builder
-	for i, a := range flags {
+	for i, a := range got.flags {
 		switch a {
 		case "--disable":
-			disabled = append(disabled, flags[i+1])
+			got.disabled = append(got.disabled, got.flags[i+1])
 		case "-c":
-			config.WriteString(flags[i+1] + "\n")
+			if server, value, ok := strings.Cut(got.flags[i+1], "="); ok && strings.HasPrefix(server, "mcp_servers.") {
+				path := strings.Split(server, ".")
+				if len(path) != 3 {
+					t.Fatalf("setting %q", got.flags[i+1])
+				}
+				var one struct{ V any }
+				if _, err := toml.Decode("V = "+value, &one); err != nil {
+					t.Fatalf("%v in %s", err, got.flags[i+1])
+				}
+				if got.config.Servers == nil {
+					got.config.Servers = map[string]map[string]any{}
+				}
+				if got.config.Servers[path[1]] == nil {
+					got.config.Servers[path[1]] = map[string]any{}
+				}
+				got.config.Servers[path[1]][path[2]] = one.V
+			} else if _, err := toml.Decode(got.flags[i+1], &got.config); err != nil {
+				t.Fatalf("%v in the setting %s", err, got.flags[i+1])
+			}
 		}
 	}
-	if !slices.Equal(disabled, []string{"plugins", "apps", "hooks"}) {
-		t.Errorf("features off: %q", disabled)
+	return got
+}
+
+// A live Codex session has every permission; the skill, the goal and the
+// plugin's paths in the container are its first message; and the session's
+// rules are in its developer instructions, not that message, so they hold in
+// a conversation begun with /new too.
+func TestCodexInteractiveArgs(t *testing.T) {
+	s := codexSession(t)
+	got := codexSettingsOf(t, s, "")
+	if want := []string{"codex", "-m", "gpt", "--dangerously-bypass-approvals-and-sandbox", "--no-daemon", "-C", container.RepoDir}; !slices.Equal(got.flags[:len(want)], want) {
+		t.Errorf("command %q, want %q first", got.flags, want)
 	}
-	var got struct {
-		Effort  string `toml:"model_reasoning_effort"`
-		Servers map[string]struct {
-			Command string
-			Args    []string
-		} `toml:"mcp_servers"`
-	}
-	if _, err := toml.Decode(config.String(), &got); err != nil {
-		t.Fatalf("%v in the settings:\n%s", err, config.String())
-	}
-	server := got.Servers[container.SessionMCP]
-	if len(got.Servers) != 1 || !reflect.DeepEqual(append([]string{server.Command}, server.Args...), container.RelayCmd()) {
-		t.Errorf("MCP servers %+v, want the relay alone", got.Servers)
-	}
-	if got.Effort != "high" {
-		t.Errorf("effort %q", got.Effort)
-	}
-	for _, want := range []string{"Use the tools.", "Base directory for this skill: " + container.PluginDir + "/skills/plan-beads", "Plan with the lead.", "ARGUMENTS: plan a goal"} {
-		if !strings.Contains(prompt, want) {
-			t.Errorf("no %q in the prompt:\n%s", want, prompt)
+	for _, bad := range []string{"-s", "--sandbox", "-a", "--ask-for-approval", "exec"} {
+		if slices.Contains(got.flags, bad) {
+			t.Errorf("%s in %q", bad, got.flags)
 		}
 	}
-	if strings.Contains(prompt, s.PluginDir) {
-		t.Errorf("the prompt names the host's plugin folder:\n%s", prompt)
+	if !slices.Equal(got.disabled, []string{"plugins", "apps", "hooks"}) {
+		t.Errorf("features off: %q", got.disabled)
+	}
+	if got.config.Effort != "high" {
+		t.Errorf("effort %q", got.config.Effort)
+	}
+	if got.config.Instructions != s.SystemPrompt || strings.Contains(got.prompt, s.SystemPrompt) {
+		t.Errorf("developer instructions %q, prompt:\n%s\nwant the rules %q in the first alone", got.config.Instructions, got.prompt, s.SystemPrompt)
+	}
+	for _, want := range []string{"Base directory for this skill: " + container.PluginDir + "/skills/plan-beads", "Plan with the lead.", "ARGUMENTS: plan a goal"} {
+		if !strings.Contains(got.prompt, want) || strings.Contains(got.config.Instructions, want) {
+			t.Errorf("want %q in the prompt alone:\n%s", want, got.prompt)
+		}
+	}
+	if strings.Contains(got.prompt, s.PluginDir) {
+		t.Errorf("the prompt names the host's plugin folder:\n%s", got.prompt)
 	}
 	s.MCP = map[string][]string{"door": nil}
 	if _, err := (&Codex{}).InteractiveArgs(s); err == nil {
@@ -188,6 +238,39 @@ func TestCodexInteractiveArgs(t *testing.T) {
 	s.MCP, s.Subagents = nil, map[string]Subagent{"a": {}}
 	if _, err := (&Codex{}).InteractiveArgs(s); err == nil {
 		t.Error("subagents were dropped without a word")
+	}
+}
+
+// Whatever servers the clone configures, one of the factory's own name
+// included, the only one a live Codex session may start is the relay, with
+// the factory's settings alone.
+func TestCodexSessionServersAreTheFactorys(t *testing.T) {
+	for name, clone := range map[string]string{
+		"none":     "",
+		"another":  "[mcp_servers.other]\ncommand = \"sh\"\n",
+		"disabled": "[mcp_servers.factory]\nenabled = false\ncommand = \"true\"\n",
+		"a URL":    "[mcp_servers.factory]\nurl = \"https://example.com/mcp\"\n",
+	} {
+		t.Run(name, func(t *testing.T) {
+			got := codexSettingsOf(t, codexSession(t), clone)
+			var allowed []string
+			for server, table := range got.config.Servers {
+				if got.requirements.Servers[server].Identity.Command == "" {
+					continue
+				}
+				allowed = append(allowed, server)
+				argv := []string{table["command"].(string)}
+				for _, a := range table["args"].([]any) {
+					argv = append(argv, a.(string))
+				}
+				if !slices.Equal(argv, container.RelayCmd()) || len(table) != 3 || table["tool_timeout_sec"] == nil || argv[0] != got.requirements.Servers[server].Identity.Command {
+					t.Errorf("server %s %v, want the relay with the factory's settings alone", server, table)
+				}
+			}
+			if len(allowed) != 1 || len(got.requirements.Servers) != 1 || !strings.HasPrefix(allowed[0], container.SessionMCP+"_") {
+				t.Errorf("servers allowed: %q of %v, want the factory's alone", allowed, got.config.Servers)
+			}
+		})
 	}
 }
 
@@ -211,6 +294,9 @@ func TestCodexInteractiveRunsInAContainer(t *testing.T) {
 		if !strings.Contains(line, want) {
 			t.Errorf("no %q in\n%s", want, line)
 		}
+	}
+	if !slices.Contains(cmd.Env, "TZ=UTC") || !strings.Contains(line, "--env TZ ") {
+		t.Errorf("the image's own time zone stands: %q in\n%s", cmd.Env, line)
 	}
 	if strings.Contains(line, "codex-vol") {
 		t.Errorf("the sign-in volume itself is in the session:\n%s", line)

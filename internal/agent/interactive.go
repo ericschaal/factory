@@ -18,6 +18,8 @@ import (
 // Interactive is a Backend that also opens live sessions: the provider's
 // own terminal UI, in a container.
 type Interactive interface {
+	// NeedsTerminal reports whether a session cannot run off a terminal.
+	NeedsTerminal() bool
 	// Prepare readies the volume of a live session's container, c.
 	Prepare(ctx context.Context, c *Container) error
 	// Interactive is the docker command that runs s, started with its skill
@@ -33,6 +35,11 @@ type Interactive interface {
 	ReadSession(transcripts ...string) (agentrun.Result, error)
 }
 
+// sessionZone is the time zone of a live session, whatever its image's: a
+// limit's message may give its reset time as a time of day only, and nothing
+// in a transcript says in which zone.
+const sessionZone = "TZ=UTC"
+
 // interactive is the docker command that runs a live session of provider
 // own, whose command, variables and mounts these are, in c's container
 // name, on this process's terminal when tty: there is no session on the
@@ -40,6 +47,7 @@ type Interactive interface {
 // by name however the session ends.
 func (c *Container) interactive(own, name string, tty bool, cmd, vars []string, mounts []container.SubpathMount) (*exec.Cmd, error) {
 	cmd, vars, mounts = c.others(own, cmd, vars, mounts)
+	vars = append(vars, sessionZone)
 	var names []string
 	for _, kv := range vars {
 		k, _, _ := strings.Cut(kv, "=")

@@ -43,7 +43,7 @@ func TestInteractiveBackends(t *testing.T) {
 // started when dir/late does, so that a removal before then finds none;
 // with dir/fail docker run fails as docker itself does, and with
 // dir/killed it is killed by a signal; a transcript step
-// prints dir/transcript; with dir/down the daemon does not answer. While
+// prints dir/transcript, and dir/recipe is a script the container runs; with dir/down the daemon does not answer. While
 // the container runs, a docker exec into it stays until it is removed, and
 // the one that listens for the session's connections names one, as a
 // session that started its factory tools does, so the host starts a door.
@@ -57,6 +57,7 @@ case "$*" in
     [ -f "$d/killed" ] && kill -KILL $$
     touch "$d/starting"
     [ -f "$d/late" ] && sleep 1
+    [ -f "$d/recipe" ] && . "$d/recipe"
     rm -f "$d/removed"; touch "$d/running"
     if [ -f "$d/exit" ]; then
       i=0; while [ ! -s "$d/door.pids" ] && [ "$i" -lt 400 ]; do sleep 0.05; i=$((i+1)); done
@@ -222,7 +223,7 @@ func TestPlanSessionRunsInAContainer(t *testing.T) {
 	}
 	override := "claude:outside@max"
 	cmd := planCmd{Model: &override, Goal: []string{"a", "goal"}}
-	if err := cmd.planSession(context.Background(), r, c, agent.Backends(), noControl(t), door, ready); err != nil {
+	if err := cmd.planSession(context.Background(), r, c, agent.Backends(), noControl(t), door, true, ready); err != nil {
 		t.Fatal(err)
 	}
 	checkNothingLeft(t, dir, true)
@@ -279,7 +280,7 @@ func TestPlanSessionOnCodex(t *testing.T) {
 		}
 	}
 	cmd := planCmd{Model: new("codex:gpt@high"), Goal: []string{"a", "goal"}}
-	if err := cmd.planSession(context.Background(), r, c, agent.Backends(), noControl(t), door, ready); err != nil {
+	if err := cmd.planSession(context.Background(), r, c, agent.Backends(), noControl(t), door, true, ready); err != nil {
 		t.Fatal(err)
 	}
 	checkNothingLeft(t, dir, true)
@@ -288,7 +289,7 @@ func TestPlanSessionOnCodex(t *testing.T) {
 	if !ok {
 		t.Fatalf("no session:\n%s", all)
 	}
-	for _, want := range []string{"codex -m gpt --dangerously-bypass-approvals-and-sandbox", `model_reasoning_effort="high"`, "mcp_servers.factory.command",
+	for _, want := range []string{"codex -m gpt --dangerously-bypass-approvals-and-sandbox", `model_reasoning_effort="high"`, "mcp_servers.factory_",
 		"Base directory for this skill: " + container.PluginDir + "/skills/plan-beads", "Plan with the lead.", "ARGUMENTS: plan a goal"} {
 		if !strings.Contains(session, want) {
 			t.Errorf("no %q in the session's command line:\n%s", want, session)
@@ -332,7 +333,7 @@ func TestPlanRefusesAfterASessionHitItsLimit(t *testing.T) {
 			}
 			control := noControl(t)
 			plan := func(model string, ready func(context.Context) error) error {
-				return planCmd{Model: &model}.planSession(context.Background(), r, c, agent.Backends(), control, door, ready)
+				return planCmd{Model: &model}.planSession(context.Background(), r, c, agent.Backends(), control, door, true, ready)
 			}
 			if err := plan(tc.model, ready); err != nil {
 				t.Fatal(err)
@@ -351,6 +352,57 @@ func TestPlanRefusesAfterASessionHitItsLimit(t *testing.T) {
 				t.Errorf("a plan on %s = %v, want it to start", tc.other, err)
 			}
 		})
+	}
+}
+
+// A limit whose message gives only a time of day is recorded until that
+// time, though the recipe's image is in another time zone: the container's
+// clock is the factory's to set.
+func TestPlanSessionLimitInAnotherTimeZone(t *testing.T) {
+	if out, err := exec.Command("date", "-d", "@0", "+%-I:%M %p").Output(); err != nil || len(out) == 0 {
+		t.Skip("no GNU date on PATH")
+	}
+	reset := time.Now().Add(2 * time.Hour).Truncate(time.Minute)
+	at := time.Now().UTC().Format(time.RFC3339Nano)
+	for provider, line := range map[string]string{
+		"claude": fmt.Sprintf(`{"type":"assistant","timestamp":%q,"isApiErrorMessage":true,"apiErrorType":"rate_limit_error","message":{"id":"a","content":[{"type":"text","text":"You've hit your limit · resets RESET"}]}}`, at),
+		"codex":  fmt.Sprintf(`{"type":"event_msg","timestamp":%q,"payload":{"type":"task_complete","error":{"message":"You've hit your usage limit. Or try again at RESET.","codex_error_info":"usage_limit_exceeded"}}}`, at),
+	} {
+		t.Run(provider, func(t *testing.T) {
+			r, c, dir, door := planFixture(t)
+			recipe := fmt.Sprintf(`zone=JST-9
+case " $* " in *" --env TZ "*) zone=$TZ ;; esac
+sed "s/RESET/$(TZ=$zone date -d @%d '+%%-I:%%M %%p')/" "$d/message" > "$d/transcript"
+`, reset.Unix())
+			for name, text := range map[string]string{"exit": "", "message": line + "\n", "recipe": recipe} {
+				if err := os.WriteFile(filepath.Join(dir, name), []byte(text), 0o644); err != nil {
+					t.Fatal(err)
+				}
+			}
+			control := noControl(t)
+			if err := (planCmd{Model: new(provider + ":m")}).planSession(context.Background(), r, c, agent.Backends(), control, door, true, ready); err != nil {
+				t.Fatal(err)
+			}
+			if state, err := control.Load(); err != nil || !state.Limits[provider].Until.Equal(reset) {
+				t.Errorf("limits %+v, %v; want %s until %s", state, err, provider, reset)
+			}
+		})
+	}
+}
+
+// Codex runs only on a terminal: without one, factory plan says so before
+// it asks docker for anything.
+func TestPlanOnCodexNeedsATerminal(t *testing.T) {
+	r, c, dir, door := planFixture(t)
+	err := (planCmd{Model: new("codex:m")}).planSession(context.Background(), r, c, agent.Backends(), noControl(t), door, false, func(context.Context) error {
+		t.Error("started a session")
+		return nil
+	})
+	if err == nil || !strings.Contains(err.Error(), "run factory plan in a terminal") {
+		t.Errorf("planSession = %v, want an error saying to use a terminal", err)
+	}
+	if b, err := os.ReadFile(filepath.Join(dir, "log")); err == nil {
+		t.Errorf("docker ran:\n%s", b)
 	}
 }
 
@@ -398,7 +450,7 @@ func TestPlanSessionStopsOnASignal(t *testing.T) {
 						}
 						time.Sleep(50 * time.Millisecond)
 					}
-					second = (planCmd{}).planSession(context.Background(), r, c, agent.Backends(), noControl(t), door, ready)
+					second = (planCmd{}).planSession(context.Background(), r, c, agent.Backends(), noControl(t), door, true, ready)
 					_ = syscall.Kill(os.Getpid(), syscall.SIGINT)
 					time.Sleep(300 * time.Millisecond)
 					_, err := os.Stat(filepath.Join(dir, "removed"))
@@ -407,7 +459,7 @@ func TestPlanSessionStopsOnASignal(t *testing.T) {
 				_ = syscall.Kill(os.Getpid(), tc.sig)
 			}()
 			start := time.Now()
-			err := tc.plan.planSession(context.Background(), r, c, agent.Backends(), noControl(t), door, ready)
+			err := tc.plan.planSession(context.Background(), r, c, agent.Backends(), noControl(t), door, true, ready)
 			<-signalled
 			if err == nil || !strings.Contains(err.Error(), "stopped by a signal") {
 				t.Fatalf("planSession = %v, want stopped by a signal", err)
@@ -451,7 +503,7 @@ func TestPlanFailsWhenDockerCannotRun(t *testing.T) {
 			if err := os.WriteFile(filepath.Join(dir, mode), nil, 0o644); err != nil {
 				t.Fatal(err)
 			}
-			err := (planCmd{Model: &tc.model}).planSession(context.Background(), r, c, agent.Backends(), noControl(t), door, ready)
+			err := (planCmd{Model: &tc.model}).planSession(context.Background(), r, c, agent.Backends(), noControl(t), door, true, ready)
 			if err == nil || !strings.Contains(err.Error(), "did not run to its end") {
 				t.Fatalf("planSession = %v, want an error saying the session did not run to its end", err)
 			}
@@ -472,7 +524,7 @@ func TestPlanNeedsDocker(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(dir, "down"), nil, 0o644); err != nil {
 		t.Fatal(err)
 	}
-	err := (planCmd{}).planSession(context.Background(), r, c, agent.Backends(), noControl(t), door, dockerReady)
+	err := (planCmd{}).planSession(context.Background(), r, c, agent.Backends(), noControl(t), door, true, dockerReady)
 	if err == nil || !strings.Contains(err.Error(), "factory doctor") {
 		t.Fatalf("planSession = %v, want a pointer to factory doctor", err)
 	}
@@ -490,7 +542,7 @@ func TestPlanRefusesLimitedModelBeforeClone(t *testing.T) {
 	if err := control.Save(&config.Control{Limits: map[string]config.Limit{"claude:weekly": {Model: "claude:a", Until: time.Now().Add(time.Hour)}}}); err != nil {
 		t.Fatal(err)
 	}
-	err := (planCmd{}).planSession(t.Context(), r, config.Containers{}, agent.Backends(), control, "", func(context.Context) error {
+	err := (planCmd{}).planSession(t.Context(), r, config.Containers{}, agent.Backends(), control, "", true, func(context.Context) error {
 		t.Fatal("started a session")
 		return nil
 	})
