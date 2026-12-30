@@ -202,6 +202,47 @@ func TestDecideReviewNewRisks(t *testing.T) {
 	}
 }
 
+// The proposal is all the lead reads before OK, so it names each risk they
+// would accept, and only those; the answer grants the same ones.
+func TestDecideReviewRiskProposal(t *testing.T) {
+	in := contract.ReviewInput{Round: 1, MaxRounds: 3, Allowed: []string{"dependency"}}
+	for _, c := range []struct {
+		name   string
+		risks  []string
+		asked  []string
+		grants []string
+	}{
+		{"one", []string{"ci-workflows"}, []string{"ci-workflows"}, []string{beadtype.AllowWorkflows}},
+		{"several, beside an allowed one", []string{"design", "dependency", "security"}, []string{"security", "design"}, []string{"risk:security", "risk:design"}},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			rr, act := DecideReview(in, contract.Review{Verdict: contract.VerdictMerge, Risks: c.risks})
+			e, ok := act.(Escalate)
+			if !ok || e.Question == nil {
+				t.Fatalf("got %#v, want a question for the lead", act)
+			}
+			if rr.Verdict != contract.VerdictMerge {
+				t.Errorf("verdict %q, want merge kept for the reviewed head", rr.Verdict)
+			}
+			for _, r := range beadtype.Risks {
+				if got, want := strings.Contains(e.Question.Proposal, r.Words), slices.Contains(c.asked, r.Name); got != want {
+					t.Errorf("proposal %q names %s: %v, want %v", e.Question.Proposal, r.Name, got, want)
+				}
+			}
+			s := State{Question: e.Question}
+			for _, press := range []string{"ok", "A"} {
+				got, ok := Choose(s, press)
+				if !ok || got.Step != ChoiceAnswer || got.To != beadtype.StageMerge || !slices.Equal(got.Grants, c.grants) {
+					t.Errorf("Approve (%s) = %+v, want %v granted and a move to %s", press, got, c.grants, beadtype.StageMerge)
+				}
+			}
+			if got, ok := Choose(s, "B"); !ok || got.Step != ChoiceClose || got.Why != "Deny" || len(got.Grants) != 0 || got.To != "" {
+				t.Errorf("Deny = %+v, want the bead closed and nothing granted", got)
+			}
+		})
+	}
+}
+
 // A risk the reviewer finds in the diff needs no yes from the lead when the
 // goal the bead serves says the words the reviewer quotes; any other risk
 // still asks the lead.

@@ -43,7 +43,7 @@ func TestChoose(t *testing.T) {
 			Options: []contract.Option{{Choice: "a"}, {Choice: "b", Grant: "allow:github"}}}}, "B",
 			Choice{Text: "Go with B: b.", Step: ChoiceAnswer, Grants: []string{"allow:github"}}, true},
 		{"an option that grants several and moves on", State{Question: RiskQuestion([]string{"design", "security"})}, "ok",
-			Choice{Text: "OK: I'll merge it as it is: the review found it ready.", Step: ChoiceAnswer,
+			Choice{Text: "OK: I'll merge this reviewed change if you accept that it touches security: auth, secrets or permissions; and that it works against a product goal or restructures code without a goal that calls for it.", Step: ChoiceAnswer,
 				Grants: []string{"risk:security", "risk:design"}, To: beadtype.StageMerge}, true},
 		{"ok on a pick that closes", State{Question: &contract.Question{Proposal: "I'll close it.", Pick: "A",
 			Options: []contract.Option{{Choice: "Close it", Then: contract.ThenClose}, {Choice: "Keep it"}}}}, "ok",
