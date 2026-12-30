@@ -129,7 +129,8 @@ func callThroughRelay(t *testing.T, name string, client func() *exec.Cmd) {
 
 // relayDocker stands in for docker exec: it runs the command in a folder
 // that stands in for the container's run volume. With fail-out in that
-// folder, the first exec that sends a connection its responses fails.
+// folder, the first exec that sends a connection its responses fails. It
+// lists the pids of the execs of connections in exec-pids there.
 const relayDocker = `#!/bin/sh
 d=%s
 [ "$1" = exec ] || exit 0
@@ -139,6 +140,7 @@ shift
 case "$3" in *"exec cat > "*)
   if [ -f "$d/fail-out" ] && [ ! -f "$d/failed-out" ]; then touch "$d/failed-out"; exit 1; fi ;;
 esac
+case "$3" in *"exec cat"*/c.*) echo $$ >> "$d/exec-pids" ;; esac
 exec sh -c "$(printf %%s "$3" | sed "s#/work#$d#g")"
 `
 
@@ -292,6 +294,108 @@ func TestServeDoorClosesAConnectionOverTheLimit(t *testing.T) {
 			t.Fatalf("no connection served after a slot was freed: %v", err)
 		}
 		time.Sleep(200 * time.Millisecond)
+	}
+}
+
+// captureStderr gives ServeDoor's lines on the lead's terminal: it swaps
+// os.Stderr until the test ends, and returns what reads everything written
+// to it so far.
+func captureStderr(t *testing.T) (read func() string) {
+	t.Helper()
+	file, err := os.Create(filepath.Join(t.TempDir(), "stderr"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	old := os.Stderr
+	os.Stderr = file
+	t.Cleanup(func() {
+		os.Stderr = old
+		file.Close()
+	})
+	return func() string {
+		b, err := os.ReadFile(file.Name())
+		if err != nil {
+			t.Fatal(err)
+		}
+		return string(b)
+	}
+}
+
+// A control-pipe line that is not a connection takes no slot and none of
+// its text reaches the lead's terminal, even with every slot taken, when a
+// real connection over the limit is named there.
+func TestServeDoorIgnoresALineThatIsNoConnection(t *testing.T) {
+	name, _, connect, client := standInRelay(t)
+	printed := captureStderr(t)
+	ctx, stop := serveTestDoorTo(t, name)
+	defer stop()
+	var open []*mcp.ClientSession
+	defer func() {
+		for _, s := range open {
+			_ = s.Close()
+		}
+	}()
+	for i := range doorConnections {
+		session, err := callDoor(ctx, client(), 30*time.Second)
+		if err != nil {
+			t.Fatalf("connection %d: %v", i+1, err)
+		}
+		open = append(open, session)
+	}
+	f, err := os.OpenFile(connect, os.O_WRONLY, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for range 2 * doorConnections {
+		if _, err := f.WriteString("\x1b[2J\x1b]0;pwn\ahello\n"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	f.Close()
+	// A real connection after them is refused with a line, so the junk
+	// before it has been read by then.
+	if session, err := callDoor(ctx, client(), 20*time.Second); err == nil {
+		_ = session.Close()
+		t.Fatalf("connection %d was served", doorConnections+1)
+	} else if strings.Contains(err.Error(), "no answer and no close") {
+		t.Fatalf("the junk lines took the refusals: connection %d: %v", doorConnections+1, err)
+	}
+	got := printed()
+	if strings.Contains(got, "pwn") || strings.Contains(got, "\x1b") {
+		t.Errorf("the container's text reached the terminal: %q", got)
+	}
+	if n := strings.Count(got, "are open already"); n != 1 {
+		t.Errorf("%d refusals printed, want the real connection's alone: %q", n, got)
+	}
+}
+
+// A container that goes away ends both sides of a connection at once: that
+// is the session's end, and no error is printed for it.
+func TestServeDoorSaysNothingWhenTheContainerGoes(t *testing.T) {
+	name, volume, _, client := standInRelay(t)
+	printed := captureStderr(t)
+	ctx, stop := serveTestDoorTo(t, name)
+	defer stop()
+	pids := filepath.Join(volume, "exec-pids")
+	for range 8 {
+		_ = os.Remove(pids)
+		session, err := callDoor(ctx, client(), 30*time.Second)
+		if err != nil {
+			t.Fatal(err)
+		}
+		b, err := os.ReadFile(pids)
+		if err != nil || len(strings.Fields(string(b))) != 2 {
+			t.Fatalf("the connection's execs: %q, %v; want its two", b, err)
+		}
+		if out, err := exec.Command("kill", append([]string{"-KILL"}, strings.Fields(string(b))...)...).CombinedOutput(); err != nil {
+			t.Fatalf("kill: %v\n%s", err, out)
+		}
+		_ = session.Close()
+		time.Sleep(doorEndGrace / 4)
+	}
+	time.Sleep(doorEndGrace)
+	if got := printed(); strings.Contains(got, "ended early") || strings.Contains(got, "factory tools") {
+		t.Errorf("an error was printed for a container that went away: %q", got)
 	}
 }
 

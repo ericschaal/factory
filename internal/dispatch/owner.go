@@ -157,6 +157,10 @@ func TranscriptPaths(r *Repo, run string) (main, subagents string) {
 // bounded.
 const doorConnections = 8
 
+// doorEndGrace is how long the requests side has to end after the
+// responses side did, for the two to count as ending together.
+const doorEndGrace = 2 * time.Second
+
 // doorLine is the longest line of the control pipe that is read whole; a
 // connection's is a few digits.
 const doorLine = 256
@@ -182,6 +186,9 @@ func ServeDoor(ctx context.Context, name string, door []string) error {
 	slots, refusals := make(chan struct{}, doorConnections), make(chan struct{}, doorConnections)
 	for ctx.Err() == nil {
 		if err := listenDoor(ctx, listen, env, func(conn string) {
+			if _, err := container.RelayInArgs(name, conn); err != nil {
+				return // not a connection: it takes no slot, and its text is the container's, never printed
+			}
 			c := doorConn{name: name, conn: conn, door: door, env: env}
 			select {
 			case slots <- struct{}{}:
@@ -408,6 +415,14 @@ func (c doorConn) serve(ctx context.Context) error {
 			return
 		}
 		c.release(parent)
+		// A container that went away ends both sides at once, in either
+		// order: that is the session's end, not a failure.
+		select {
+		case <-fromDone:
+			toDone <- nil
+			return
+		case <-time.After(doorEndGrace):
+		}
 		cancel()
 		toDone <- fmt.Errorf("sending it the responses ended early: %w", cmp.Or(err, errors.New("docker exec exited")))
 	}()
