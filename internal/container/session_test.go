@@ -2,21 +2,23 @@ package container
 
 import (
 	"encoding/json"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/BurntSushi/toml"
 )
 
 // The session's seed step leaves the relay's control pipe and the settings
 // that open Claude Code straight into the conversation: onboarding done,
 // the clone trusted, and no screen to confirm the permission mode.
 func TestSessionSeed(t *testing.T) {
-	if _, err := exec.LookPath("mkfifo"); err != nil {
-		t.Skip("mkfifo not on PATH")
-	}
+	needTools(t, "sh", "mkdir", "rm", "mkfifo")
 	work := t.TempDir()
 	script := strings.ReplaceAll(sessionSeedScript, WorkDir, work)
 	if out, err := exec.Command("sh", "-c", script, "sh", SessionClaudeJSON, SessionSettingsJSON).CombinedOutput(); err != nil {
@@ -44,6 +46,101 @@ func TestSessionSeed(t *testing.T) {
 	}
 }
 
+// needTools skips the test when one of tools, which its script runs, is
+// missing.
+func needTools(t *testing.T, tools ...string) {
+	t.Helper()
+	for _, tool := range tools {
+		if _, err := exec.LookPath(tool); err != nil {
+			t.Skip(tool + " not on PATH")
+		}
+	}
+}
+
+// A live Codex session's home holds the sign-in, private to it, and marks
+// the clone trusted, and its system folder is there to be mounted.
+func TestCodexSessionSeed(t *testing.T) {
+	needTools(t, "sh", "jq", "mkdir", "rm", "cp", "mv", "chmod", "chown", "date")
+	work, auth := t.TempDir(), t.TempDir()
+	const signIn = `{"tokens":{"refresh_token":"r"},"last_refresh":"2026-12-30T12:00:00Z"}`
+	if err := os.WriteFile(filepath.Join(auth, "auth.json"), []byte(signIn), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	home := filepath.Join(work, CodexHome)
+	owner := fmt.Sprintf("%d:%d", os.Getuid(), os.Getgid())
+	if out, err := exec.Command("sh", "-c", codexSeedScript, "sh", auth, home, owner).CombinedOutput(); err != nil {
+		t.Fatalf("seed: %v\n%s", err, out)
+	}
+	args, err := CodexSessionSeedArgs(Step{RunID: "app.plan", Image: "img", Limits: Limits{CPUs: 1, Memory: "1g", PIDs: 10}, Deadline: time.Minute})
+	if err != nil {
+		t.Fatal(err)
+	}
+	step := args[slices.Index(args, "sh"):]
+	step[2] = strings.ReplaceAll(step[2], WorkDir, work)
+	if out, err := exec.Command(step[0], step[1:]...).CombinedOutput(); err != nil {
+		t.Fatalf("session seed: %v\n%s", err, out)
+	}
+	if b, err := os.ReadFile(filepath.Join(home, "auth.json")); err != nil || string(b) != signIn {
+		t.Errorf("auth.json %q, %v", b, err)
+	}
+	var config struct {
+		Projects map[string]struct {
+			TrustLevel string `toml:"trust_level"`
+		}
+	}
+	if _, err := toml.DecodeFile(filepath.Join(home, "config.toml"), &config); err != nil || config.Projects[RepoDir].TrustLevel != "trusted" {
+		t.Errorf("config.toml %+v, %v; want %s trusted", config, err, RepoDir)
+	}
+	if fi, err := os.Stat(filepath.Join(work, CodexSystem)); err != nil || !fi.IsDir() {
+		t.Errorf("no folder to mount at %s: %v", CodexSystemTarget, err)
+	}
+}
+
+// The command starts with its requirements in place, whatever they hold.
+func TestWithCodexRequirements(t *testing.T) {
+	needTools(t, "sh", "cat")
+	dir := t.TempDir()
+	const requirements = "[a]\nb = \"$(c) 100%\"\n"
+	cmd := WithCodexRequirements(requirements, "cat", filepath.Join(dir, "requirements.toml"))
+	cmd[2] = strings.ReplaceAll(cmd[2], CodexSystemTarget, dir)
+	if out, err := exec.Command(cmd[0], cmd[1:]...).CombinedOutput(); err != nil || string(out) != requirements {
+		t.Errorf("the command found %q, %v; want %q", out, err, requirements)
+	}
+}
+
+// The step prints every thread's file, archived ones too, each ending in a
+// line break though its writer was killed, and nothing else in the home.
+func TestCodexTranscriptScript(t *testing.T) {
+	needTools(t, "sh", "find", "sort", "cat")
+	work := t.TempDir()
+	run := func() string {
+		out, err := exec.Command("sh", "-c", strings.ReplaceAll(codexTranscriptScript, WorkDir, work)).Output()
+		if err != nil {
+			t.Fatal(err)
+		}
+		return string(out)
+	}
+	if got := run(); got != "" {
+		t.Errorf("no session: %q", got)
+	}
+	for name, text := range map[string]string{"sessions/2026/12/30/rollout-b.jsonl": "b", "sessions/2026/12/29/rollout-a.jsonl": "a\n",
+		"archived_sessions/rollout-c.jsonl": "c\n", "auth.json": "secret", "sessions/2026/12/30/other.jsonl": "other"} {
+		f := filepath.Join(work, CodexHome, name)
+		if err := os.MkdirAll(filepath.Dir(f), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(f, []byte(text), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.Symlink(filepath.Join(work, CodexHome, "auth.json"), filepath.Join(work, CodexHome, "sessions", "rollout-link.jsonl")); err != nil {
+		t.Fatal(err)
+	}
+	if got := strings.Fields(run()); !slices.Equal(got, []string{"c", "a", "b"}) {
+		t.Errorf("transcript %q, want each thread's lines apart", got)
+	}
+}
+
 // The session's steps run with no network and, for a session with no
 // factory home, without the label a dispatcher's sweep selects on; the
 // transcript leaves read-only, as a stream, for a session id only.
@@ -57,7 +154,18 @@ func TestSessionSteps(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, args := range [][]string{seed, transcript} {
+	codexSeed, err := CodexSessionSeedArgs(s)
+	if err != nil {
+		t.Fatal(err)
+	}
+	codexTranscript, err := CodexTranscriptArgs(s)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if line := strings.Join(codexTranscript, " "); !strings.Contains(line, "dst=/work,readonly") {
+		t.Errorf("codex transcript step: %s", line)
+	}
+	for _, args := range [][]string{seed, transcript, codexSeed, codexTranscript} {
 		line := strings.Join(args, " ")
 		if !strings.Contains(line, "--network none") || strings.Contains(line, HomeLabel) || strings.Contains(line, "type=bind") {
 			t.Errorf("step: %s", line)
@@ -87,6 +195,7 @@ func TestSessionSteps(t *testing.T) {
 // session that went on under a new id after /clear included, or every
 // session's subagents'.
 func TestTranscriptScript(t *testing.T) {
+	needTools(t, "sh", "cat")
 	work := t.TempDir()
 	const id, cleared = "01234567-89ab-4cde-8f01-23456789abcd", "11234567-89ab-4cde-8f01-23456789abcd"
 	project := filepath.Join(work, strings.TrimPrefix(claudeConfigDir, WorkDir), "projects", "-work-repo")

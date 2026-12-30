@@ -3,6 +3,7 @@ package dispatch
 import (
 	"context"
 	"io"
+	"maps"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -88,6 +89,54 @@ func TestRecoveryKeepsReportedLimit(t *testing.T) {
 	}
 }
 
+// A live session's limit is kept as a run's is: on its provider, until its
+// reset time, never over a later one, and only while it holds.
+func TestRecordSessionLimit(t *testing.T) {
+	now := time.Date(2026, 12, 3, 12, 0, 0, 0, time.UTC)
+	hit := now.Add(-10 * time.Minute)
+	later := config.Limit{Until: now.Add(5 * time.Hour), Model: "codex:other"}
+	for name, c := range map[string]struct {
+		err    error
+		before map[string]config.Limit
+		want   map[string]config.Limit
+		logged int
+	}{
+		"no limit":         {},
+		"in force":         {err: &agentrun.LimitError{At: hit, Reset: now.Add(time.Hour)}, want: map[string]config.Limit{"codex": {Until: now.Add(time.Hour), Model: "codex:m"}}, logged: 1},
+		"no reset time":    {err: &agentrun.LimitError{At: hit}, want: map[string]config.Limit{"codex": {Until: hit.Add(time.Hour), Model: "codex:m"}}, logged: 1},
+		"over":             {err: &agentrun.LimitError{At: hit, Reset: now.Add(-time.Minute)}},
+		"over, no reset":   {err: &agentrun.LimitError{At: now.Add(-2 * time.Hour)}},
+		"a later one held": {err: &agentrun.LimitError{At: hit, Reset: now.Add(time.Hour)}, before: map[string]config.Limit{"codex": later}, want: map[string]config.Limit{"codex": later}, logged: 1},
+	} {
+		t.Run(name, func(t *testing.T) {
+			dir := t.TempDir()
+			control := config.ControlFile(filepath.Join(t.TempDir(), "state.json"))
+			if err := control.Save(&config.Control{Limits: c.before}); err != nil {
+				t.Fatal(err)
+			}
+			r := &Repo{Name: "r", Path: dir, Log: events.Open(dir, "r")}
+			if err := RecordSessionLimit(control, r, "codex:m", agentrun.Result{Err: c.err}, now); err != nil {
+				t.Fatal(err)
+			}
+			got, err := control.Load()
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !maps.EqualFunc(got.Limits, c.want, func(a, b config.Limit) bool { return a.Until.Equal(b.Until) && a.Model == b.Model }) {
+				t.Errorf("limits %+v, want %+v", got.Limits, c.want)
+			}
+			// What the dispatcher's runs, and the next factory plan, go by.
+			if scope := pipeline.PausedBy(pipeline.InForce(got.Limits, now), "codex:any"); (scope != "") != (len(c.want) > 0) {
+				t.Errorf("a codex run is stopped by %q", scope)
+			}
+			evs, err := r.Log.Read()
+			if err != nil || len(evs) != c.logged || (c.logged > 0 && evs[0].Event != events.FactoryPaused) {
+				t.Errorf("journal %+v, %v; want %d pauses", evs, err, c.logged)
+			}
+		})
+	}
+}
+
 // probeLimits lifts a limit early only when a probe says it no longer holds,
 // probes at most every LimitCheck, and leaves a limit set since the probe.
 func TestProbeLimits(t *testing.T) {
@@ -125,6 +174,13 @@ func TestProbeLimits(t *testing.T) {
 			return func(context.Context, string) error {
 				d.pauseForLimit("claude:claude-opus-5-5", &agentrun.LimitError{Reset: until})
 				return nil
+			}
+		}, LimitCheck, true, until},
+		// factory plan is another process: it leaves no trace but the state.
+		{"limit confirmed by a live session during the probe", func(d *Dispatcher) probeFunc {
+			return func(context.Context, string) error {
+				res := agentrun.Result{Err: &agentrun.LimitError{At: now, Reset: until}}
+				return RecordSessionLimit(d.Control, d.Repos[0], "claude:claude-opus-5-5", res, now)
 			}
 		}, LimitCheck, true, until},
 	} {

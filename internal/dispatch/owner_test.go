@@ -15,7 +15,11 @@ import (
 // no tool list; it reaches git, bd and GitHub only through the door, whose
 // server stays on the host behind the container's relay.
 func TestOwnerSession(t *testing.T) {
-	s := OwnerSession("opus", "")
+	r := &Repo{PluginDir: "/plugin"}
+	s := OwnerSession(r, "claude:opus@high", "")
+	if s.Model != "opus" || s.Effort != "high" || s.PluginDir != r.PluginDir {
+		t.Errorf("model %q, effort %q, plugin %q", s.Model, s.Effort, s.PluginDir)
+	}
 	if len(s.Tools) != 0 || len(s.AllowedTools) != 0 || len(s.DisallowedTools) != 0 || s.Confined {
 		t.Errorf("the session is confined inside its container: %+v", s)
 	}
@@ -47,6 +51,14 @@ func TestOwnerSession(t *testing.T) {
 	}
 	if strings.Contains(s.SystemPrompt, "beads apply") {
 		t.Error("the session is told of a command it cannot run")
+	}
+	// Codex takes no subagents of ours, and is told of none.
+	codex := OwnerSession(r, "codex:gpt", "")
+	if codex.Subagents != nil || strings.Contains(codex.SystemPrompt, "investigator") || !strings.Contains(codex.SystemPrompt, "Only you file beads") {
+		t.Errorf("codex's session: %+v", codex)
+	}
+	if !slices.Equal(codex.MCP["factory"], container.RelayCmd()) {
+		t.Errorf("codex's MCP servers %v, want the relay to the door", codex.MCP)
 	}
 }
 
