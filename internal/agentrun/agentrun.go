@@ -37,6 +37,14 @@ var efforts = map[string][]string{
 	"codex":  {"low", "medium", "high", "xhigh", "max"},
 }
 
+// CheckModel checks a pinned id's format and effort independently of installed backends.
+func CheckModel(id string) error {
+	if p, model := Split(id); p == "" || model == "" {
+		return fmt.Errorf("%q must have the form <provider>:<model id>, such as %q", id, "claude:claude-opus-5-5")
+	}
+	return CheckEffort(id)
+}
+
 // CheckEffort validates the optional reasoning effort in a pinned model id.
 func CheckEffort(id string) error {
 	_, effort, ok := strings.Cut(id, "@")

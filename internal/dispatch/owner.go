@@ -42,7 +42,7 @@ func OwnerSession(dir, model, pluginDir, prompt string, doorCmd []string) agent.
 		SystemPrompt: "Read beads and GitHub, file beads, and read or set the product brief, with the factory MCP tools. Your shell reads this repository " +
 			"and nothing else, writes nothing and has no network; that is by design, so do not look for a way round it. " +
 			"For a wide read, such as an audit, hand parts to investigator subagents in parallel: they read and report " +
-			"back to you, and cannot file; you weigh their reports and file the beads.",
+			"back to you and cannot file. Weigh their reports when preparing your proposal.",
 		Subagents: map[string]agent.Subagent{"investigator": {
 			Description: "Investigates one question about the repository or the web, read-only, and reports what it found. " +
 				"It files nothing; give it a self-contained task and the answer you need back.",
