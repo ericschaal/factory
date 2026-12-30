@@ -82,6 +82,18 @@ func TestHas(t *testing.T) {
 	}
 }
 
+func TestMetadataString(t *testing.T) {
+	b := &Bead{Metadata: map[string]json.RawMessage{
+		"text":   json.RawMessage(`"value"`),
+		"object": json.RawMessage(`{"a":1}`),
+	}}
+	for key, want := range map[string]string{"text": "value", "object": "", "absent": ""} {
+		if got := b.MetadataString(key); got != want {
+			t.Errorf("MetadataString(%q) = %q, want %q", key, got, want)
+		}
+	}
+}
+
 func TestAdopts(t *testing.T) {
 	if got := (&Bead{Labels: []string{"area:cli", Ready, AdoptLabel("feat/x")}}).Adopts(); got != "feat/x" {
 		t.Errorf("Adopts() = %q", got)
