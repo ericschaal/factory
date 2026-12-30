@@ -2,7 +2,6 @@ package agent
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"os"
 	"os/exec"
@@ -13,6 +12,7 @@ import (
 	"time"
 
 	"github.com/ericschaal/factory/internal/agentrun"
+	"github.com/ericschaal/factory/internal/container"
 	"github.com/ericschaal/factory/internal/sh"
 )
 
@@ -55,7 +55,7 @@ func TestArgsEffort(t *testing.T) {
 	if i := slices.Index(a, "--effort"); i < 0 || a[i+1] != "high" {
 		t.Errorf("want --effort high, got %q", a)
 	}
-	a, err := (&Claude{}).InteractiveArgs(Spec{Dir: "/repo", Model: "m", Effort: "max", Sandbox: &Sandbox{}})
+	a, err := (&Claude{}).InteractiveArgs(Spec{Dir: "/repo", Model: "m", Effort: "max"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -74,98 +74,110 @@ func TestArgsMaxTurns(t *testing.T) {
 	}
 }
 
-// The planner's session: restricted, in auto mode, with its tools, door
-// and sandbox, and the bare slash command when the skill has no arguments.
+// The planner's session has every permission in its container: no tool
+// list, no restricted mode, no sandbox settings and no prompt to answer,
+// with the image's plugin, its MCP servers alone, and the prompt after "--".
 func TestInteractiveArgs(t *testing.T) {
-	got, err := (&Claude{}).InteractiveArgs(Spec{Dir: "/repo", Model: "opus", PluginDir: "/p", Skill: "plan-beads",
-		Tools: []string{"Read", "Bash"}, AllowedTools: []string{"mcp__door__x"}, SystemPrompt: "hi",
-		Sandbox: &Sandbox{Read: []string{"~/.gitconfig"}}, MCP: map[string][]string{"door": {"/bin/factory", "mcp", "--repo", "/repo"}}})
+	got, err := (&Claude{}).InteractiveArgs(Spec{Dir: "/repo", Model: "opus", PluginDir: "/p", Skill: "plan-beads", SessionID: "sid",
+		SystemPrompt: "hi", MCP: map[string][]string{"door": {"sh", "-c", "relay"}},
+		Subagents: map[string]Subagent{"a": {Description: "A", Prompt: "be a", DisallowedTools: []string{"mcp__door__x"}}}})
 	if err != nil {
 		t.Fatal(err)
 	}
-	settings, _ := sandboxSettings("/repo", &Sandbox{Read: []string{"~/.gitconfig"}})
-	want := []string{"--model", "opus", "--restricted", "--strict-mcp-config", "--permission-mode", "auto", "--tools", "Read,Bash",
-		"--plugin-dir", "/p", "--settings", settings,
-		"--mcp-config", `{"mcpServers":{"door":{"args":["mcp","--repo","/repo"],"command":"/bin/factory","type":"stdio"}}}`,
-		"--append-system-prompt", "hi", "--allowedTools", "mcp__door__x", "--", "/factory:plan-beads"}
+	want := []string{"claude", "--model", "opus", "--strict-mcp-config", "--permission-mode", "bypassPermissions", "--session-id", "sid",
+		"--agents", `{"a":{"description":"A","prompt":"be a","disallowedTools":["mcp__door__x"]}}`,
+		"--plugin-dir", container.PluginDir,
+		"--mcp-config", `{"mcpServers":{"door":{"args":["-c","relay"],"command":"sh","type":"stdio"}}}`,
+		"--append-system-prompt", "hi", "--", "/factory:plan-beads"}
 	if !slices.Equal(got, want) {
 		t.Errorf("got  %q\nwant %q", got, want)
+	}
+	for _, flag := range []string{"--restricted", "--tools", "--allowedTools", "--settings", "--agent"} {
+		if slices.Contains(got, flag) {
+			t.Errorf("%s confines a session whose container is the boundary: %q", flag, got)
+		}
 	}
 	if _, err := (&Claude{}).InteractiveArgs(Spec{MCP: map[string][]string{"door": nil}}); err == nil {
 		t.Error("an MCP server with no command was accepted")
 	}
 }
 
-// A session with subagents runs as an agent whose tools name them, so
-// Claude Code starts no other; each has only its own tools, never the MCP
-// servers'.
-func TestInteractiveArgsSubagents(t *testing.T) {
-	s := Spec{Model: "opus", Tools: []string{"Read", "Bash"}, MCP: map[string][]string{"door": {"/bin/door"}},
-		Subagents: map[string]Subagent{"b": {"B", "be b", []string{"Read"}}, "a": {"A", "be a", []string{"Grep"}}}}
-	got, err := (&Claude{}).InteractiveArgs(s)
+// The live session runs only in a container: on the runs' network, with the
+// run volume, the mirror read-only and no other host folder, no factory
+// home label for a dispatcher's sweep to select, every sign-in its
+// container holds, and no credential in its environment but their names.
+func TestInteractiveRunsInAContainer(t *testing.T) {
+	if _, err := (&Claude{}).Interactive(Spec{Model: "m"}, "factory-x.plan-agent-00000000", true); !errors.Is(err, errUncontained) {
+		t.Fatalf("a session with no container = %v, want errUncontained", err)
+	}
+	t.Setenv("GH_TOKEN", "secret")
+	t.Setenv("DOCKER_HOST", "unix:///d.sock")
+	c := &Container{Image: "img", RunID: "x.plan", Mirror: "/mirrors/x", Limits: container.Limits{CPUs: 1, Memory: "1g", PIDs: 10},
+		ClaudeAuth: "claude-vol", AgyAuth: "agy-vol", CodexAuth: "codex-vol"}
+	name := "factory-x.plan-agent-00000000"
+	cmd, err := (&Claude{}).Interactive(Spec{Model: "m", Container: c, MCP: map[string][]string{"factory": container.RelayCmd()}}, name, true)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if i := slices.Index(got, "--tools"); i < 0 || got[i+1] != "Read,Bash,Agent" {
-		t.Errorf("tools in %q, want Read,Bash,Agent", got)
+	line := strings.Join(cmd.Args, " ")
+	for _, want := range []string{"docker run --rm --init --interactive --tty --detach-keys " + container.SessionDetachKeys + " --name " + name,
+		"--label " + container.RunLabel + "=x.plan", "--network " + container.Network, "--cap-drop NET_RAW",
+		"--mount type=volume,src=run-x.plan,dst=/work", "--mount type=bind,src=/mirrors/x,dst=/mirror,readonly",
+		"--mount type=volume,src=claude-vol,dst=" + container.ClaudeAuthTarget + ",readonly",
+		"--mount type=volume,src=run-x.plan,dst=" + container.AgyHomeTarget + ",volume-subpath=" + container.AgyHome,
+		"--mount type=volume,src=run-x.plan,dst=" + container.CodexHomeTarget + ",volume-subpath=" + container.CodexHome,
+		"--env CLAUDE_CONFIG_DIR", "--env CODEX_HOME", "--workdir /work/repo img sh -c", "--permission-mode bypassPermissions"} {
+		if !strings.Contains(line, want) {
+			t.Errorf("no %q in\n%s", want, line)
+		}
 	}
-	if i := slices.Index(got, "--agent"); i < 0 || got[i+1] != sessionAgent {
-		t.Errorf("args %q do not run as %s", got, sessionAgent)
+	for _, bad := range []string{container.HomeLabel, "docker.sock", "--privileged", "--network host", "--cap-add", "GH_TOKEN", "ctrl-p"} {
+		if strings.Contains(line, bad) {
+			t.Errorf("%q in\n%s", bad, line)
+		}
 	}
-	i := slices.Index(got, "--agents")
-	if i < 0 {
-		t.Fatalf("no --agents in %q", got)
+	if n := strings.Count(line, "type=bind"); n != 1 {
+		t.Errorf("%d host folders mounted, want the mirror alone:\n%s", n, line)
 	}
-	want := `{"a":{"description":"A","prompt":"be a","tools":["Grep"]},"b":{"description":"B","prompt":"be b","tools":["Read"]},` +
-		`"factory-session":{"description":"The session the lead started.","prompt":"","tools":["Read","Bash","mcp__door","Agent(a, b)"]}}`
-	if got[i+1] != want {
-		t.Errorf("agents\n%s\nwant\n%s", got[i+1], want)
-	}
-	if s.Tools[len(s.Tools)-1] != "Bash" {
-		t.Errorf("the spec's tools were changed to %q", s.Tools)
-	}
-
-	for name, sub := range map[string]map[string]Subagent{
-		"no tools":         {"a": {"A", "", nil}},
-		"the session name": {sessionAgent: {"A", "", []string{"Read"}}},
-	} {
-		t.Run(name, func(t *testing.T) {
-			if _, err := (&Claude{}).InteractiveArgs(Spec{Subagents: sub}); err == nil {
-				t.Error("accepted")
-			}
-		})
+	if slices.ContainsFunc(cmd.Env, func(kv string) bool { return strings.HasPrefix(kv, "GH_TOKEN=") }) {
+		t.Errorf("the docker CLI's environment carries a GitHub token: %q", cmd.Env)
 	}
 }
 
-// The sandbox: on or not at all, never asking to run a command outside it;
-// reads only the repo and what Read adds of the home directory; no writes
-// in the repo.
-func TestSandboxSettings(t *testing.T) {
-	raw, err := sandboxSettings("/repo", &Sandbox{Read: []string{"~/.gitconfig"}})
-	if err != nil {
-		t.Fatal(err)
-	}
-	var got struct {
-		Sandbox struct {
-			Enabled, FailIfUnavailable, AllowUnsandboxedCommands, AutoAllowBashIfSandboxed bool
-			Filesystem                                                                     struct{ DenyRead, AllowRead, DenyWrite []string }
-			Network                                                                        map[string]any
+// A container holding other providers' sign-ins, a planner's, mounts and
+// names each for a run of any provider; a run's own is its backend's.
+func TestOtherSignIns(t *testing.T) {
+	all := &Container{RunID: "r", ClaudeAuth: "c", AgyAuth: "a", CodexAuth: "x"}
+	for own, want := range map[string][]string{
+		"claude": {"AGY_CLI_DISABLE_AUTO_UPDATE=1", "CODEX_HOME=" + container.CodexHomeTarget},
+		"agy":    {container.ClaudeConfigVar, "CODEX_HOME=" + container.CodexHomeTarget},
+		"codex":  {container.ClaudeConfigVar, "AGY_CLI_DISABLE_AUTO_UPDATE=1"},
+	} {
+		cmd, vars, mounts := all.others(own, []string{"run"}, nil, nil)
+		if !slices.Equal(vars, want) || len(mounts) != 2 {
+			t.Errorf("%s: vars %q mounts %+v, want %q and two mounts", own, vars, mounts, want)
+		}
+		if token := !slices.Equal(cmd, []string{"run"}); token != (own != "claude") {
+			t.Errorf("%s: command %q", own, cmd)
+		}
+		if !all.has(own, "codex") && own != "codex" {
+			t.Errorf("%s: a refreshed codex sign-in would not be saved", own)
 		}
 	}
-	if err := json.Unmarshal([]byte(raw), &got); err != nil {
-		t.Fatal(err)
-	}
-	sb := got.Sandbox
-	if !sb.Enabled || !sb.FailIfUnavailable || sb.AllowUnsandboxedCommands || !sb.AutoAllowBashIfSandboxed {
-		t.Errorf("sandbox switches: %+v", sb)
-	}
-	fs := sb.Filesystem
-	if !slices.Equal(fs.DenyRead, []string{"~/"}) || !slices.Equal(fs.AllowRead, []string{"/repo", "~/.gitconfig"}) ||
-		!slices.Equal(fs.DenyWrite, []string{"/repo"}) {
-		t.Errorf("filesystem: %+v", fs)
-	}
-	if sb.Network != nil {
-		t.Errorf("the sandbox allows network: %v", sb.Network)
+	for _, own := range []string{"claude", "agy", "codex"} {
+		only := &Container{RunID: "r"}
+		switch own {
+		case "claude":
+			only.ClaudeAuth = "c"
+		case "agy":
+			only.AgyAuth = "a"
+		case "codex":
+			only.CodexAuth = "x"
+		}
+		cmd, vars, mounts := only.others(own, []string{"run"}, nil, nil)
+		if len(cmd) != 1 || len(vars) != 0 || len(mounts) != 0 {
+			t.Errorf("%s with its own sign-in alone got %q %q %+v", own, cmd, vars, mounts)
+		}
 	}
 }
 
