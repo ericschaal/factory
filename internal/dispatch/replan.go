@@ -102,6 +102,7 @@ func (d *Dispatcher) maybeReplan(ctx context.Context, r *Repo, ctrl *config.Cont
 	}
 	waiting, err := r.BD.List(ctx, "open,blocked,deferred", beads.Replan)
 	if err != nil {
+		d.logf("%s: replan: bd list: %v", r.Name, err)
 		return
 	}
 	waiting = slices.DeleteFunc(waiting, func(b beads.Bead) bool { return b.Has(pipeline.PlanEditPending) })
