@@ -31,7 +31,7 @@
   import { fly } from "svelte/transition";
   import { toastTimeout } from "./toast";
   import { boardTitle, connectionLabel, outdated } from "./board-status";
-  import { announcedVersion, onAnnounce, readTimeout, reflects } from "./reads";
+  import { announcedVersion, onAnnounce, goalAnswerShown, readTimeout } from "./reads";
   import { inTextField, matches } from "./search";
 
   import { format, parse, type BoardView, type Stage } from "./route";
@@ -335,29 +335,33 @@
   $effect(() => {
     document.title = boardTitle(allNeedsYouCount);
   });
-  // The goals answered from the board, by repo and id: the answer, and once
-  // the server took it, the board version that shows it.
-  let goalMarks = $state<Record<string, { done: boolean; version?: number }>>({});
+  // The goals answered from the board, by markKey: the answer, and once the
+  // server took it, the board version that shows it.
+  type GoalMark = { repo: string; id: string; done: boolean; version?: number };
+  let goalMarks = $state<Record<string, GoalMark>>({});
 
   async function goalAnswer(r: string, g: Goal, done: boolean) {
-    const k = r + "/" + g.id;
+    const k = markKey(r, g.id);
     if (k in goalMarks) return;
-    goalMarks[k] = { done };
+    goalMarks[k] = { repo: r, id: g.id, done };
     let res: Result;
     try {
       res = await answerGoal(r, g.id, done);
     } catch (e) {
       res = { error: String(e) };
     }
-    if (res.error || res.version === undefined || reflects(view ?? undefined, res.version)) delete goalMarks[k];
-    else goalMarks[k] = { done, version: res.version };
+    if (res.error || res.version === undefined) delete goalMarks[k];
+    else {
+      goalMarks[k] = { repo: r, id: g.id, done, version: res.version };
+      dropShownGoalMarks(view);
+    }
     say(res.message ?? res.error ?? "", !!res.error);
     if (!res.error) load();
   }
 
-  function dropShownGoalMarks(v: View) {
+  function dropShownGoalMarks(v: View | null) {
     for (const [k, m] of Object.entries(goalMarks)) {
-      if (m.version !== undefined && reflects(v, m.version)) delete goalMarks[k];
+      if (m.version !== undefined && goalAnswerShown({ ...m, version: m.version }, v)) delete goalMarks[k];
     }
   }
   const networks = $derived(shown.map((r) => ({ repo: r.name, ...dependencies(r.beads) })));
@@ -624,8 +628,8 @@
   {:else}
     {#if mergeActions.length}{@render mergeRequests()}{/if}
     {#each needsYou as it (markKey(it.repo, it.bead.id))}{@render youCard(it)}{/each}
-    {#each idleGoals as it (it.repo + "/" + it.goal.id)}
-      {@const answered = goalMarks[it.repo + "/" + it.goal.id]}
+    {#each idleGoals as it (markKey(it.repo, it.goal.id))}
+      {@const answered = goalMarks[markKey(it.repo, it.goal.id)]}
       <div class="goal-ask" role="group" aria-label="Is goal {it.goal.id} done?">
         <p class="head-row">
           {#if showRepo}<span class="repo">{it.repo}</span>{/if}

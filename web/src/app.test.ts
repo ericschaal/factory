@@ -507,18 +507,20 @@ async function showGoalAsk(t: TestContext) {
     await setImmediate();
     flushSync();
   }
-  // Answers the oldest read still out with a board of that version.
-  async function snapshot(version: number, settled: boolean) {
+  // Answers the oldest read still out with a board of that version, the
+  // repo as its read of that version left it unless as says otherwise.
+  type Repo = { idle?: boolean; read?: number; error?: string };
+  async function snapshot(version: number, settled: boolean, as: Repo = {}) {
     const read = reads.shift();
     assert.ok(read, "no board read is out");
     read.resolve(Response.json({ version, settled, revision: ++revision, columns: [], repos: [
-      { name: "alpha", read: version, goals: [{ id: "export", goal: "Export reports" }], idle: ["export"], beads: [] },
+      { name: "alpha", read: as.read ?? version, goals: [{ id: "export", goal: "Export reports" }], idle: as.idle === false ? [] : ["export"], beads: [], error: as.error },
     ] }));
     await settle();
   }
-  async function announce(version: number, settled: boolean) {
+  async function announce(version: number, settled: boolean, as: Repo = {}) {
     stream!.onmessage(new MessageEvent("message"));
-    await snapshot(version, settled);
+    await snapshot(version, settled, as);
   }
   const button = (name: string) => {
     const found = [...document.querySelectorAll<HTMLButtonElement>(".goal-ask button")].find((b) => b.textContent?.trim() === name);
@@ -570,6 +572,42 @@ for (const [chosen, other, done] of [["Done", "Not yet", true], ["Not yet", "Don
     marked(ask, "on a later unsettled board");
     await ask.announce(4, true);
     unmarked(ask, "on a later settled board");
+  });
+
+  test(`a goal answered ${chosen} stays marked on a settled board whose repo did not read the answer`, async (t) => {
+    const ask = await showGoalAsk(t);
+    flushSync(() => ask.button(chosen).click());
+    ask.answers[0].resolve(Response.json({ version: 3 }));
+    await ask.settle();
+    await ask.snapshot(3, true, { error: "bd: timeout" });
+    marked(ask, "on a settled board whose repo has an error");
+    await ask.announce(4, true, { read: 2 });
+    marked(ask, "on a settled board with an older read of the repo");
+    await ask.announce(5, true);
+    unmarked(ask, "on a settled board whose repo read the answer");
+  });
+
+  test(`a goal answered ${chosen} can be asked again once an unsettled board has dropped the question`, async (t) => {
+    const ask = await showGoalAsk(t);
+    flushSync(() => ask.button(chosen).click());
+    ask.answers[0].resolve(Response.json({ version: 3 }));
+    await ask.settle();
+    await ask.snapshot(3, false);
+    marked(ask, "on an unsettled board that still asks");
+    await ask.announce(3, false, { idle: false });
+    assert.equal(document.querySelector(".goal-ask"), null);
+    await ask.announce(4, false);
+    unmarked(ask, "when the question comes back");
+  });
+
+  test(`a goal answered ${chosen} keeps its mark while the repo that dropped the question has an error`, async (t) => {
+    const ask = await showGoalAsk(t);
+    flushSync(() => ask.button(chosen).click());
+    ask.answers[0].resolve(Response.json({ version: 3 }));
+    await ask.settle();
+    await ask.snapshot(3, false, { idle: false, error: "bd: timeout" });
+    await ask.announce(3, false, { error: "bd: timeout" });
+    marked(ask, "when the question comes back");
   });
 
   test(`a goal answered ${chosen} loses its mark with the answer when the settled board came first`, async (t) => {
