@@ -15,6 +15,37 @@ func WithStatus(bs []beadtype.Bead, status string) []beadtype.Bead {
 	return slices.DeleteFunc(slices.Clone(bs), func(b beadtype.Bead) bool { return b.Status != status })
 }
 
+// Need is what a bead needs from the lead, as status opens with it.
+type Need int
+
+const (
+	NeedNothing Need = iota
+	// NeedDropFailed: the drop the lead asked for failed.
+	NeedDropFailed
+	// NeedAnswer: the bead waits for the lead's answer.
+	NeedAnswer
+	// NeedMergeLook: the lead merges by hand, so the bead needs them if
+	// MergeLine finds its PR ready to merge.
+	NeedMergeLook
+)
+
+// NeedOf is what bead b needs from the lead; dropFailed says a drop of it
+// failed. A requested drop comes before everything else about the bead: there
+// is nothing left to answer or merge on a bead that is going away.
+func NeedOf(b *beadtype.Bead, dropFailed, autoMerge bool) Need {
+	switch {
+	case b.Has(beadtype.DropRequested) && dropFailed:
+		return NeedDropFailed
+	case b.Has(beadtype.DropRequested):
+		return NeedNothing
+	case b.Has(beadtype.NeedsHuman):
+		return NeedAnswer
+	case b.Stage() == beadtype.StageMerge && b.Status == beadtype.StatusOpen && !autoMerge:
+		return NeedMergeLook
+	}
+	return NeedNothing
+}
+
 // StatusRow is one bead listed in a repo's status output.
 type StatusRow struct {
 	ID, Title, Stage, Word, PR string
