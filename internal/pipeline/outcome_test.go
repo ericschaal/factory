@@ -212,3 +212,175 @@ func TestFailedRunRecord(t *testing.T) {
 		})
 	}
 }
+
+func TestInterruptedRunRecord(t *testing.T) {
+	t.Parallel()
+	infraQuestion := func(n int, why string) *contract.Question {
+		return &contract.Question{
+			Proposal: "Docker could not run this bead's runs. Once `factory doctor` passes, I'll try again.",
+			Ask:      fmt.Sprintf("The container runtime failed this bead's last %d runs, the latest with: %s", n, why),
+			Options: []contract.Option{
+				{Choice: "Try again", Consequence: "the next run starts; run `factory doctor` first to see that docker works."},
+				{Choice: "Fix docker, then answer", Consequence: "the bead waits until you answer.", Lead: contract.LeadActs},
+			},
+			Pick: "B", Why: "the runs fail before the agent starts, so a retry fails the same way until docker is fixed.",
+		}
+	}
+	const logFile = "/runs/r.log"
+	const exit125Why = "docker could not run the agent (exit 125); see " + logFile
+	setupErr := fmt.Errorf("clone step: %w: exit status 125", ErrInfra)
+	setupWhy := "docker could not ready the run: clone step: container runtime failed: exit status 125"
+	longTail := strings.Repeat("é", 301)
+	logPrefix := "agent log could not be read: "
+	longLogErr := fmt.Errorf("%w: %s", agentrun.ErrLogRead, longTail)
+	longLogWhy := logPrefix + strings.Repeat("é", 300-len(logPrefix)) + "…"
+	setupPrefix := "clone step: container runtime failed: "
+	longSetupErr := fmt.Errorf("clone step: %w: %s", ErrInfra, longTail)
+	longSetupWhy := "docker could not ready the run: " + setupPrefix + strings.Repeat("é", 300-len(setupPrefix)) + "…"
+
+	for _, tc := range []struct {
+		name          string
+		state         State
+		err           error
+		infra         bool
+		want          runrec.Write
+		event, detail string
+	}{
+		{
+			name:  "dispatcher stop",
+			want:  runrec.Write{Mode: runrec.ModeInterrupted, Handoff: "interrupted (the dispatcher stopped while it ran); not counted as a failure"},
+			event: events.RunEnded, detail: "interrupted: the dispatcher stopped while it ran",
+		},
+		{
+			name:  "dispatcher stop ignores unrelated error",
+			err:   errors.New("signal: terminated"),
+			want:  runrec.Write{Mode: runrec.ModeInterrupted, Handoff: "interrupted (the dispatcher stopped while it ran); not counted as a failure"},
+			event: events.RunEnded, detail: "interrupted: the dispatcher stopped while it ran",
+		},
+		{
+			name:  "usage limit",
+			err:   &agentrun.LimitError{Line: "Claude usage limit reached"},
+			want:  runrec.Write{Mode: runrec.ModeInterrupted, Handoff: "interrupted (usage limit: Claude usage limit reached); not counted as a failure"},
+			event: events.RunEnded, detail: "interrupted: usage limit: Claude usage limit reached",
+		},
+		{
+			name:  "usage limit takes precedence over infra flag and threshold",
+			state: State{Infra: MaxInfra - 1},
+			err:   fmt.Errorf("run: %w", &agentrun.LimitError{Line: "quota exhausted"}),
+			infra: true,
+			want:  runrec.Write{Mode: runrec.ModeInterrupted, Handoff: "interrupted (usage limit: quota exhausted); not counted as a failure"},
+			event: events.RunEnded, detail: "interrupted: usage limit: quota exhausted",
+		},
+		{
+			name:  "usage limit takes precedence over ErrInfra",
+			state: State{Infra: MaxInfra - 1},
+			err:   errors.Join(setupErr, &agentrun.LimitError{Line: "quota exhausted"}),
+			infra: true,
+			want:  runrec.Write{Mode: runrec.ModeInterrupted, Handoff: "interrupted (usage limit: quota exhausted); not counted as a failure"},
+			event: events.RunEnded, detail: "interrupted: usage limit: quota exhausted",
+		},
+		{
+			name:  "unreadable log",
+			err:   fmt.Errorf("%w:\n  unexpected\tEOF", agentrun.ErrLogRead),
+			want:  runrec.Write{Mode: runrec.ModeInterrupted, Handoff: "interrupted (agent log could not be read: unexpected EOF); not counted as a failure"},
+			event: events.RunEnded, detail: "interrupted: agent log could not be read: unexpected EOF",
+		},
+		{
+			name:  "long unreadable log cut by runes",
+			err:   longLogErr,
+			want:  runrec.Write{Mode: runrec.ModeInterrupted, Handoff: "interrupted (" + longLogWhy + "); not counted as a failure"},
+			event: events.RunEnded, detail: "interrupted: " + longLogWhy,
+		},
+		{
+			name:  "cleanup failure",
+			err:   fmt.Errorf("%w:\n  container still running", agentrun.ErrCleanup),
+			want:  runrec.Write{Mode: runrec.ModeInterrupted, Handoff: "interrupted (agent teardown could not be confirmed: container still running); not counted as a failure"},
+			event: events.RunEnded, detail: "interrupted: agent teardown could not be confirmed: container still running",
+		},
+		{
+			name:  "docker exit 125 first failure",
+			err:   errors.New("docker: Error response from daemon"),
+			infra: true,
+			want:  runrec.Write{Mode: runrec.ModeInterrupted, Infra: true, Handoff: "interrupted (" + exit125Why + "); not counted as a failure"},
+			event: events.RunEnded, detail: "interrupted: " + exit125Why + "; not counted as a failure",
+		},
+		{
+			name:  "docker exit 125 one before MaxInfra",
+			state: State{Infra: MaxInfra - 2},
+			infra: true,
+			want:  runrec.Write{Mode: runrec.ModeInterrupted, Infra: true, Handoff: "interrupted (" + exit125Why + "); not counted as a failure"},
+			event: events.RunEnded, detail: "interrupted: " + exit125Why + "; not counted as a failure",
+		},
+		{
+			name:  "docker exit 125 at MaxInfra asks the lead",
+			state: State{Infra: MaxInfra - 1},
+			infra: true,
+			want:  runrec.Write{Mode: runrec.ModeInterrupted, Infra: true, Handoff: exit125Why, Question: infraQuestion(MaxInfra, exit125Why)},
+			event: events.RunEnded, detail: fmt.Sprintf("interrupted: %s; %d in a row → needs-human", exit125Why, MaxInfra),
+		},
+		{
+			name:  "docker exit 125 past MaxInfra asks the lead",
+			state: State{Infra: MaxInfra},
+			infra: true,
+			want:  runrec.Write{Mode: runrec.ModeInterrupted, Infra: true, Handoff: exit125Why, Question: infraQuestion(MaxInfra+1, exit125Why)},
+			event: events.RunEnded, detail: fmt.Sprintf("interrupted: %s; %d in a row → needs-human", exit125Why, MaxInfra+1),
+		},
+		{
+			name:  "docker setup failure first failure",
+			err:   fmt.Errorf("clone step: %w:\n  exit status 125", ErrInfra),
+			infra: true,
+			want:  runrec.Write{Mode: runrec.ModeInterrupted, Infra: true, Handoff: "interrupted (" + setupWhy + "); not counted as a failure"},
+			event: events.RunEnded, detail: "interrupted: " + setupWhy + "; not counted as a failure",
+		},
+		{
+			name:  "docker setup failure without infra flag",
+			err:   setupErr,
+			want:  runrec.Write{Mode: runrec.ModeInterrupted, Infra: true, Handoff: "interrupted (" + setupWhy + "); not counted as a failure"},
+			event: events.RunEnded, detail: "interrupted: " + setupWhy + "; not counted as a failure",
+		},
+		{
+			name:  "long docker setup failure cut by runes",
+			err:   longSetupErr,
+			infra: true,
+			want:  runrec.Write{Mode: runrec.ModeInterrupted, Infra: true, Handoff: "interrupted (" + longSetupWhy + "); not counted as a failure"},
+			event: events.RunEnded, detail: "interrupted: " + longSetupWhy + "; not counted as a failure",
+		},
+		{
+			name:  "docker setup failure one before MaxInfra",
+			state: State{Infra: MaxInfra - 2},
+			err:   setupErr,
+			infra: true,
+			want:  runrec.Write{Mode: runrec.ModeInterrupted, Infra: true, Handoff: "interrupted (" + setupWhy + "); not counted as a failure"},
+			event: events.RunEnded, detail: "interrupted: " + setupWhy + "; not counted as a failure",
+		},
+		{
+			name:  "docker setup failure at MaxInfra asks the lead",
+			state: State{Infra: MaxInfra - 1},
+			err:   setupErr,
+			infra: true,
+			want:  runrec.Write{Mode: runrec.ModeInterrupted, Infra: true, Handoff: setupWhy, Question: infraQuestion(MaxInfra, setupWhy)},
+			event: events.RunEnded, detail: fmt.Sprintf("interrupted: %s; %d in a row → needs-human", setupWhy, MaxInfra),
+		},
+		{
+			name:  "docker setup failure past MaxInfra asks the lead",
+			state: State{Infra: MaxInfra},
+			err:   setupErr,
+			infra: true,
+			want:  runrec.Write{Mode: runrec.ModeInterrupted, Infra: true, Handoff: setupWhy, Question: infraQuestion(MaxInfra+1, setupWhy)},
+			event: events.RunEnded, detail: fmt.Sprintf("interrupted: %s; %d in a row → needs-human", setupWhy, MaxInfra+1),
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			got, event, detail := InterruptedRun{
+				State: tc.state, Err: tc.err, Infra: tc.infra, Log: logFile,
+			}.Record()
+			if !reflect.DeepEqual(got, tc.want) {
+				t.Errorf("record = %+v\nwant %+v\nquestion = %+v\nwant %+v", got, tc.want, got.Question, tc.want.Question)
+			}
+			if event != tc.event || detail != tc.detail {
+				t.Errorf("event = %s %q, want %s %q", event, detail, tc.event, tc.detail)
+			}
+		})
+	}
+}
