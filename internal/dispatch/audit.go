@@ -89,9 +89,7 @@ func (d *Dispatcher) maybeAudit(ctx context.Context, r *Repo, ctrl *config.Contr
 			d.logf("%s: audit %s: %v", r.Name, id, err)
 		}
 		ev := events.Event{Event: events.AuditEnded, Run: id, Detail: detail, Time: clock()}
-		if res.Usage != (agentrun.Usage{}) {
-			ev.Usage = &res.Usage
-		}
+		ev.Measure(model, res)
 		if err := r.Log.Add(ev); err != nil {
 			d.logf("%s: record audit end %s: %v", r.Name, id, err)
 		}

@@ -17,6 +17,7 @@ import (
 	"github.com/ericschaal/factory/internal/agentrun"
 	"github.com/ericschaal/factory/internal/config"
 	"github.com/ericschaal/factory/internal/dispatch"
+	"github.com/ericschaal/factory/internal/events"
 )
 
 func TestPlanPromptAlwaysStartsTheSkill(t *testing.T) {
@@ -148,10 +149,20 @@ func TestPlanSessionRunsInAFreshCloneOfOrigin(t *testing.T) {
 		git(dir, "commit", "-q", "-m", content)
 	}
 	tmp := t.TempDir()
+	t.Setenv("CLAUDE_CONFIG_DIR", tmp)
+	project := filepath.Join(tmp, "projects", "test")
+	if err := os.MkdirAll(project, 0o700); err != nil {
+		t.Fatal(err)
+	}
 	origin, lead, other := filepath.Join(tmp, "origin.git"), filepath.Join(tmp, "app"), filepath.Join(tmp, "other")
 	git(tmp, "init", "-q", "--bare", "-b", "main", origin)
 	git(tmp, "clone", "-q", origin, lead)
 	git(lead, "checkout", "-q", "-b", "main")
+	// Match the journal exclusions installed by factory init.
+	if err := os.WriteFile(filepath.Join(lead, ".gitignore"), []byte(".factory/events.jsonl\n.factory/events.jsonl.lock\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	git(lead, "add", ".gitignore")
 	commit(lead, "old")
 	git(lead, "push", "-q", "origin", "main")
 	git(tmp, "clone", "-q", origin, other)
@@ -176,6 +187,10 @@ func TestPlanSessionRunsInAFreshCloneOfOrigin(t *testing.T) {
 			return false, err
 		}
 		during = string(b)
+		const msg = `{"type":"assistant","message":{"id":"a","model":"claude-opus-5-6","usage":{"input_tokens":42}}}`
+		if err := os.WriteFile(filepath.Join(project, be.spec.SessionID+".jsonl"), []byte(msg), 0o600); err != nil {
+			return false, err
+		}
 		return false, cmd.Run()
 	})
 	if err != nil {
@@ -194,6 +209,11 @@ func TestPlanSessionRunsInAFreshCloneOfOrigin(t *testing.T) {
 	after := git(lead, "show-ref", "--heads") + "\n" + git(lead, "rev-parse", "HEAD") + "\n" + git(lead, "status", "--porcelain")
 	if after != before {
 		t.Errorf("lead's checkout went from\n%s\nto\n%s", before, after)
+	}
+	log, err := r.Log.Read()
+	if err != nil || len(log) != 2 || log[0].Event != events.PlanStarted || log[1].Event != events.PlanEnded ||
+		log[0].Run != log[1].Run || log[1].Usage == nil || log[1].Usage.Input != 42 || log[1].Pricing == nil {
+		t.Fatalf("planning journal = %+v, %v", log, err)
 	}
 
 	t.Run("removed when the session does not start", func(t *testing.T) {

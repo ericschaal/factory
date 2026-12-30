@@ -16,6 +16,19 @@ import (
 	"github.com/ericschaal/factory/internal/agentrun"
 )
 
+func TestAgyUsageByModel(t *testing.T) {
+	const log = `{"event":"init","init":{"model":"first"}}
+{"step_update":{"conversation_id":"a","step_index":1,"usage":{"input_tokens":1}}}
+{"step_update":{"conversation_id":"a","step_index":1,"usage":{"input_tokens":3,"cache_read_tokens":5}}}
+{"event":"init","init":{"model":"next"}}
+{"step_update":{"conversation_id":"b","step_index":1,"usage":{"output_tokens":7,"thinking_tokens":6}}}`
+	var r agentrun.Result
+	parseAgyLog(strings.NewReader(log), &r)
+	if r.Usage.Tokens() != 15 || r.ByModel["first"].Input != 3 || r.ByModel["next"].Output != 7 {
+		t.Fatal(r.ByModel)
+	}
+}
+
 func TestAgyArgs(t *testing.T) {
 	a := &Agy{}
 	s := Spec{Dir: "/w/wt", Model: "gemini-4-neon-low", AddDirs: []string{"/w/repo", "/w/wts"}, JSONSchema: `{"type":"object"}`}

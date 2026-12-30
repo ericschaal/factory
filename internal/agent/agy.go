@@ -399,7 +399,11 @@ func parseAgyLog(in io.Reader, r *agentrun.Result) {
 
 func parseAgyLogFrom(in io.Reader, offset int64, r *agentrun.Result) {
 	var last *agyLine
-	steps := map[agyStep]agyTokens{}
+	type stepUsage struct {
+		model  string
+		tokens agyTokens
+	}
+	steps := map[agyStep]stepUsage{}
 	err := scanRunLog(in, offset, func(ln []byte) {
 		var l agyLine
 		if len(ln) > 0 && ln[0] == '{' && json.Unmarshal(ln, &l) == nil {
@@ -413,21 +417,19 @@ func parseAgyLogFrom(in io.Reader, offset int64, r *agentrun.Result) {
 			case l.Event == "result" && l.Result != nil:
 				last = &l
 			case l.Step != nil && l.Step.Usage != nil:
-				steps[agyStep{l.Step.ConversationID, l.Step.Index}] = *l.Step.Usage
+				steps[agyStep{l.Step.ConversationID, l.Step.Index}] = stepUsage{model: r.Model, tokens: *l.Step.Usage}
 			}
 		}
 	}, func() {
 		last = nil
 		r.SessionID = ""
 	})
-	var u agentrun.Usage
-	for _, s := range steps {
-		u.Input += s.Input
-		u.Output += s.Output
-		u.CacheRead += s.CacheRead
+	for _, step := range steps {
+		s := step.tokens
+		if s.Input != 0 || s.Output != 0 || s.CacheRead != 0 {
+			r.Record(step.model, agentrun.Usage{Input: s.Input, Output: s.Output, CacheRead: s.CacheRead, NoPrice: true})
+		}
 	}
-	u.NoPrice = u != (agentrun.Usage{})
-	r.Usage = u
 	r.Structured = nil
 	if last != nil {
 		res := last.Result

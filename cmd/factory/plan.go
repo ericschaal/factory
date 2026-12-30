@@ -16,6 +16,7 @@ import (
 	"github.com/ericschaal/factory/internal/agentrun"
 	"github.com/ericschaal/factory/internal/config"
 	"github.com/ericschaal/factory/internal/dispatch"
+	"github.com/ericschaal/factory/internal/events"
 	"github.com/ericschaal/factory/internal/pipeline"
 	"github.com/ericschaal/factory/internal/plugin"
 )
@@ -112,15 +113,36 @@ func planSession(ctx context.Context, r *dispatch.Repo, backends map[string]agen
 			fmt.Fprintf(os.Stderr, "factory: removing the planner's clone %s: %v\n", clone, err)
 		}
 	}()
+	session := agent.NewSessionID()
 	cmd, id, err := ownerCommand(backends, r.Config().Models.Plan, paused, func(id, model string) agent.Spec {
 		door := []string{self, "mcp", "--repo", r.Path, "--model", id}
-		return dispatch.OwnerSession(clone, model, pluginDir, planPrompt(goal), door)
+		spec := dispatch.OwnerSession(clone, model, pluginDir, planPrompt(goal), door)
+		spec.SessionID = session
+		return spec
 	})
 	if err != nil {
 		return err
 	}
 	cmd.Stdin, cmd.Stdout, cmd.Stderr = os.Stdin, os.Stdout, os.Stderr
+	ev := events.Event{Event: events.PlanStarted, Run: "plan-" + session, Model: id}
+	if err := r.Log.Add(ev); err != nil {
+		fmt.Fprintln(os.Stderr, "factory: recording planning start:", err)
+	}
 	terminated, err := run(cmd)
+	ev.Event = events.PlanEnded
+	if terminated || err != nil {
+		ev.Detail = "stopped"
+	}
+	if provider, _ := agentrun.Split(id); provider == "claude" {
+		res, readErr := agent.InteractiveUsage(session)
+		if readErr != nil {
+			fmt.Fprintln(os.Stderr, "factory: reading planning usage:", readErr)
+		}
+		ev.Measure(id, res)
+	}
+	if logErr := r.Log.Add(ev); logErr != nil {
+		fmt.Fprintln(os.Stderr, "factory: recording planning end:", logErr)
+	}
 	var exit *exec.ExitError
 	if err != nil && !errors.As(err, &exit) {
 		return fmt.Errorf("the %s session did not run: %w", id, err)

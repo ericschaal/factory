@@ -184,9 +184,7 @@ func (d *Dispatcher) refine(ctx context.Context, r *Repo, clock func() time.Time
 	d.removePlanningWS(ctx, r, ws)
 	now := pipeline.RoundFingerprint(all, w.writes, queue, briefPrint(brief))
 	ev := events.Event{Event: events.RefineEnded, Run: id, Detail: pipeline.EndFingerprint(applied, w.outdated, now), Time: clock()}
-	if res.Usage != (agentrun.Usage{}) {
-		ev.Usage = &res.Usage
-	}
+	ev.Measure(model, res)
 	d.noteRefine(r, ev)
 	var limit *agentrun.LimitError
 	if errors.As(res.Err, &limit) {

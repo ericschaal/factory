@@ -39,6 +39,7 @@ type liveRun struct {
 	job      job            // the run's input, and how its result is checked and applied
 	repairs  int            // repair turns so far
 	problem  string         // the problem its result reported, once logged
+	pricing  *agentrun.Pricing
 	usage    agentrun.Usage // what its log shows so far, for the event that ends it
 }
 
@@ -54,8 +55,8 @@ func (lr *liveRun) spent() *agentrun.Usage {
 // event is an event for lr, with its bead, run, model, log link and spend
 // filled in.
 func (lr *liveRun) event() events.Event {
-	return events.Event{Bead: lr.bead.ID, Title: lr.bead.Title, Run: lr.id, Model: lr.start.Model,
-		Link: logPath(lr.repo, lr.id), Usage: lr.spent()}
+	return events.Event{Bead: lr.bead.ID, Title: lr.bead.Title, Run: lr.id, Model: lr.start.Model, Mode: lr.start.Mode,
+		Link: logPath(lr.repo, lr.id), Usage: lr.spent(), Pricing: lr.pricing}
 }
 
 func runsDir(r *Repo) string            { return filepath.Join(r.Path, ".factory", "runs") }
@@ -312,6 +313,7 @@ func (d *Dispatcher) finish(ctx context.Context, lr *liveRun, e pipeline.Exit) {
 		lr.session = e.Result.SessionID
 	}
 	lr.usage = e.Result.Usage
+	lr.pricing = e.Result.Price(lr.start.Model)
 	after, s, err := r.read(ctx, lr.bead.ID)
 	if err != nil {
 		d.logf("%s %s: cannot read the bead after run %s, retrying: %v", r.Name, lr.bead.ID, lr.id, err)
