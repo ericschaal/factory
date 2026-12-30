@@ -6,6 +6,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/ericschaal/factory/internal/beads/beadtype"
 	"github.com/ericschaal/factory/internal/contract"
@@ -77,7 +78,7 @@ func TestLifecycleMatrix(t *testing.T) {
 		LifecycleShaped:     {MoveChange, MoveApprove, MoveQueue, MoveLeadQueue, MoveLater, MoveReplanRequest, MoveDropRequest},
 		LifecycleLater:      {MoveChange, MoveQueue, MoveLeadQueue, MoveRefineShape, MoveRefineSend, MoveRefineClose, MoveQueueRequest, MoveLater, MoveReplanRequest, MoveDropRequest},
 		LifecycleReplanning: {MoveChange, MoveReplanFail, MoveReplanCancel, MoveDropRequest},
-		LifecyclePlanning:   {MoveLater, MoveReplanRequest, MoveDropRequest},
+		LifecyclePlanning:   {MoveChange, MoveLater, MoveReplanRequest, MoveDropRequest},
 		LifecycleStaged:     {MoveAdvance, MoveEscalate, MoveHandUp, MoveRelease, MoveReshape, MoveUnready, MoveDropRequest},
 		LifecycleHeld:       {MoveAnswer, MoveTakeOver, MoveLater, MoveReplanRequest, MoveReplanFail, MoveReplanCancel, MoveDropRequest},
 		LifecycleTakenOver:  {MoveLater, MoveReplanRequest, MoveDropRequest},
@@ -598,6 +599,40 @@ func TestLegacyLater(t *testing.T) {
 			}
 			if _, _, again := LegacyLater(&next.Bead, next.State); again {
 				t.Error("the migrated bead still reads as the old encoding")
+			}
+		})
+	}
+}
+
+func TestPlanChangeFromPlanning(t *testing.T) {
+	asking := State{Planning: []contract.Question{{Ask: "Which format?"}}}
+	for _, tc := range []struct {
+		name      string
+		state     State
+		questions []contract.Question
+	}{
+		{name: "answered", state: asking},
+		{name: "failed replan", state: State{ReplanFailed: "failed"}},
+		{name: "follow-up", state: asking, questions: []contract.Question{{Ask: "Which columns?"}}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			in := LifecycleInput{Bead: lifecycleFixture(beadtype.StatusOpen), State: tc.state}
+			spec := lifecycleFixture("")
+			ready := len(tc.questions) == 0
+			if ready {
+				spec.Labels = append(spec.Labels, beadtype.Ready)
+			}
+			u, err := Apply(in, LifecycleAction{Kind: MoveChange, Spec: &spec, Planning: tc.questions})
+			if err != nil {
+				t.Fatal(err)
+			}
+			next := replayLifecycle(in, u)
+			if next.Bead.Has(beadtype.Ready) != ready || next.State.ReplanFailed != "" ||
+				!reflect.DeepEqual(next.State.Planning, tc.questions) {
+				t.Fatalf("labels %v, state %+v", next.Bead.Labels, next.State)
+			}
+			if !ready && Column(&next.Bead, next.State, false, time.Time{}) != ColNeedsYou {
+				t.Error("follow-up question should wait on the lead")
 			}
 		})
 	}

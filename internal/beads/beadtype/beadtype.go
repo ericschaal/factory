@@ -270,6 +270,16 @@ func (b *Bead) Has(label string) bool {
 	return false
 }
 
+// MetadataString returns the string stored under a metadata key, "" when the
+// key is absent or holds something else.
+func (b *Bead) MetadataString(key string) string {
+	var value string
+	if err := json.Unmarshal(b.Metadata[key], &value); err != nil {
+		return ""
+	}
+	return value
+}
+
 // Stage returns the bead's stage label, "" if none.
 func (b *Bead) Stage() string { return b.prefixed("stage:") }
 

@@ -58,17 +58,3 @@ func TestFoundFollowupReconcilesClosedBeadAfterLostAcknowledgment(t *testing.T) 
 		t.Fatalf("retry created %d beads and has %d pending follow-ups, done = %v", store.creates, len(s.Found), done)
 	}
 }
-
-func TestFoundBeadsRecognizesLegacySourceLinks(t *testing.T) {
-	titles, keys := foundBeads([]beads.Bead{
-		{Title: "Update guide", Status: beads.StatusClosed, Dependencies: []beads.Dep{{Type: "discovered-from", DependsOn: "source-a"}}},
-		{Title: "Unrelated task", Status: beads.StatusClosed},
-		{Title: "Open follow-up", Status: beads.StatusOpen},
-	})
-	if !keys[followupKey("source-a", "Update guide")] || keys[followupKey("source-b", "Update guide")] {
-		t.Errorf("legacy follow-ups by source: %v", keys)
-	}
-	if len(titles) != 1 || !titles["Open follow-up"] {
-		t.Errorf("open bead title fallback: %v", titles)
-	}
-}

@@ -59,7 +59,7 @@ func filedPlanItems(all []beads.Bead, fingerprint string) (map[string]string, er
 	prefix := fingerprint + ":"
 	ids := map[string]string{}
 	for _, b := range all {
-		key, ok := strings.CutPrefix(metadataString(b, planItemMetadata), prefix)
+		key, ok := strings.CutPrefix(b.MetadataString(planItemMetadata), prefix)
 		if !ok {
 			continue
 		}
