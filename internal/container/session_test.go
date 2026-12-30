@@ -74,6 +74,9 @@ func TestSessionSteps(t *testing.T) {
 		if _, err := RelayInArgs(name, conn); err == nil {
 			t.Errorf("connection %q, which the container names, reached a command line", conn)
 		}
+		if _, err := RelayCloseArgs(name, conn); err == nil {
+			t.Errorf("connection %q, which the container names, reached a command line", conn)
+		}
 		if _, err := RelayOutArgs(name, conn); err == nil {
 			t.Errorf("connection %q, which the container names, reached a command line", conn)
 		}

@@ -40,7 +40,8 @@ func TestInteractiveBackends(t *testing.T) {
 // plays a session: its container runs until it is removed by name, or ends
 // at once when dir/exit exists, and exists only a second after docker run
 // started when dir/late does, so that a removal before then finds none;
-// with dir/fail docker run fails as docker itself does; a transcript step
+// with dir/fail docker run fails as docker itself does, and with
+// dir/killed it is killed by a signal; a transcript step
 // prints dir/transcript; with dir/down the daemon does not answer.
 const standInDocker = `#!/bin/sh
 d=%s
@@ -49,6 +50,7 @@ printf '%%s\n' "$*" >> "$d/log"
 case "$*" in
   "run --rm --init "*)
     [ -f "$d/fail" ] && { echo "docker: Error response from daemon" >&2; exit 125; }
+    [ -f "$d/killed" ] && kill -KILL $$
     touch "$d/starting"
     [ -f "$d/late" ] && sleep 1
     rm -f "$d/removed"; touch "$d/running"
@@ -308,16 +310,22 @@ func TestRunOwnerDoesNotStartOnceStopped(t *testing.T) {
 	}
 }
 
-// When docker cannot start the container, factory plan fails: docker run's
-// own exit codes are not the session's.
+// When docker cannot start the container, or the docker CLI is killed by a
+// signal (as a SIGHUP sent to the whole process group does, at times before
+// factory sees its own), factory plan fails: neither is the session's exit.
 func TestPlanFailsWhenDockerCannotRun(t *testing.T) {
-	r, c, dir, door := planFixture(t)
-	if err := os.WriteFile(filepath.Join(dir, "fail"), nil, 0o644); err != nil {
-		t.Fatal(err)
-	}
-	err := (planCmd{}).planSession(context.Background(), r, c, agent.Backends(), nil, door, ready)
-	if err == nil || !strings.Contains(err.Error(), "did not run") {
-		t.Fatalf("planSession = %v, want an error saying the session did not run", err)
+	for _, mode := range []string{"fail", "killed"} {
+		t.Run(mode, func(t *testing.T) {
+			r, c, dir, door := planFixture(t)
+			if err := os.WriteFile(filepath.Join(dir, mode), nil, 0o644); err != nil {
+				t.Fatal(err)
+			}
+			err := (planCmd{}).planSession(context.Background(), r, c, agent.Backends(), nil, door, ready)
+			if err == nil || !strings.Contains(err.Error(), "did not run to its end") {
+				t.Fatalf("planSession = %v, want an error saying the session did not run to its end", err)
+			}
+			checkNothingLeft(t, dir)
+		})
 	}
 	for code, want := range map[int]bool{0: false, 1: false, 124: false, 125: true, 126: true, 127: true, 137: false} {
 		if dockerFailed(code) != want {

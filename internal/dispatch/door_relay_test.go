@@ -57,100 +57,241 @@ func serveTestDoor() {
 	}
 }
 
-// callThroughRelay has an MCP client, whose server command is client (the
-// relay, where the session's container is), call a door tool that
-// ServeDoor serves on the host for the container name; then a second
-// client, as a session that connects again does. It checks that ServeDoor
-// ends with its context.
-func callThroughRelay(t *testing.T, name string, client func() *exec.Cmd) {
+// serveTestDoorTo runs ServeDoor for the container name with the test door,
+// and returns what stops it and checks that it ends with its context.
+func serveTestDoorTo(t *testing.T, name string) (ctx context.Context, stop func()) {
 	t.Helper()
 	t.Setenv(testDoorEnv, "1")
 	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
-	defer cancel()
 	served := make(chan error, 1)
 	go func() { served <- ServeDoor(ctx, name, []string{os.Args[0]}) }()
-	for _, connection := range []string{"first", "second"} {
-		session, err := mcp.NewClient(&mcp.Implementation{Name: "session", Version: "1"}, nil).Connect(ctx, &mcp.CommandTransport{Command: client()}, nil)
-		if err != nil {
-			t.Fatalf("%s connection through the relay: %v", connection, err)
-		}
-		res, err := session.CallTool(ctx, &mcp.CallToolParams{Name: "show_brief", Arguments: map[string]any{}})
-		if err != nil {
-			t.Fatalf("%s connection: calling a door tool through the relay: %v", connection, err)
-		}
-		var text string
-		for _, c := range res.Content {
-			if tc, ok := c.(*mcp.TextContent); ok {
-				text += tc.Text
+	return ctx, func() {
+		t.Helper()
+		cancel()
+		select {
+		case err := <-served:
+			if err != nil {
+				t.Errorf("ServeDoor = %v", err)
 			}
+		case <-time.After(30 * time.Second):
+			t.Fatal("ServeDoor did not end with its context")
 		}
-		if !strings.Contains(text, "read on the host") {
-			t.Errorf("%s connection: show_brief through the relay = %q, want the host's brief", connection, text)
+	}
+}
+
+// callDoor has an MCP client, whose server command is client (the relay,
+// where the session's container is), call a door tool, and returns its
+// session, still open. It gives up after wait: a connection that is not
+// served must be closed, not left waiting.
+func callDoor(ctx context.Context, client *exec.Cmd, wait time.Duration) (*mcp.ClientSession, error) {
+	ctx, cancel := context.WithTimeout(ctx, wait)
+	defer cancel()
+	session, err := mcp.NewClient(&mcp.Implementation{Name: "session", Version: "1"}, nil).Connect(ctx, &mcp.CommandTransport{Command: client}, nil)
+	if err != nil {
+		if ctx.Err() != nil {
+			return nil, fmt.Errorf("no answer and no close in %s: %w", wait, err)
+		}
+		return nil, err
+	}
+	res, err := session.CallTool(ctx, &mcp.CallToolParams{Name: "show_brief", Arguments: map[string]any{}})
+	if err != nil {
+		_ = session.Close()
+		return nil, err
+	}
+	var text string
+	for _, c := range res.Content {
+		if tc, ok := c.(*mcp.TextContent); ok {
+			text += tc.Text
+		}
+	}
+	if !strings.Contains(text, "read on the host") {
+		_ = session.Close()
+		return nil, fmt.Errorf("show_brief through the relay = %q, want the host's brief", text)
+	}
+	return session, nil
+}
+
+// callThroughRelay has a client call a door tool that ServeDoor serves on
+// the host for the container name; then a second client, as a session that
+// connects again does.
+func callThroughRelay(t *testing.T, name string, client func() *exec.Cmd) {
+	t.Helper()
+	ctx, stop := serveTestDoorTo(t, name)
+	defer stop()
+	for _, connection := range []string{"first", "second"} {
+		session, err := callDoor(ctx, client(), 30*time.Second)
+		if err != nil {
+			t.Fatalf("%s connection: %v", connection, err)
 		}
 		_ = session.Close()
-	}
-	cancel()
-	select {
-	case err := <-served:
-		if err != nil {
-			t.Errorf("ServeDoor = %v", err)
-		}
-	case <-time.After(30 * time.Second):
-		t.Fatal("ServeDoor did not end with its context")
 	}
 }
 
 // relayDocker stands in for docker exec: it runs the command in a folder
-// that stands in for the container's run volume.
+// that stands in for the container's run volume. With fail-out in that
+// folder, the first exec that sends a connection its responses fails.
 const relayDocker = `#!/bin/sh
 d=%s
 [ "$1" = exec ] || exit 0
 shift
 [ "$1" = --interactive ] && shift
 shift
+case "$3" in *"exec cat > "*)
+  if [ -f "$d/fail-out" ] && [ ! -f "$d/failed-out" ]; then touch "$d/failed-out"; exit 1; fi ;;
+esac
 exec sh -c "$(printf %%s "$3" | sed "s#/work#$d#g")"
 `
 
-// The host-side tool connection: the relay's two pipes carry an MCP
-// session between a client beside them and the door ServeDoor runs, and a
-// door that fails at its start is started again, so the session's first
-// call is answered.
-func TestServeDoorThroughTheRelay(t *testing.T) {
+// standInRelay makes a folder that stands in for the session's run volume,
+// with the relay's control pipe, and a stand-in docker on PATH that runs
+// docker exec there. It returns the container's name, the folder, the
+// control pipe and the relay command a client in the container would run.
+func standInRelay(t *testing.T) (name, volume, connect string, client func() *exec.Cmd) {
+	t.Helper()
 	if _, err := exec.LookPath("sh"); err != nil {
 		t.Skip("sh not on PATH")
 	}
+	name = container.AgentName("app.plan")
+	listen, err := container.RelayListenArgs(name)
+	if err != nil {
+		t.Fatal(err)
+	}
+	volume, bin := t.TempDir(), t.TempDir()
+	pipe := strings.TrimSuffix(strings.Fields(strings.TrimPrefix(listen[len(listen)-1], "exec 3<>"))[0], ";")
+	connect = filepath.Join(volume, strings.TrimPrefix(pipe, container.WorkDir))
+	if err := os.MkdirAll(filepath.Dir(connect), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := syscall.Mkfifo(connect, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(bin, "docker"), fmt.Appendf(nil, relayDocker, volume), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	t.Setenv("DOCKER_HOST", "unix:///stand-in.sock")
+	relay := container.RelayCmd()
+	script := strings.ReplaceAll(relay[len(relay)-1], container.WorkDir, volume)
+	return name, volume, connect, func() *exec.Cmd { return exec.Command("sh", "-c", script) }
+}
+
+// The host-side tool connection: the relay's pipes carry an MCP session
+// between a client beside them and the door ServeDoor runs, and a door that
+// fails at its start is started again, so the session's first call is
+// answered.
+func TestServeDoorThroughTheRelay(t *testing.T) {
 	for name, failOnce := range map[string]bool{"door starts": false, "door fails at its first start": true} {
 		t.Run(name, func(t *testing.T) {
-			name := container.AgentName("app.plan")
-			listen, err := container.RelayListenArgs(name)
-			if err != nil {
-				t.Fatal(err)
-			}
-			volume, bin := t.TempDir(), t.TempDir()
-			connect := filepath.Join(volume, strings.TrimPrefix(strings.Fields(strings.TrimPrefix(listen[len(listen)-1], "exec 3<>"))[0], container.WorkDir))
-			connect = strings.TrimSuffix(connect, ";")
-			if err := os.MkdirAll(filepath.Dir(connect), 0o755); err != nil {
-				t.Fatal(err)
-			}
-			if err := syscall.Mkfifo(connect, 0o600); err != nil {
-				t.Fatal(err)
-			}
-			if err := os.WriteFile(filepath.Join(bin, "docker"), fmt.Appendf(nil, relayDocker, volume), 0o755); err != nil {
-				t.Fatal(err)
-			}
-			t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
-			t.Setenv("DOCKER_HOST", "unix:///stand-in.sock")
-			marker := filepath.Join(bin, "failed-once")
+			name, volume, _, client := standInRelay(t)
+			marker := filepath.Join(volume, "door-failed-once")
 			if failOnce {
 				t.Setenv(testDoorFailEnv, marker)
 			}
-			relay := container.RelayCmd()
-			script := strings.ReplaceAll(relay[len(relay)-1], container.WorkDir, volume)
-			callThroughRelay(t, name, func() *exec.Cmd { return exec.Command("sh", "-c", script) })
+			callThroughRelay(t, name, client)
 			if _, err := os.Stat(marker); failOnce && err != nil {
 				t.Errorf("the door never failed, so nothing was restarted: %v", err)
 			}
 		})
+	}
+}
+
+// A connection whose responses side fails is closed, not left waiting, and
+// the next one works.
+func TestServeDoorClosesAConnectionItCannotAnswer(t *testing.T) {
+	name, volume, _, client := standInRelay(t)
+	if err := os.WriteFile(filepath.Join(volume, "fail-out"), nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	ctx, stop := serveTestDoorTo(t, name)
+	defer stop()
+	session, err := callDoor(ctx, client(), 20*time.Second)
+	if err == nil {
+		_ = session.Close()
+		t.Fatal("the connection was answered: the stand-in's responses exec did not fail")
+	}
+	if strings.Contains(err.Error(), "no answer and no close") {
+		t.Fatalf("first connection: %v", err)
+	}
+	session, err = callDoor(ctx, client(), 30*time.Second)
+	if err != nil {
+		t.Fatalf("the connection after a failed one: %v", err)
+	}
+	_ = session.Close()
+}
+
+// The container writes what it likes on the control pipe: a line too long
+// to be a connection is skipped, and the next connection is served.
+func TestServeDoorSkipsAnOverlongLine(t *testing.T) {
+	name, _, connect, client := standInRelay(t)
+	ctx, stop := serveTestDoorTo(t, name)
+	defer stop()
+	wrote := make(chan error, 1)
+	go func() {
+		f, err := os.OpenFile(connect, os.O_WRONLY, 0)
+		if err != nil {
+			wrote <- err
+			return
+		}
+		defer f.Close()
+		_, err = f.WriteString(strings.Repeat("9", 100<<10) + "\n")
+		wrote <- err
+	}()
+	select {
+	case err := <-wrote:
+		if err != nil {
+			t.Fatal(err)
+		}
+	case <-time.After(30 * time.Second):
+		t.Fatal("nothing read the control pipe")
+	}
+	session, err := callDoor(ctx, client(), 30*time.Second)
+	if err != nil {
+		t.Fatalf("the connection after an overlong line: %v", err)
+	}
+	_ = session.Close()
+}
+
+// A connection over the limit is closed, not left waiting, and one is
+// served again once a slot is free.
+func TestServeDoorClosesAConnectionOverTheLimit(t *testing.T) {
+	name, _, _, client := standInRelay(t)
+	ctx, stop := serveTestDoorTo(t, name)
+	defer stop()
+	var open []*mcp.ClientSession
+	defer func() {
+		for _, s := range open {
+			_ = s.Close()
+		}
+	}()
+	for i := range doorConnections {
+		session, err := callDoor(ctx, client(), 30*time.Second)
+		if err != nil {
+			t.Fatalf("connection %d: %v", i+1, err)
+		}
+		open = append(open, session)
+	}
+	session, err := callDoor(ctx, client(), 20*time.Second)
+	if err == nil {
+		_ = session.Close()
+		t.Fatalf("connection %d was served", doorConnections+1)
+	}
+	if strings.Contains(err.Error(), "no answer and no close") {
+		t.Fatalf("connection %d: %v", doorConnections+1, err)
+	}
+	_ = open[0].Close()
+	open = open[1:]
+	// The slot frees once the closed connection's processes have ended.
+	deadline := time.Now().Add(30 * time.Second)
+	for {
+		session, err := callDoor(ctx, client(), 20*time.Second)
+		if err == nil {
+			open = append(open, session)
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("no connection served after a slot was freed: %v", err)
+		}
+		time.Sleep(200 * time.Millisecond)
 	}
 }
 

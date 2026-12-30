@@ -179,11 +179,14 @@ func (c planCmd) planSession(ctx context.Context, r *dispatch.Repo, containers c
 	if terminated {
 		return errors.New("stopped by a signal")
 	}
-	if exit, ok := errors.AsType[*exec.ExitError](err); ok && !dockerFailed(exit.ExitCode()) {
+	// An exit code of -1 is the docker CLI killed by a signal: not the
+	// session's own exit either, and a SIGHUP sent to the whole process
+	// group can end the CLI before it is seen here.
+	if exit, ok := errors.AsType[*exec.ExitError](err); ok && exit.ExitCode() >= 0 && !dockerFailed(exit.ExitCode()) {
 		return nil // the session's own exit
 	}
 	if err != nil {
-		return fmt.Errorf("the %s session did not run: %w", id, err)
+		return fmt.Errorf("the %s session did not run to its end: %w", id, err)
 	}
 	return nil
 }
@@ -236,7 +239,7 @@ func runOwner(stopped context.Context, cmd *exec.Cmd, name string, door []string
 	}()
 	select {
 	case err := <-done:
-		return false, err
+		return stopped.Err() != nil, err
 	case <-stopped.Done():
 	}
 	deadline := time.After(stopDeadline)

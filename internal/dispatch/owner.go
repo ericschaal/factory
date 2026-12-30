@@ -2,6 +2,7 @@ package dispatch
 
 import (
 	"bufio"
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -151,16 +152,22 @@ func TranscriptPaths(r *Repo, run string) (main, subagents string) {
 	return filepath.Join(runsDir(r), run+".jsonl"), filepath.Join(runsDir(r), run+".subagents.jsonl")
 }
 
-// doorConnections is how many connections ServeDoor serves at once: the
-// session asks for them, so it is bounded.
+// doorConnections is how many connections ServeDoor serves at once, and
+// how many more it refuses at once: the session asks for them, so both are
+// bounded.
 const doorConnections = 8
+
+// doorLine is the longest line of the control pipe that is read whole; a
+// connection's is a few digits.
+const doorLine = 256
 
 // ServeDoor serves the door command, an MCP server on the host, to the
 // session in the running container name, through its relay
 // (container.RelayCmd): for each connection the session makes, a server
 // whose stdin and stdout two docker exec processes join to the
-// connection's pipes. It waits for the container to start and serves until
-// ctx ends; then none of its processes is left.
+// connection's pipes. A connection over doorConnections is closed, not
+// left waiting. It waits for the container to start and serves until ctx
+// ends; then none of its processes is left.
 func ServeDoor(ctx context.Context, name string, door []string) error {
 	listen, err := container.RelayListenArgs(name)
 	if err != nil {
@@ -172,45 +179,73 @@ func ServeDoor(ctx context.Context, name string, door []string) error {
 	}
 	var conns sync.WaitGroup
 	defer conns.Wait()
-	slots := make(chan struct{}, doorConnections)
+	slots, refusals := make(chan struct{}, doorConnections), make(chan struct{}, doorConnections)
 	for ctx.Err() == nil {
-		listener := exec.CommandContext(ctx, "docker", listen...)
-		listener.Env, listener.WaitDelay = env, 5*time.Second
-		out, err := listener.StdoutPipe()
-		if err != nil {
-			return err
-		}
-		if err := listener.Start(); err != nil {
-			return err
-		}
-		lines := bufio.NewScanner(out)
-		for lines.Scan() {
-			requests, err := container.RelayInArgs(name, lines.Text())
-			if err != nil {
-				continue // not a connection: the container writes what it likes here
-			}
-			responses, err := container.RelayOutArgs(name, lines.Text())
-			if err != nil {
-				continue
-			}
+		if err := listenDoor(ctx, listen, env, func(conn string) {
+			c := doorConn{name: name, conn: conn, door: door, env: env}
 			select {
 			case slots <- struct{}{}:
+				conns.Go(func() {
+					defer func() { <-slots }()
+					if err := c.serve(ctx); err != nil && ctx.Err() == nil {
+						fmt.Fprintf(os.Stderr, "factory: the planner's factory tools, connection %s: %v\r\n", conn, err)
+					}
+				})
+				return
 			default:
-				continue
 			}
-			conns.Go(func() {
-				defer func() { <-slots }()
-				if err := serveDoorConn(ctx, requests, responses, door, env); err != nil && ctx.Err() == nil {
-					fmt.Fprintln(os.Stderr, "factory: the planner's factory tools:", err)
-				}
-			})
+			select {
+			case refusals <- struct{}{}:
+				fmt.Fprintf(os.Stderr, "factory: the planner's factory tools: connection %s closed, %d are open already\r\n", conn, doorConnections)
+				conns.Go(func() {
+					defer func() { <-refusals }()
+					c.release(ctx)
+				})
+			default: // a container that asks faster than it can be refused
+			}
+		}); err != nil {
+			return err
 		}
-		_ = listener.Wait() // no container yet, or it is gone: ctx says which
 		select {
 		case <-ctx.Done():
 		case <-time.After(200 * time.Millisecond):
 		}
 	}
+	return nil
+}
+
+// listenDoor calls connect with each connection the container names on the
+// control pipe, until the listener ends: there is no container yet, or it
+// is gone. The container writes what it likes there, so a line that is not
+// a connection, or longer than doorLine, is skipped.
+func listenDoor(ctx context.Context, listen, env []string, connect func(conn string)) error {
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	listener := exec.CommandContext(ctx, "docker", listen...)
+	listener.Env, listener.WaitDelay = env, 5*time.Second
+	out, err := listener.StdoutPipe()
+	if err != nil {
+		return err
+	}
+	if err := listener.Start(); err != nil {
+		return err
+	}
+	lines := bufio.NewReaderSize(out, doorLine)
+	for {
+		line, long, err := lines.ReadLine()
+		if err != nil {
+			break
+		}
+		for long && err == nil {
+			line = nil
+			_, long, err = lines.ReadLine()
+		}
+		if line != nil {
+			connect(string(line))
+		}
+	}
+	cancel()
+	_ = listener.Wait() // its end says nothing new: ctx says whether to listen again
 	return nil
 }
 
@@ -285,24 +320,59 @@ func (w doorResponses) Write(p []byte) (int, error) {
 	return w.Writer.Write(p)
 }
 
-// serveDoorConn serves one connection. A server that fails before it
-// answered anything, at its start, say, is started again on the same
-// connection, with the requests sent so far. One that ends later takes the
-// connection with it: closing the responses lets the relay end, so the
-// session sees the server close and can connect to a new one.
-func serveDoorConn(ctx context.Context, requests, responses, door, env []string) error {
+// doorConn is one connection of the session in container name to its
+// door, by the name its relay gave it on the control pipe.
+type doorConn struct {
+	name, conn string
+	door, env  []string
+}
+
+// release ends the connection's relay, which waits on its pipes, so the
+// session sees the server close.
+func (c doorConn) release(ctx context.Context) {
+	args, err := container.RelayCloseArgs(c.name, c.conn)
+	if err != nil {
+		return // not a connection: there is no relay to end
+	}
+	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, "docker", args...)
+	cmd.Env, cmd.WaitDelay = c.env, 5*time.Second
+	_ = cmd.Run() // a relay that is gone needs no ending
+}
+
+// serve serves the connection. A server that fails before it answered
+// anything, at its start, say, is started again on the same connection,
+// with the requests sent so far. One that ends later takes the connection
+// with it: closing the responses lets the relay end, so the session sees
+// the server close and can connect to a new one. When the responses side
+// fails, the relay is ended (release) and the error returned.
+func (c doorConn) serve(ctx context.Context) error {
+	requests, err := container.RelayInArgs(c.name, c.conn)
+	if err != nil {
+		return nil // not a connection: the container writes what it likes
+	}
+	responses, err := container.RelayOutArgs(c.name, c.conn)
+	if err != nil {
+		return nil
+	}
+	parent := ctx
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
 	outR, outW, err := os.Pipe()
 	if err != nil {
+		c.release(parent)
 		return err
 	}
 	var reqs doorRequests
 	from := exec.CommandContext(ctx, "docker", requests...)
-	from.Env, from.Stdout, from.WaitDelay = env, &reqs, 5*time.Second
+	from.Env, from.Stdout, from.WaitDelay = c.env, &reqs, 5*time.Second
 	to := exec.CommandContext(ctx, "docker", responses...)
-	to.Env, to.Stdin, to.WaitDelay = env, outR, 5*time.Second
+	to.Env, to.Stdin, to.WaitDelay = c.env, outR, 5*time.Second
 	if err := from.Start(); err != nil {
 		outR.Close()
 		outW.Close()
+		c.release(parent)
 		return err
 	}
 	fromDone := make(chan struct{})
@@ -315,12 +385,35 @@ func serveDoorConn(ctx context.Context, requests, responses, door, env []string)
 	outR.Close()
 	if err != nil {
 		outW.Close()
+		c.release(parent)
+		cancel()
 		<-fromDone
-		return err
+		return fmt.Errorf("sending it the responses: %w", err)
 	}
+	// The responses side ends last, once the server's output is closed. One
+	// that ends while the session still sends requests has failed: the relay
+	// may still wait for it, so it is ended, and the connection with it.
+	var closing atomic.Bool
+	toDone := make(chan error, 1)
+	go func() {
+		err := to.Wait()
+		failed := !closing.Load()
+		select {
+		case <-fromDone:
+			failed = false
+		default:
+		}
+		if !failed {
+			toDone <- nil
+			return
+		}
+		c.release(parent)
+		cancel()
+		toDone <- fmt.Errorf("sending it the responses ended early: %w", cmp.Or(err, errors.New("docker exec exited")))
+	}()
 	var startErr error
-	for try := 0; ; try++ {
-		server := exec.CommandContext(ctx, door[0], door[1:]...)
+	for try := 0; ctx.Err() == nil; try++ {
+		server := exec.CommandContext(ctx, c.door[0], c.door[1:]...)
 		server.Stdout, server.Stderr, server.WaitDelay = doorResponses{outW, &reqs.answered}, os.Stderr, 5*time.Second
 		var stdin io.WriteCloser
 		if stdin, startErr = server.StdinPipe(); startErr != nil {
@@ -345,10 +438,15 @@ func serveDoorConn(ctx context.Context, requests, responses, door, env []string)
 			break
 		}
 	}
+	closing.Store(true)
 	outW.Close()
-	_ = to.Wait()
+	toErr := <-toDone
+	cancel()
 	<-fromDone
-	return startErr
+	if parent.Err() != nil {
+		return nil
+	}
+	return errors.Join(startErr, toErr)
 }
 
 // Door is the planner's door for repo r (door.Server), for a session on

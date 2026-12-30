@@ -70,13 +70,31 @@ func RelayInArgs(name, conn string) ([]string, error) {
 	return relayExec(name, false, "exec cat "+relayConn+conn+".in")
 }
 
+// RelayCloseArgs ends the RelayCmd of connection conn by opening and
+// closing its responses pipe, for a connection the host does not serve: the
+// session then sees the server close instead of waiting on it. It gives up
+// after ten seconds without a relay there.
+func RelayCloseArgs(name, conn string) ([]string, error) {
+	if !relayConnRe.MatchString(conn) {
+		return nil, fmt.Errorf("relay connection %q: not a number", conn)
+	}
+	out := relayConn + conn + ".out"
+	return relayExec(name, false, `[ -p `+out+` ] || exit 0
+: > `+out+` & p=$!
+i=0
+while kill -0 "$p" 2>/dev/null && [ "$i" -lt 50 ]; do sleep 0.2; i=$((i+1)); done
+kill "$p" 2>/dev/null
+exit 0`)
+}
+
 // RelayOutArgs sends its stdin, the tool server's stdout, to the RelayCmd
 // of connection conn.
 func RelayOutArgs(name, conn string) ([]string, error) {
 	if !relayConnRe.MatchString(conn) {
 		return nil, fmt.Errorf("relay connection %q: not a number", conn)
 	}
-	return relayExec(name, true, "exec cat > "+relayConn+conn+".out")
+	out := relayConn + conn + ".out"
+	return relayExec(name, true, "[ -p "+out+" ] || exit 1; exec cat > "+out)
 }
 
 // claudeConfigDir is Claude Code's config in the run volume (CLAUDE_CONFIG_DIR).
