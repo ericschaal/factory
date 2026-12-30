@@ -311,7 +311,7 @@ func TestControlLimitRoundTrip(t *testing.T) {
 // Concurrent updates from goroutines lose no write.
 func TestUpdateControlConcurrent(t *testing.T) {
 	t.Setenv("FACTORY_HOME", t.TempDir())
-	if _, err := UpdateControl(func(c *Control) { *c = Control{} }); err != nil {
+	if _, err := DefaultControl().Update(func(c *Control) { *c = Control{} }); err != nil {
 		t.Fatal(err)
 	}
 	const n = 50
@@ -321,7 +321,7 @@ func TestUpdateControlConcurrent(t *testing.T) {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			_, err := UpdateControl(func(c *Control) { c.Refine = append(c.Refine, "r") })
+			_, err := DefaultControl().Update(func(c *Control) { c.Refine = append(c.Refine, "r") })
 			errs <- err
 		}()
 	}
@@ -351,7 +351,7 @@ func TestUpdateControlReleasesLock(t *testing.T) {
 					t.Error("no panic")
 				}
 			}()
-			_, _ = UpdateControl(func(*Control) { panic("boom") })
+			_, _ = DefaultControl().Update(func(*Control) { panic("boom") })
 		},
 		"save fails": func(t *testing.T) {
 			// A directory in the temp file's place makes writing it fail.
@@ -359,7 +359,7 @@ func TestUpdateControlReleasesLock(t *testing.T) {
 			if err := os.MkdirAll(tmp, 0o755); err != nil {
 				t.Fatal(err)
 			}
-			_, err := UpdateControl(func(*Control) {})
+			_, err := DefaultControl().Update(func(*Control) {})
 			if err == nil || !strings.Contains(err.Error(), tmp) {
 				t.Errorf("got %v, want an error writing %s", err, tmp)
 			}
@@ -374,7 +374,7 @@ func TestUpdateControlReleasesLock(t *testing.T) {
 			fail(t)
 			done := make(chan error, 1)
 			go func() {
-				_, err := UpdateControl(func(c *Control) { c.Paused = true })
+				_, err := DefaultControl().Update(func(c *Control) { c.Paused = true })
 				done <- err
 			}()
 			select {
@@ -397,7 +397,7 @@ const updateChildEnv = "FACTORY_TEST_UPDATE_CHILD"
 // write.
 func TestUpdateControlProcesses(t *testing.T) {
 	t.Setenv("FACTORY_HOME", t.TempDir())
-	if _, err := UpdateControl(func(c *Control) { *c = Control{} }); err != nil {
+	if _, err := DefaultControl().Update(func(c *Control) { *c = Control{} }); err != nil {
 		t.Fatal(err)
 	}
 	const procs, each = 3, 20
@@ -414,7 +414,7 @@ func TestUpdateControlProcesses(t *testing.T) {
 		}()
 	}
 	for range each {
-		if _, err := UpdateControl(func(c *Control) { c.Refine = append(c.Refine, "r") }); err != nil {
+		if _, err := DefaultControl().Update(func(c *Control) { c.Refine = append(c.Refine, "r") }); err != nil {
 			t.Error(err)
 		}
 	}
@@ -436,7 +436,7 @@ func TestUpdateControlChild(t *testing.T) {
 		t.Skip("run by TestUpdateControlProcesses")
 	}
 	for range n {
-		if _, err := UpdateControl(func(c *Control) { c.Refine = append(c.Refine, "r") }); err != nil {
+		if _, err := DefaultControl().Update(func(c *Control) { c.Refine = append(c.Refine, "r") }); err != nil {
 			t.Fatal(err)
 		}
 	}

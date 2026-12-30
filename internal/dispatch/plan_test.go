@@ -521,7 +521,7 @@ func TestQueueRequestQueueClearsStaleLabels(t *testing.T) {
 			after.Labels = slices.DeleteFunc(after.Labels, func(l string) bool { return l == args[i] })
 		}
 	}
-	for _, want := range append([]string{beads.SetAside, beads.Ready, pipeline.Refined, pipeline.RefineSent}, beads.Settled()...) {
+	for _, want := range append([]string{beads.SetAside, beads.Ready, pipeline.Refined, pipeline.RefineSent}, beadtype.Settled()...) {
 		if !slices.Contains(removed, want) {
 			t.Errorf("removed = %v; missing %q", removed, want)
 		}
