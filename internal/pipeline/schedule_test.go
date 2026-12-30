@@ -201,3 +201,52 @@ func TestSchedulePaths(t *testing.T) {
 		})
 	}
 }
+
+func TestWorkPaths(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		state State
+		want  []string
+	}{
+		{name: "estimated", state: State{WritePaths: []string{"planned.go"}}, want: []string{"planned.go"}},
+		{name: "observed", state: State{ObservedPaths: []string{"actual.go"}}, want: []string{"actual.go"}},
+		{
+			name: "combined",
+			state: State{
+				WritePaths:    []string{"planned.go", "both.go"},
+				ObservedPaths: []string{"actual.go", "both.go"},
+			},
+			want: []string{"planned.go", "actual.go", "both.go"},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			b := &beadtype.Bead{ID: "work", Metadata: stateMeta(tc.state)}
+			held := map[string]string{}
+			holdWork(held, b, true)
+			want := map[string]string{}
+			for _, path := range tc.want {
+				key := "path:" + path
+				want[key] = b.ID
+				other := map[string]string{key: "other"}
+				wait := WorkWait{Resource: key, Holder: "other"}
+				if got := workWait(b, other, true); got != wait {
+					t.Errorf("wait for %s = %+v, want %+v", path, got, wait)
+				}
+				if got := workWait(b, other, false); got != (WorkWait{}) {
+					t.Errorf("paths disabled, got wait %+v", got)
+				}
+			}
+			if !maps.Equal(held, want) {
+				t.Errorf("held %v, want %v", held, want)
+			}
+			if got := workWait(b, held, true); got != (WorkWait{}) {
+				t.Errorf("waited on own paths: %+v", got)
+			}
+			clear(held)
+			holdWork(held, b, false)
+			if len(held) != 0 {
+				t.Errorf("paths disabled, held %v", held)
+			}
+		})
+	}
+}

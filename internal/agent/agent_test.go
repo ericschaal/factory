@@ -13,24 +13,24 @@ import (
 	"github.com/ericschaal/factory/internal/agentrun"
 )
 
-func TestIsRunRejectsOtherProcesses(t *testing.T) {
+func TestCheckRunRejectsOtherProcesses(t *testing.T) {
 	// The test binary is not a claude process.
-	if isRun(os.Getpid(), "claude", time.Now()) {
-		t.Fatal("matched a non-claude process")
+	if found, err := checkRun(t.Context(), os.Getpid(), "claude", time.Now()); found || err != nil {
+		t.Fatalf("checkRun for a non-claude process = %v, %v, want false, nil", found, err)
 	}
-	if KillStale(filepath.Join(t.TempDir(), "missing.pid")) {
-		t.Fatal("missing pid file")
+	if found, err := CleanupStale(t.Context(), filepath.Join(t.TempDir(), "missing.pid")); found || err != nil {
+		t.Fatalf("cleanup with missing pid file = %v, %v, want false, nil", found, err)
 	}
 }
 
-// KillStale stops a leftover run of whichever binary its adapter started.
-func TestKillStaleAnyAdapter(t *testing.T) {
+// CleanupStale stops a leftover run of whichever binary its adapter started.
+func TestCleanupStaleAnyAdapter(t *testing.T) {
 	bin, err := exec.LookPath("sleep")
 	if err != nil {
 		t.Skip("no sleep binary")
 	}
 	cmd := exec.Command(bin, "30")
-	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true} // KillStale signals the group
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true} // CleanupStale signals the group
 	if err := cmd.Start(); err != nil {
 		t.Fatal(err)
 	}
@@ -40,14 +40,14 @@ func TestKillStaleAnyAdapter(t *testing.T) {
 	pidFile := filepath.Join(t.TempDir(), "run.pid")
 
 	writeFile(t, pidFile, strconv.Itoa(cmd.Process.Pid))
-	if KillStale(pidFile) {
+	if found, _ := CleanupStale(t.Context(), pidFile); found {
 		t.Fatal("a pid file with no binary is Claude's, and sleep is not claude")
 	}
 	if err := writePID(pidFile, cmd.Process.Pid, bin, ""); err != nil {
 		t.Fatal(err)
 	}
-	if !KillStale(pidFile) {
-		t.Fatal("did not find the sleep run")
+	if found, err := CleanupStale(t.Context(), pidFile); !found || err != nil {
+		t.Fatalf("cleanup of sleep run = %v, %v, want true, nil", found, err)
 	}
 	select {
 	case <-done:

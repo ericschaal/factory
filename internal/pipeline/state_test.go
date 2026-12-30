@@ -292,6 +292,11 @@ func TestLoadState(t *testing.T) {
 	if _, ok, err := LoadState(b("")); ok || err != nil {
 		t.Errorf("none: %v %v", ok, err)
 	}
+	legacy := b(`{"v":1,"pr":"p","write_paths":["old.go"]}`)
+	s, ok, err := LoadState(legacy)
+	if err != nil || !ok || !slices.Equal(s.WritePaths, []string{"old.go"}) || len(s.ObservedPaths) != 0 {
+		t.Errorf("legacy state: %+v %v %v", s, ok, err)
+	}
 	stored, _ := json.Marshal(fold(ev(1, runrec.Doc{PR: "p", Mode: runrec.ModeCrash})))
 	if s, ok, err := LoadState(b(string(stored))); !ok || err != nil || s.PR != "p" || s.Failures != 1 || s.V != StateVersion {
 		t.Errorf("round trip: %+v %v %v", s, ok, err)
@@ -433,6 +438,36 @@ func TestStepDiscovered(t *testing.T) {
 				if c.s.Discovered[k] != v {
 					t.Errorf("%v, want %v", c.s.Discovered, c.want)
 				}
+			}
+		})
+	}
+}
+
+func TestStepObservedPaths(t *testing.T) {
+	s := State{PR: "p", WritePaths: []string{"planned.go"}, ObservedPaths: []string{"current.go"}}
+	implement := func(kind, outcome string, paths ...string) runrec.Doc {
+		return runrec.Doc{
+			Skill: runrec.SkillImplement, PR: s.PR, Outcome: outcome, ObservedPaths: paths,
+			Implement: &contract.Implement{Outcome: contract.Outcome{Kind: kind}},
+		}
+	}
+	for _, tc := range []struct {
+		name   string
+		record runrec.Doc
+		want   []string
+	}{
+		{name: "published", record: implement(contract.OutcomeDone, beadtype.StageCI, "next.go"), want: []string{"next.go"}},
+		{name: "empty diff", record: implement(contract.OutcomeDone, beadtype.StageCI)},
+		{name: "workflow held", record: implement(contract.OutcomeDone, beadtype.NeedsHuman), want: s.ObservedPaths},
+		{name: "flaky", record: implement(contract.OutcomeFlaky, beadtype.StageCI), want: s.ObservedPaths},
+		{name: "review", record: runrec.Doc{Skill: runrec.SkillReview, PR: s.PR}, want: s.ObservedPaths},
+		{name: "different PR", record: runrec.Doc{Skill: runrec.SkillReview, PR: "other"}},
+		{name: "missing PR", record: runrec.Doc{Mode: runrec.ModeNoPR, Outcome: beadtype.StageImplement}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got := Step(s, ev(1, tc.record))
+			if !slices.Equal(got.ObservedPaths, tc.want) || !slices.Equal(got.WritePaths, s.WritePaths) {
+				t.Errorf("observed %v, estimated %v, want %v and %v", got.ObservedPaths, got.WritePaths, tc.want, s.WritePaths)
 			}
 		})
 	}

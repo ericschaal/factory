@@ -1,0 +1,146 @@
+package pipeline
+
+import (
+	"errors"
+	"fmt"
+	"strings"
+	"time"
+
+	"github.com/ericschaal/factory/internal/beads/beadtype"
+	"github.com/ericschaal/factory/internal/contract"
+	"github.com/ericschaal/factory/internal/events"
+)
+
+// Replannable says why the lead cannot send bead b's planner answers, nil
+// when they can: only a Backlog bead nobody holds, and not an epic, which
+// is planned through its beads.
+func Replannable(b *beadtype.Bead) error {
+	switch {
+	case b.Has(PlanEditPending):
+		return errPlanEditPending
+	case b.Type == "epic":
+		return errors.New("an epic is planned through its beads")
+	case b.Status == beadtype.StatusClosed:
+		return errors.New("it is closed")
+	case b.Stage() != "":
+		return errors.New("it is queued or being built; only dropping it is left")
+	case b.Assignee != "":
+		return fmt.Errorf("%s holds it", b.Assignee)
+	case b.Has(beadtype.Replan):
+		return errors.New("the planner is replanning it already")
+	}
+	return nil
+}
+
+// LeadAnswer is the lead's answer to one of the planner's questions: "ok"
+// for the recommendation, an option's letter, or their own words.
+type LeadAnswer struct {
+	Choice string `json:"choice"`
+	Text   string `json:"text"`
+}
+
+// ReplanAnswer renders the lead's answers to the planner's questions qs,
+// in order, and their note, as the planner reads them. An answer may be
+// left out (no choice, no words), but not all of them with no note, unless
+// the planner asked nothing: then it is "", and the lead only sends the
+// bead to the planner.
+func ReplanAnswer(qs []contract.Question, as []LeadAnswer, note string) (string, error) {
+	if len(as) > len(qs) {
+		return "", fmt.Errorf("%d answers to %d questions; look again", len(as), len(qs))
+	}
+	var b strings.Builder
+	for i, a := range as {
+		q := qs[i]
+		var ans string
+		switch t := strings.TrimSpace(a.Text); {
+		case a.Choice == "ok":
+			o, _ := q.Choice(q.Pick)
+			ans = "OK, as you recommend: " + o.Choice
+		case a.Choice != "":
+			o, ok := q.Choice(a.Choice)
+			if !ok {
+				return "", fmt.Errorf("question %d has no option %s", i+1, a.Choice)
+			}
+			ans = a.Choice + ") " + o.Choice
+		case t != "":
+			ans = t
+		default:
+			continue
+		}
+		fmt.Fprintf(&b, "%d. %s\n   %s\n", i+1, strings.Join(strings.Fields(q.Ask), " "), ans)
+	}
+	if n := strings.TrimSpace(note); n != "" {
+		if b.Len() > 0 {
+			b.WriteString("\n")
+		}
+		b.WriteString(n + "\n")
+	}
+	switch {
+	case b.Len() == 0 && len(qs) == 0:
+		return "", nil
+	case b.Len() == 0:
+		return "", errors.New("answer a question or say what to change")
+	}
+	return "The lead's answers for the planner:\n\n" + b.String(), nil
+}
+
+// Send is what the lead's send on a Backlog bead does.
+type Send struct {
+	// Then is "" to send the bead to the planner, with Answer (which may be
+	// "": plan it with nothing new), or contract.ThenPark or ThenClose, done
+	// at once, with no planner round.
+	Then   string
+	Answer string
+	// Why is the option that sets it for later or closes it, in the lead's
+	// words.
+	Why string
+}
+
+// PlanSend decides what the lead's answers as to the planner's questions qs
+// and their note do, after rounds sends with answers. An option that closes
+// the bead wins over one that sets it for later, and either over the
+// rest; the planner asks at most contract.MaxPlanRounds times.
+func PlanSend(qs []contract.Question, as []LeadAnswer, note string, rounds int) (Send, error) {
+	var send Send
+	for i, a := range as {
+		if i >= len(qs) {
+			break
+		}
+		letter := a.Choice
+		if letter == "ok" {
+			letter = qs[i].Pick
+		}
+		o, ok := qs[i].Choice(letter)
+		if !ok || o.Then == "" || send.Then == contract.ThenClose {
+			continue
+		}
+		send.Then, send.Why = o.Then, o.Choice
+	}
+	if send.Then != "" {
+		return send, nil
+	}
+	text, err := ReplanAnswer(qs, as, note)
+	if err != nil {
+		return Send{}, err
+	}
+	if text != "" && rounds >= contract.MaxPlanRounds {
+		return Send{}, fmt.Errorf("the planner has asked %d times already; say not now, drop it, or plan it with the planner in your terminal", rounds)
+	}
+	return Send{Answer: text}, nil
+}
+
+// PlannerSince is when the planner started on the lead's latest answers,
+// from a bead's events oldest first; zero when it has not started, or has
+// ended.
+func PlannerSince(evs []Entry) time.Time {
+	var since time.Time
+	for _, e := range evs {
+		switch e.What {
+		case events.ReplanStarted:
+			since = e.Time
+		case events.ReplanAsked, events.ReplanEnded:
+			since = time.Time{}
+		}
+	}
+	return since
+}

@@ -1,0 +1,137 @@
+package pipeline
+
+import (
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/ericschaal/factory/internal/beads/beadtype"
+	"github.com/ericschaal/factory/internal/contract"
+	"github.com/ericschaal/factory/internal/events"
+)
+
+func TestReplannable(t *testing.T) {
+	for _, tt := range []struct {
+		name string
+		b    beadtype.Bead
+		want string
+	}{
+		{"filed for planning", beadtype.Bead{Status: "open"}, ""},
+		{"ready", beadtype.Bead{Status: "open", Labels: []string{beadtype.Ready}}, ""},
+		{"deferred", beadtype.Bead{Status: "deferred"}, ""},
+		{"epic", beadtype.Bead{Status: "open", Type: "epic"}, "an epic"},
+		{"queued", beadtype.Bead{Status: "open", Labels: []string{beadtype.StageImplement}}, "it is queued or being built"},
+		{"held", beadtype.Bead{Status: "open", Assignee: "eric"}, "eric holds it"},
+		{"closed", beadtype.Bead{Status: "closed"}, "closed"},
+		{"replanning", beadtype.Bead{Status: "open", Labels: []string{beadtype.Replan}}, "replanning it already"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			err := Replannable(&tt.b)
+			if tt.want == "" && err != nil || tt.want != "" && (err == nil || !strings.Contains(err.Error(), tt.want)) {
+				t.Errorf("got %v, want %q", err, tt.want)
+			}
+		})
+	}
+}
+
+func TestReplanAnswer(t *testing.T) {
+	qs := []contract.Question{
+		{Ask: "CSV or JSON?", Pick: "A", Options: []contract.Option{{Choice: "CSV"}, {Choice: "JSON"}}},
+		{Ask: "Include failed runs?", Pick: "B", Options: []contract.Option{{Choice: "Yes"}, {Choice: "No"}}},
+	}
+	head := "The lead's answers for the planner:\n\n"
+	for _, tt := range []struct {
+		name    string
+		as      []LeadAnswer
+		note    string
+		want    string
+		wantErr string
+	}{
+		{"options", []LeadAnswer{{Choice: "B"}, {Choice: "ok"}}, "", head + "1. CSV or JSON?\n   B) JSON\n2. Include failed runs?\n   OK, as you recommend: No\n", ""},
+		{"words and a skip", []LeadAnswer{{Text: " Both, CSV first "}, {}}, "Keep it small.", head + "1. CSV or JSON?\n   Both, CSV first\n\nKeep it small.\n", ""},
+		{"only a note", nil, "Split it per command.", head + "Split it per command.\n", ""},
+		{"nothing", []LeadAnswer{{}, {}}, " ", "", "answer a question"},
+		{"no such option", []LeadAnswer{{Choice: "C"}}, "", "", "no option C"},
+		{"too many", []LeadAnswer{{}, {}, {}}, "", "", "3 answers to 2"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			got, err := ReplanAnswer(qs, tt.as, tt.note)
+			if tt.wantErr != "" {
+				if err == nil || !strings.Contains(err.Error(), tt.wantErr) {
+					t.Errorf("got %v, want %q", err, tt.wantErr)
+				}
+				return
+			}
+			if err != nil || got != tt.want {
+				t.Errorf("got %q, %v\nwant %q", got, err, tt.want)
+			}
+		})
+	}
+}
+
+func TestPlanSend(t *testing.T) {
+	format := contract.Question{Ask: "CSV or JSON?", Pick: "A", Options: []contract.Option{{Choice: "CSV"}, {Choice: "JSON"}}}
+	done := contract.Question{Ask: "Done by #143?", Pick: "A", Options: []contract.Option{
+		{Choice: "Close it", Then: contract.ThenClose}, {Choice: "Plan it again"}}}
+	later := contract.Question{Ask: "Codex plan yet?", Pick: "A", Options: []contract.Option{
+		{Choice: "Leave it for later", Then: contract.ThenPark}, {Choice: "Make it ready"}}}
+	for _, tt := range []struct {
+		name    string
+		qs      []contract.Question
+		as      []LeadAnswer
+		note    string
+		rounds  int
+		then    string
+		why     string
+		answer  bool
+		wantErr string
+	}{
+		{"an answer goes to the planner", []contract.Question{format}, []LeadAnswer{{Choice: "B"}}, "", 0, "", "", true, ""},
+		{"OK on a close closes", []contract.Question{done}, []LeadAnswer{{Choice: "ok"}}, "", 0, contract.ThenClose, "Close it", false, ""},
+		{"the other option plans", []contract.Question{done}, []LeadAnswer{{Choice: "B"}}, "", 0, "", "", true, ""},
+		{"park", []contract.Question{later, format}, []LeadAnswer{{Choice: "A"}, {Choice: "B"}}, "", 0, contract.ThenPark, "Leave it for later", false, ""},
+		{"close wins over park", []contract.Question{later, done}, []LeadAnswer{{Choice: "A"}, {Choice: "A"}}, "", 0, contract.ThenClose, "Close it", false, ""},
+		{"park past the round cap", []contract.Question{later}, []LeadAnswer{{Choice: "A"}}, "", 2, contract.ThenPark, "Leave it for later", false, ""},
+		{"no questions, nothing to add", nil, nil, "", 0, "", "", false, ""},
+		{"no questions, nothing to add, past the cap", nil, nil, "", 2, "", "", false, ""},
+		{"a third round", []contract.Question{format}, []LeadAnswer{{Choice: "B"}}, "", 2, "", "", false, "asked 2 times"},
+		{"a note past the cap", nil, nil, "Split it.", 2, "", "", false, "asked 2 times"},
+		{"nothing answered", []contract.Question{format}, []LeadAnswer{{}}, "", 0, "", "", false, "answer a question"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			got, err := PlanSend(tt.qs, tt.as, tt.note, tt.rounds)
+			if tt.wantErr != "" {
+				if err == nil || !strings.Contains(err.Error(), tt.wantErr) {
+					t.Errorf("err %v, want %q", err, tt.wantErr)
+				}
+				return
+			}
+			if err != nil || got.Then != tt.then || got.Why != tt.why || (got.Answer != "") != tt.answer {
+				t.Errorf("got %+v, %v; want then %q why %q answer %v", got, err, tt.then, tt.why, tt.answer)
+			}
+		})
+	}
+}
+
+func TestPlannerSince(t *testing.T) {
+	at := time.Date(2026, 12, 7, 9, 0, 0, 0, time.UTC)
+	asked := Entry{Time: at, What: events.ReplanAsked}
+	started := Entry{Time: at.Add(time.Minute), What: events.ReplanStarted}
+	ended := Entry{Time: at.Add(2 * time.Minute), What: events.ReplanEnded}
+	for _, tt := range []struct {
+		name string
+		evs  []Entry
+		want time.Time
+	}{
+		{"queued", []Entry{asked}, time.Time{}},
+		{"working", []Entry{asked, started}, started.Time},
+		{"ended", []Entry{asked, started, ended}, time.Time{}},
+		{"sent again after a failure", []Entry{asked, started, ended, {Time: at.Add(time.Hour), What: events.ReplanAsked}}, time.Time{}},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			if got := PlannerSince(tt.evs); !got.Equal(tt.want) {
+				t.Errorf("PlannerSince = %v, want %v", got, tt.want)
+			}
+		})
+	}
+}

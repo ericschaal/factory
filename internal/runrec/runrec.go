@@ -73,6 +73,8 @@ type Doc struct {
 	// Discovered are the beads an implement run discovered that the
 	// dispatcher filed, by the title the run gave.
 	Discovered []Filed `json:"discovered,omitempty"`
+
+	ObservedPaths []string `json:"observed_paths,omitempty"`
 }
 
 // Filed is a bead the dispatcher filed: the title it was filed under, and
@@ -127,6 +129,7 @@ func (d Doc) WritesSpec() bool {
 type Write struct {
 	Run, Skill, Mode, Model, Session, Outcome, PR, Head, Handoff string
 	Started, Ended                                               time.Time
+	ObservedPaths                                                []string
 	Question                                                     *contract.Question
 	Planning                                                     []contract.Question
 	Covered                                                      []contract.Covered
@@ -143,7 +146,7 @@ type Write struct {
 func (w Write) Doc() Doc {
 	d := Doc{Run: w.Run, Skill: w.Skill, Mode: w.Mode, Model: w.Model, Session: w.Session,
 		Started: w.Started.UTC().Truncate(time.Second), Ended: w.Ended.UTC().Truncate(time.Second),
-		Outcome: w.Outcome, PR: w.PR, Head: w.Head, Handoff: strings.TrimSpace(w.Handoff),
+		Outcome: w.Outcome, PR: w.PR, Head: w.Head, ObservedPaths: w.ObservedPaths, Handoff: strings.TrimSpace(w.Handoff),
 		Question: w.Question, Planning: w.Planning, Covered: w.Covered, Review: w.Review, Implement: w.Implement, Rerun: w.Rerun, MergeTry: w.MergeTry, Found: w.Found, Discovered: w.Discovered, Infra: w.Infra}
 	if d.Skill == "" {
 		d.Skill = SkillDispatch
