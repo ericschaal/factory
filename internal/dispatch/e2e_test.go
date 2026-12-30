@@ -1389,7 +1389,7 @@ func (h *harness) hardKill(id, log string) *liveRun {
 	}
 	lr.run.Kill() // the fake agent; the leftover below plays the real one
 	cmd := exec.Command(bin, "60")
-	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true} // KillStale signals the group
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true} // CleanupStale signals the group
 	if err := cmd.Start(); err != nil {
 		h.t.Fatal(err)
 	}

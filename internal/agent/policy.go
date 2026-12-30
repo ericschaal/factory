@@ -385,13 +385,8 @@ func parseBashSpec(spec string) bashSpec {
 	return bashSpec{form: exactSpec, text: text}
 }
 
-// matches reports whether the specifier covers the command cmd as written.
-func (b bashSpec) matches(cmd string) bool {
-	return b.matchesText(cmd, false)
-}
-
-// matchesText is matches, with the choice of whether a "*" standing alone
-// between two words may also match no word at all.
+// matchesText reports whether the specifier covers cmd as written.
+// With emptyInner, a "*" between two words may match no word at all.
 func (b bashSpec) matchesText(cmd string, emptyInner bool) bool {
 	switch b.form {
 	case prefixSpec:
@@ -426,10 +421,6 @@ func (b bashSpec) covers(cmd shellCmd, deny bool) bool {
 		return true
 	}
 	return deny && cmd.hasDynamic() && b.mayMatch(cmd.words)
-}
-
-func commandMatch(spec, cmd string) bool {
-	return parseBashSpec(spec).matches(cmd)
 }
 
 func globStringMatch(pat, s string) bool {

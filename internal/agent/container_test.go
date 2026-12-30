@@ -431,7 +431,7 @@ func TestStartRefuses(t *testing.T) {
 	}
 }
 
-// A container that cannot be removed keeps the pid file, for KillStale, and
+// A container that cannot be removed keeps the pid file, for CleanupStale, and
 // Kill tries again; the run's log says why.
 func TestKillKeepsThePIDFileWhenRemovalFails(t *testing.T) {
 	calls, envFile := standInDocker(t)
@@ -471,10 +471,10 @@ func TestKillKeepsThePIDFileWhenRemovalFails(t *testing.T) {
 	}
 }
 
-// KillStale removes a run's container whether or not its docker CLI is
+// CleanupStale removes a run's container whether or not its docker CLI is
 // still there, keeps the pid file until it has, and reads pid files of the
 // older formats.
-func TestKillStaleRemovesTheContainer(t *testing.T) {
+func TestCleanupStaleRemovesTheContainer(t *testing.T) {
 	calls, _ := standInDocker(t)
 	gone := func(t *testing.T) int { // the pid of a process that has exited
 		cmd := exec.Command("true")
@@ -551,8 +551,8 @@ func TestKillStaleRemovesTheContainer(t *testing.T) {
 	if err := os.WriteFile(pidPath, []byte(strconv.Itoa(gone(t))+"\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	if KillStale(pidPath) {
-		t.Error("KillStale found a run in a pid file of an exited process")
+	if found, err := CleanupStale(t.Context(), pidPath); found || err != nil {
+		t.Errorf("cleanup of exited process = %v, %v, want false, nil", found, err)
 	}
 }
 
