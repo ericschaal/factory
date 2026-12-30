@@ -21,14 +21,6 @@ import (
 	"github.com/ericschaal/factory/internal/plugin"
 )
 
-type planCmd struct {
-	Goal []string `arg:"" optional:"" passthrough:"" help:"What to plan; omit to start an open conversation."`
-}
-
-func (c planCmd) Run(ctx context.Context) error {
-	return plan(ctx, strings.TrimSpace(strings.Join(c.Goal, " ")))
-}
-
 type refineCmd struct {
 	Repo string `arg:"" optional:"" help:"Registered repo name; default: the repo you are in."`
 }
@@ -61,13 +53,12 @@ func (c auditCmd) Run(ctx context.Context) error {
 	return err
 }
 
-// plan opens an interactive product owner in the current repo: plan-beads
-// with the repo's plan model, in the sandbox, with the door to this repo's
-// beads and GitHub (dispatch.OwnerSession).
-// With no goal the skill asks what to plan. The provider's interactive
-// session runs as a child with the terminal and files beads into the
-// Backlog; when it ends, the ready beads waiting for the lead are listed.
-func plan(ctx context.Context, goal string) error {
+type planCmd struct {
+	Model *string  `help:"Use provider:model[@effort] instead of the first model in models.plan. Put --model before the goal. Flags after the first word are part of the goal."`
+	Goal  []string `arg:"" optional:"" passthrough:"" help:"What to plan; omit to start an open conversation."`
+}
+
+func (c planCmd) Run(ctx context.Context) error {
 	r, err := cwdRepo(ctx)
 	if err != nil {
 		return err
@@ -83,15 +74,14 @@ func plan(ctx context.Context, goal string) error {
 	if err != nil {
 		return err
 	}
-	// The limits only steer the choice of model: an unreadable control
-	// state is no reason not to plan.
+	// An unreadable control state is no reason to block a conversation.
 	ctrl, err := config.LoadControl()
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "factory: control state: %v\n", err)
 		ctrl = &config.Control{}
 	}
 	paused := pipeline.InForce(ctrl.Limits, time.Now())
-	if err := planSession(ctx, r, agent.Backends(), paused, dir, self, goal, runOwner); err != nil {
+	if err := c.planSession(ctx, r, agent.Backends(), paused, dir, self, runOwner); err != nil {
 		return err
 	}
 	ready, err := dispatch.ReadyBeads(ctx, r)
@@ -102,8 +92,16 @@ func plan(ctx context.Context, goal string) error {
 // planSession runs the planner on the terminal with run, in a clone of
 // origin's default branch made for it (dispatch.PlanClone) and removed when
 // it ends; its door, self's MCP server, reads and files r's beads.
-func planSession(ctx context.Context, r *dispatch.Repo, backends map[string]agent.Backend, paused map[string]config.Limit, pluginDir, self, goal string,
+func (c planCmd) planSession(ctx context.Context, r *dispatch.Repo, backends map[string]agent.Backend, paused map[string]config.Limit, pluginDir, self string,
 	run func(*exec.Cmd) (bool, error)) error {
+	live := make(map[string]bool, len(backends))
+	for provider, backend := range backends {
+		_, live[provider] = backend.(interactiveBackend)
+	}
+	id, err := pipeline.PlanModel(r.Config().Models.Plan, c.Model, paused, live)
+	if err != nil {
+		return err
+	}
 	clone, remove, err := dispatch.PlanClone(ctx, r)
 	if err != nil {
 		return fmt.Errorf("cloning origin's %s for the planner: %w", r.Branch(), err)
@@ -114,12 +112,13 @@ func planSession(ctx context.Context, r *dispatch.Repo, backends map[string]agen
 		}
 	}()
 	session := agent.NewSessionID()
-	cmd, id, err := ownerCommand(backends, r.Config().Models.Plan, paused, func(id, model string) agent.Spec {
-		door := []string{self, "mcp", "--repo", r.Path, "--model", id}
-		spec := dispatch.OwnerSession(clone, model, pluginDir, planPrompt(goal), door)
-		spec.SessionID = session
-		return spec
-	})
+	provider, model := agentrun.Split(id)
+	door := []string{self, "mcp", "--repo", r.Path, "--model", id}
+	goal := strings.TrimSpace(strings.Join(c.Goal, " "))
+	spec := dispatch.OwnerSession(clone, model, pluginDir, planPrompt(goal), door)
+	spec.SessionID = session
+	spec.Effort = agentrun.Effort(id)
+	cmd, err := backends[provider].(interactiveBackend).Interactive(spec)
 	if err != nil {
 		return err
 	}
@@ -128,12 +127,13 @@ func planSession(ctx context.Context, r *dispatch.Repo, backends map[string]agen
 	if err := r.Log.Add(ev); err != nil {
 		fmt.Fprintln(os.Stderr, "factory: recording planning start:", err)
 	}
+	fmt.Fprintln(os.Stderr, "Planning with", id)
 	terminated, err := run(cmd)
 	ev.Event = events.PlanEnded
 	if terminated || err != nil {
 		ev.Detail = "stopped"
 	}
-	if provider, _ := agentrun.Split(id); provider == "claude" {
+	if provider == "claude" {
 		res, readErr := agent.InteractiveUsage(session)
 		if readErr != nil {
 			fmt.Fprintln(os.Stderr, "factory: reading planning usage:", readErr)
@@ -181,31 +181,8 @@ func runOwner(cmd *exec.Cmd) (terminated bool, err error) {
 	}
 }
 
-// ownerCommand is the interactive session on the first model of list, the
-// pinned ids of models.plan, that no limit in paused stops and whose
-// provider has one, with s the session for the pinned id and the provider's
-// own model id. It returns the pinned id it picked.
-func ownerCommand(backends map[string]agent.Backend, list []string, paused map[string]config.Limit, s func(id, model string) agent.Spec) (*exec.Cmd, string, error) {
-	var skipped []string
-	for _, id := range list {
-		if scope := pipeline.PausedBy(paused, id); scope != "" {
-			skipped = append(skipped, fmt.Sprintf("%s is at the %s usage limit", id, scope))
-			continue
-		}
-		provider, model := agentrun.Split(id)
-		be, ok := backends[provider]
-		if !ok {
-			skipped = append(skipped, fmt.Sprintf("this build has no %q provider for %s", provider, id))
-			continue
-		}
-		cmd, err := be.Interactive(s(id, model))
-		if errors.Is(err, errors.ErrUnsupported) {
-			skipped = append(skipped, provider+" has no interactive session")
-			continue
-		}
-		return cmd, id, err
-	}
-	return nil, "", fmt.Errorf("models.plan has no model factory plan can start now: %s", strings.Join(skipped, "; "))
+type interactiveBackend interface {
+	Interactive(agent.Spec) (*exec.Cmd, error)
 }
 
 // planPrompt is plan-beads' arguments: plan the goal, or no mode so it asks

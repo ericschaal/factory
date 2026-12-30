@@ -457,13 +457,6 @@ func TestAgyAskError(t *testing.T) {
 	}
 }
 
-// The factory starts agy only headless, so factory plan cannot run on it.
-func TestAgyHasNoInteractiveSession(t *testing.T) {
-	if _, err := (&Agy{}).Interactive(Spec{}); !errors.Is(err, errors.ErrUnsupported) {
-		t.Errorf("Interactive = %v, want errors.ErrUnsupported", err)
-	}
-}
-
 // A run that is neither confined nor in a container starts nowhere, on any
 // backend: nothing on the host would hold it.
 func TestStartRefusesUncontained(t *testing.T) {
