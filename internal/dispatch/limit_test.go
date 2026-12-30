@@ -176,6 +176,13 @@ func TestProbeLimits(t *testing.T) {
 				return nil
 			}
 		}, LimitCheck, true, until},
+		// factory plan is another process: it leaves no trace but the state.
+		{"limit confirmed by a live session during the probe", func(d *Dispatcher) probeFunc {
+			return func(context.Context, string) error {
+				res := agentrun.Result{Err: &agentrun.LimitError{At: now, Reset: until}}
+				return RecordSessionLimit(d.Control, d.Repos[0], "claude:claude-opus-5-5", res, now)
+			}
+		}, LimitCheck, true, until},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			repo := t.TempDir()
