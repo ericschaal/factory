@@ -223,9 +223,13 @@ type Dispatcher struct {
 	// mainFailed is, by repo, the checks failed at its default branch's head
 	// when last read (pipeline.MainFailed), for implement briefs.
 	mainFailed map[string][]string
-	// Planning rounds going (backlog refinement and replan), by repo, and
-	// each repo's last refinement round.
-	planning   map[string]*planningRun
+	// Planning rounds going (backlog refinement and replan), by repo.
+	planning map[string]*planningRun
+	// refineLast is each repo's last refinement round. refineMu guards it,
+	// not mu, and is held across the journal's reads and appends: that I/O
+	// can wait on the journal's file lock, and mu must stay free for the
+	// supervision of every repo's runs meanwhile.
+	refineMu   sync.Mutex
 	refineLast map[string]pipeline.LastRefine
 	// Usage-limit probes, by scope: when each was last probed (or paused),
 	// and the probes going.
