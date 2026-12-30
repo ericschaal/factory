@@ -249,6 +249,50 @@ func TestParseCodexLogFailedResume(t *testing.T) {
 	}
 }
 
+func TestCodexContainerReset(t *testing.T) {
+	east := time.FixedZone("east", 2*3600)
+	west := time.FixedZone("west", -5*3600)
+	clock := time.Date(2026, 12, 8, 14, 26, 0, 0, time.UTC)
+	dated := time.Date(2026, 12, 11, 14, 40, 0, 0, time.UTC)
+	for _, tc := range []struct {
+		name, file string
+		now, want  time.Time
+	}{
+		{"clock east", "limit-clock.jsonl", clock.Add(-time.Hour).In(east), clock},
+		{"clock west", "limit-clock.jsonl", clock.Add(-time.Hour).In(west), clock},
+		{"date east", "limit.jsonl", clock.In(east), dated},
+		{"date west", "limit.jsonl", clock.In(west), dated},
+		{"past midnight on host", "limit-clock.jsonl", time.Date(2026, 12, 9, 1, 0, 0, 0, east), clock.AddDate(0, 0, 1)},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			path := filepath.Join("testdata", "codex", tc.file)
+			if got := resetOf(RecoverResult(&Codex{}, path, tc.now)); !got.Equal(tc.want) {
+				t.Fatalf("reset %v, want %v", got, tc.want)
+			}
+		})
+	}
+}
+
+func TestCodexConfinedReset(t *testing.T) {
+	local := time.Local
+	time.Local = time.FixedZone("east", 2*3600)
+	t.Cleanup(func() { time.Local = local })
+
+	dir := t.TempDir()
+	c := &Codex{Bin: fakeCodex(t)}
+	run, err := c.Start(t.Context(), Spec{
+		Dir: dir, Prompt: "go", Confined: true, LogPath: filepath.Join(dir, "run.log"),
+		Env: []string{"FAKE_CODEX=limit.jsonl"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := time.Date(2026, 12, 11, 14, 40, 0, 0, time.Local)
+	if got := resetOf(run.Wait()); !got.Equal(want) {
+		t.Fatalf("reset %v, want %v", got, want)
+	}
+}
+
 func TestCodexReset(t *testing.T) {
 	loc := time.FixedZone("EST", -5*3600)
 	now := time.Date(2026, 12, 8, 15, 0, 0, 0, loc)

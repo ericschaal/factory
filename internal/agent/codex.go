@@ -219,7 +219,7 @@ func (c *Codex) startIn(ctx context.Context, s Spec) (Run, error) {
 	}
 	s.Container = &ctr
 	exited := func(path string, r *agentrun.Result, now time.Time) {
-		parseCodexFile(path, r, now)
+		parseCodexContainerFile(path, r, now)
 		if err := ctr.saveCodex(); err != nil {
 			note(path, "saving the sign-in codex refreshed: %v", err)
 		}

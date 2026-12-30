@@ -105,8 +105,10 @@ type PlanSession struct {
 // live on model to run in: the lead's checkout may be behind it or carry local
 // edits. One session holds the workspace at a time; while one does, it
 // fails with ErrPlanRunning. What a killed session left of it is removed
-// first. Nothing of it carries the factory home's label, which a starting
-// dispatcher's Sweep removes by. Close removes it.
+// first, along with any leftover host clone folder (plan in WorktreesDir)
+// that earlier versions used before planning moved into a container. Nothing
+// of it carries the factory home's label, which a starting dispatcher's Sweep
+// removes by. Close removes it.
 func OpenPlanSession(ctx context.Context, r *Repo, c config.Containers, live agent.Interactive, model string) (*PlanSession, error) {
 	lock, err := filelock.TryLock(filepath.Join(r.Git.WorktreesDir(), "plan.lock"))
 	if errors.Is(err, filelock.ErrLocked) {
@@ -130,6 +132,9 @@ func OpenPlanSession(ctx context.Context, r *Repo, c config.Containers, live age
 			return err
 		}
 		if err := ws.Remove(ctx, id); err != nil {
+			return err
+		}
+		if err := os.RemoveAll(filepath.Join(r.Git.WorktreesDir(), "plan")); err != nil {
 			return err
 		}
 		if _, err := ws.Clone(ctx, r, id, r.Branch(), r.Branch()); err != nil {
