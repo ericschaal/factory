@@ -10,8 +10,10 @@ import (
 	"sync"
 	"time"
 
+	"github.com/ericschaal/factory/internal/agent"
 	"github.com/ericschaal/factory/internal/beads"
 	"github.com/ericschaal/factory/internal/config"
+	"github.com/ericschaal/factory/internal/events"
 	"github.com/ericschaal/factory/internal/notify"
 	"github.com/ericschaal/factory/internal/pipeline"
 )
@@ -126,7 +128,7 @@ func (d *Dispatcher) writeDigest(ctx context.Context, r *Repo, day time.Time) *p
 	var lines []string
 	for _, e := range evs {
 		if e.Time.Local().Format("2006-01-02") == day.Format("2006-01-02") {
-			e.Usage = nil // numbers are code's: the prose never states them
+			e.Usage, e.Pricing = nil, nil // numbers are code's: the prose never states them
 			b, _ := json.Marshal(e)
 			lines = append(lines, string(b))
 		}
@@ -145,16 +147,17 @@ func (d *Dispatcher) writeDigest(ctx context.Context, r *Repo, day time.Time) *p
 		d.logf("%s digest: every helper model is at a usage limit", r.Name)
 		return nil
 	}
-	be, q, err := d.helper(model)
-	var prose string
-	if err == nil {
-		q.Dir = r.Path
-		q.Prompt = fmt.Sprintf(digestPrompt, r.Name, day.Format("Mon Jan 2 2006"), strings.Join(lines, "\n"))
-		prose, err = be.Ask(ctx, q)
-	}
+	prompt := fmt.Sprintf(digestPrompt, r.Name, day.Format("Mon Jan 2 2006"), strings.Join(lines, "\n"))
+	prose, err := d.ask(ctx, r, model, events.DigestStarted, events.DigestEnded, agent.Query{Dir: r.Path, Prompt: prompt})
 	if err != nil {
 		d.logf("%s digest: %v", r.Name, err)
 		return nil
+	}
+	// Include the helper's own run, which would otherwise miss both days.
+	if latest, err := r.Log.Read(); err == nil {
+		evs = latest
+	} else {
+		d.logf("%s digest: refresh usage: %v", r.Name, err)
 	}
 	dg := pipeline.BuildDigest(open, evs, day, now)
 	dg.BeadsErr = beadsErr
@@ -190,6 +193,12 @@ func digestNotice(ds []repoDigest, now time.Time) notify.Notice {
 		line := fmt.Sprintf("%s: %d closed", d.repo, d.Closed)
 		if usd := d.Spend.USD; usd > 0 {
 			line += fmt.Sprintf(", $%.2f in tokens", usd)
+			if d.Usage.Estimated > 0 {
+				line += fmt.Sprintf(" ($%.2f estimated)", d.Usage.Estimated)
+			}
+			if d.Usage.Unknown > 0 {
+				line += ", partial"
+			}
 		}
 		if d.BeadsErr != "" {
 			n.Body = append(n.Body, line+", could not read beads")

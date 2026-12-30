@@ -571,13 +571,22 @@ func (d *Dispatcher) probeLimit(ctx context.Context, scope, model string, probed
 	provider, _ := agentrun.Split(model)
 	spec := agent.Spec{Model: id}
 	remove := func() {}
+	var meter agentrun.Result
+	var probe events.Event
 	if agent.ProbeContained(provider) {
 		if remove, err = d.probeSpec(ctx, scope, provider, &spec); err != nil {
 			d.logf("limit probe %s: %v", scope, err)
 			return
 		}
+	} else if len(d.Repos) > 0 {
+		// Global probes belong to one journal only, regardless of repo count.
+		spec.Meter = &meter
+		probe = d.beginHelper(d.Repos[0], model, events.ProbeStarted)
 	}
 	err = b.Probe(ctx, spec)
+	if spec.Meter != nil {
+		d.endHelper(d.Repos[0], probe, events.ProbeEnded, meter, err)
+	}
 	remove()
 	if err != nil {
 		if _, limited := errors.AsType[*agentrun.LimitError](err); !limited {
@@ -666,10 +675,37 @@ func (d *Dispatcher) providerBackend(provider string) (agent.Backend, error) {
 	return b, nil
 }
 
-// helper resolves a pinned model for a single question.
-func (d *Dispatcher) helper(model string) (agent.Backend, agent.Query, error) {
-	b, id, err := d.backend(model)
-	return b, agent.Query{Model: id, Effort: agentrun.Effort(model)}, err
+func (d *Dispatcher) beginHelper(r *Repo, model, event string) events.Event {
+	now := d.Now()
+	e := events.Event{Event: event, Time: now, Run: newID("helper-", now), Model: model}
+	if err := r.Log.Add(e); err != nil {
+		d.logf("%s: record %s: %v", r.Name, event, err)
+	}
+	return e
+}
+
+func (d *Dispatcher) endHelper(r *Repo, e events.Event, end string, res agentrun.Result, err error) {
+	e.Event, e.Time = end, d.Now()
+	if err != nil {
+		e.Detail = "failed"
+	}
+	e.Measure(e.Model, res)
+	if err := r.Log.Add(e); err != nil {
+		d.logf("%s: record %s: %v", r.Name, end, err)
+	}
+}
+
+func (d *Dispatcher) ask(ctx context.Context, r *Repo, model, start, end string, q agent.Query) (string, error) {
+	be, id, err := d.backend(model)
+	if err != nil {
+		return "", err
+	}
+	e := d.beginHelper(r, model, start)
+	var meter agentrun.Result
+	q.Model, q.Effort, q.Meter = id, agentrun.Effort(model), &meter
+	answer, err := be.Ask(ctx, q)
+	d.endHelper(r, e, end, meter, err)
+	return answer, err
 }
 
 // start starts spec on the backend of model, a pinned id.

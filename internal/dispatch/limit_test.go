@@ -14,6 +14,7 @@ import (
 	"github.com/ericschaal/factory/internal/beads"
 	"github.com/ericschaal/factory/internal/config"
 	"github.com/ericschaal/factory/internal/events"
+	"github.com/ericschaal/factory/internal/pipeline"
 )
 
 // A limit a run extended in the control file after the tick's snapshot
@@ -149,6 +150,13 @@ func TestProbeLimits(t *testing.T) {
 			d.probeLimits(context.Background(), snapshot)
 			d.probeWG.Wait()
 
+			evs, err := d.Repos[0].Log.Read()
+			if err != nil {
+				t.Fatal(err)
+			}
+			if runs := pipeline.UsageRuns(evs); (len(runs) == 1 && runs[0].Stage == "probe") != c.wantProbe {
+				t.Fatalf("probe runs %+v, want probe %v", runs, c.wantProbe)
+			}
 			if probed := len(fb.probes) == 1 && fb.probes[0] == "claude-opus-5-5"; probed != c.wantProbe {
 				t.Errorf("probes %v, want a probe of claude-opus-5-5: %v", fb.probes, c.wantProbe)
 			}

@@ -38,6 +38,7 @@ type cli struct {
 	Run     runCmd     `cmd:"" help:"Run the dispatcher in the foreground."`
 	Status  statusCmd  `cmd:"" help:"Live runs, the merge line, what waits on you."`
 	Log     logCmd     `cmd:"" help:"The event log of every registered repo."`
+	Usage   usageCmd   `cmd:"" help:"Token usage, API-equivalent costs and delivery outcomes."`
 	Pause   pauseCmd   `cmd:"" help:"Stop new runs (running agents finish)."`
 	Resume  resumeCmd  `cmd:"" help:"Restart new runs."`
 	Answer  answerCmd  `cmd:"" help:"Answer an escalation; the bead goes back to work."`

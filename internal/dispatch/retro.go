@@ -12,6 +12,7 @@ import (
 	"time"
 
 	factory "github.com/ericschaal/factory"
+	"github.com/ericschaal/factory/internal/agent"
 	"github.com/ericschaal/factory/internal/beads"
 	"github.com/ericschaal/factory/internal/beads/beadtype"
 	"github.com/ericschaal/factory/internal/events"
@@ -234,6 +235,7 @@ func (d *Dispatcher) runRetro(ctx context.Context) (time.Time, error) {
 		}
 		repos = append(repos, pipeline.RetroRepo{Name: r.Name, Public: r == target, Events: evs})
 	}
+	d.trackImprovements(ctx, target, rbs, repos, now)
 	items := pipeline.RetroItems(repos, since, last)
 	next := now.Add(pipeline.RetroEvery)
 	if !pipeline.AnyNew(items) {
@@ -251,10 +253,6 @@ func (d *Dispatcher) runRetro(ctx context.Context) (time.Time, error) {
 	if limited {
 		return time.Time{}, errors.New("every retro model is at a usage limit")
 	}
-	be, q, err := d.helper(model)
-	if err != nil {
-		return time.Time{}, err
-	}
 	dir, err := os.MkdirTemp("", "factory-retro-")
 	if err != nil {
 		return time.Time{}, err
@@ -264,13 +262,16 @@ func (d *Dispatcher) runRetro(ctx context.Context) (time.Time, error) {
 	if err != nil {
 		return time.Time{}, err
 	}
-	// The start spreads the next retros over the list; failing to log it
-	// is no reason to skip this one.
-	if err := target.Log.Add(events.Event{Event: events.RetroStarted, Model: model, Time: now}); err != nil {
-		d.logf("retro: logging its start: %v", err)
+	for _, r := range repos {
+		if !r.Public {
+			continue
+		}
+		if checks := pipeline.ImprovementChecks(r.Events, since, now); len(checks) > 0 {
+			prompt += "\n## Recent improvement checks (context only, not evidence to cite)\n" + strings.Join(checks, "\n")
+		}
 	}
-	q.Dir, q.Prompt, q.JSONSchema = dir, prompt, pipeline.RetroSchema
-	answer, err := be.Ask(ctx, q)
+	q := agent.Query{Dir: dir, Prompt: prompt, JSONSchema: pipeline.RetroSchema}
+	answer, err := d.ask(ctx, target, model, events.RetroStarted, events.RetroEnded, q)
 	if err != nil {
 		return time.Time{}, err
 	}
@@ -309,4 +310,31 @@ func (d *Dispatcher) fileRetro(ctx context.Context, bl RetroBacklog, acts []pipe
 		out.New = append(out.New, a)
 	}
 	return out, nil
+}
+
+// trackImprovements runs even on a quiet day when there is no model call.
+func (d *Dispatcher) trackImprovements(ctx context.Context, target *Repo, beads []pipeline.RetroBead, repos []pipeline.RetroRepo, now time.Time) {
+	for _, r := range repos {
+		if !r.Public {
+			continue
+		}
+		for _, c := range pipeline.Improvements(beads, r.Events) {
+			versions := map[string]bool{}
+			for _, v := range c.Versions(repos, events.Build, now) {
+				ok, err := target.Git.IsAncestor(ctx, c.Commit, v)
+				if err != nil {
+					d.logf("retro: verify %s in %s: %v", c.ID, v, err)
+					continue
+				}
+				if ok {
+					versions[v] = true
+				}
+			}
+			if e, ok := c.Check(repos, versions, now); ok {
+				if _, err := target.Log.Once(e); err != nil {
+					d.logf("retro: record %s: %v", c.ID, err)
+				}
+			}
+		}
+	}
 }

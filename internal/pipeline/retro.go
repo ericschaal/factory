@@ -61,12 +61,14 @@ type RetroRepo struct {
 // RetroItem is the friction on one bead, or on one repo where no bead is
 // involved (a red main), over the window.
 type RetroItem struct {
-	ID, Repo, Title string
-	Counts          map[string]int // friction event → times
-	Rounds          int            // review rounds that asked for changes
-	USD             float64
-	Notes           []string // why, from the details; public repos only
-	Last            time.Time
+	ID, Repo, Title      string
+	Counts               map[string]int // friction event → times
+	Rounds               int            // review rounds that asked for changes
+	USD                  float64
+	ReworkUSD, Estimated float64
+	Changes, Unknown     int
+	Notes                []string // why, from the details; public repos only
+	Last                 time.Time
 	// New: friction after the last retro. A finding must cite a new item,
 	// so the same evidence is never reported twice.
 	New bool
@@ -74,12 +76,12 @@ type RetroItem struct {
 	// event, so it is the same item every time it recurs.
 	Repowide bool
 	// Versions are the factory builds its friction happened on, sorted.
-	Versions []string
-	spentNew bool // usage after the last retro: new if the item is costly
+	Versions            []string
+	spentNew, reworkNew bool
 }
 
 func (it RetroItem) weight() int {
-	n := it.Rounds
+	n := it.Rounds + max(0, it.Changes-1)
 	for _, c := range it.Counts {
 		n += c
 	}
@@ -107,12 +109,16 @@ func repoRetroItems(r RetroRepo, since, last time.Time) []RetroItem {
 		if e.Time.Before(since) {
 			continue
 		}
-		if e.Usage != nil && e.Bead != "" {
-			set.get(e).recordUsage(e, last)
-		}
 		if friction[e.Event] || isChangesVerdict(e) {
 			set.get(e).recordFriction(e, last, r.Public)
 		}
+	}
+	for _, run := range UsageRuns(r.Events) {
+		if run.Bead == "" || run.Time.Before(since) {
+			continue
+		}
+		it := set.get(events.Event{Bead: run.Bead, Title: run.Title})
+		it.recordUsage(run, last)
 	}
 	var out []RetroItem
 	for _, id := range set.order {
@@ -165,12 +171,20 @@ func isChangesVerdict(e events.Event) bool {
 	return e.Event == events.ReviewVerdict && strings.HasPrefix(e.Detail, "changes")
 }
 
-func (it *RetroItem) recordUsage(e events.Event, last time.Time) {
-	it.USD += e.Usage.CostUSD
-	it.spentNew = it.spentNew || e.Time.After(last)
-	if e.Time.After(it.Last) {
-		it.Last = e.Time
+func (it *RetroItem) recordUsage(e UsageRun, last time.Time) {
+	it.USD += e.Total.USD
+	it.Estimated += e.Total.Estimated
+	it.Unknown += e.Total.Unknown
+	it.ReworkUSD += e.Total.ReworkUSD
+	it.Changes += e.Total.Changes
+	if e.Total.USD == 0 && e.Total.Changes == 0 {
+		return
 	}
+	if e.Time.After(last) {
+		it.spentNew = it.spentNew || e.Total.USD > 0
+		it.reworkNew = it.reworkNew || e.Total.Changes > 0
+	}
+	it.observe(e.Time, e.Version)
 }
 
 func (it *RetroItem) recordFriction(e events.Event, last time.Time, public bool) {
@@ -182,18 +196,22 @@ func (it *RetroItem) recordFriction(e events.Event, last time.Time, public bool)
 		}
 		it.Counts[e.Event]++
 	}
-	if e.Time.After(it.Last) {
-		it.Last = e.Time
-	}
+	it.observe(e.Time, e.Version)
 	if e.Time.After(last) {
 		it.New = true
 	}
-	if v := cmp.Or(e.Version, "unknown"); !slices.Contains(it.Versions, v) {
-		it.Versions = append(it.Versions, v)
-		slices.Sort(it.Versions)
-	}
 	if public && noted[e.Event] && e.Detail != "" && len(it.Notes) < 3 {
 		it.Notes = append(it.Notes, e.Event+": "+clip(e.Detail, 200))
+	}
+}
+
+func (it *RetroItem) observe(at time.Time, version string) {
+	if at.After(it.Last) {
+		it.Last = at
+	}
+	if v := cmp.Or(version, "unknown"); !slices.Contains(it.Versions, v) {
+		it.Versions = append(it.Versions, v)
+		slices.Sort(it.Versions)
 	}
 }
 
@@ -202,7 +220,7 @@ func (it *RetroItem) qualify() bool {
 	if it.weight() == 0 && !costly {
 		return false
 	}
-	it.New = it.New || (costly && it.spentNew)
+	it.New = it.New || (costly && it.spentNew) || (it.Changes > 1 && it.reworkNew)
 	return true
 }
 
@@ -249,7 +267,19 @@ func RetroSummary(items []RetroItem) string {
 			fmt.Fprintf(&b, " changes-rounds×%d", it.Rounds)
 		}
 		if it.USD > 0 {
-			fmt.Fprintf(&b, " $%.2f", it.USD)
+			fmt.Fprintf(&b, " $%.2f API equivalent", it.USD)
+		}
+		if it.Estimated > 0 {
+			fmt.Fprintf(&b, " ($%.2f estimated)", it.Estimated)
+		}
+		if it.Unknown > 0 {
+			fmt.Fprintf(&b, " unpriced-runs×%d", it.Unknown)
+		}
+		if it.Changes > 0 {
+			fmt.Fprintf(&b, " rework×%d", it.Changes)
+			if it.ReworkUSD > 0 {
+				fmt.Fprintf(&b, " ($%.2f of total)", it.ReworkUSD)
+			}
 		}
 		fmt.Fprintf(&b, " last %s", it.Last.UTC().Format("2006-01-02"))
 		if len(it.Versions) > 0 {
@@ -269,6 +299,7 @@ func RetroSummary(items []RetroItem) string {
 // RetroBead is one of the retro's own beads, read back from the factory
 // repo's backlog.
 type RetroBead struct {
+	Metric      string
 	ID          string
 	Title       string
 	Description string
@@ -284,7 +315,8 @@ type RetroBead struct {
 // is how the retro finds its own work again: the pattern's key and when it
 // wrote.
 var (
-	retroMarker = regexp.MustCompile(`<!-- factory-retro key=([a-z0-9-]+) at=(\S+) -->`)
+	measureMarker = regexp.MustCompile(`<!-- factory-measure ([a-z.-]+) -->`)
+	retroMarker   = regexp.MustCompile(`<!-- factory-retro key=([a-z0-9-]+) at=(\S+) -->`)
 	// retroCited is the line that lists the items a bead or comment cites.
 	retroCited = regexp.MustCompile(`(?m)^Items: (.*)$`)
 )
@@ -330,6 +362,9 @@ func parseRetroBead(b beadtype.Bead, notes []beadtype.Note) (RetroBead, bool) {
 		Cited:       map[string]bool{},
 	}
 	rb.scanText(b.Description)
+	if m := measureMarker.FindStringSubmatch(b.Description); m != nil {
+		rb.Metric = m[1]
+	}
 	for _, n := range notes {
 		if n.Author == ActorRetro {
 			rb.scanText(n.Text)
@@ -367,7 +402,7 @@ func (rb *RetroBead) scanText(s string) {
 // finds its key, its cited items and when it was written.
 func KeepRetroTrail(old, shaped string) string {
 	var trail []string
-	for _, re := range []*regexp.Regexp{retroCited, retroMarker} {
+	for _, re := range []*regexp.Regexp{retroCited, retroMarker, measureMarker} {
 		for _, m := range re.FindAllString(old, -1) {
 			if !strings.Contains(shaped, m) && !slices.Contains(trail, m) {
 				trail = append(trail, m)
@@ -406,6 +441,7 @@ func RetroBeadsSummary(rbs []RetroBead, now time.Time) string {
 // empty Bead files a new bead from the rest; otherwise the finding adds its
 // items to that bead and the rest is ignored.
 type RetroFinding struct {
+	Metric  string   `json:"metric,omitempty" desc:"The friction event to watch from the cited lines, or changes-requested, rework or cost. Choose the closest match to the check."`
 	Key     string   `json:"key" pattern:"^[a-z0-9][a-z0-9-]{2,39}$" desc:"A short kebab-case name for the pattern, such as review-rounds-on-most-beads. Keep it stable: the same pattern gets the same key tomorrow."`
 	Bead    string   `json:"bead,omitempty" desc:"Empty for a new bead; else the id of the open retro bead that tracks the pattern, and the fields after items are ignored, since code writes the comment."`
 	Items   []string `json:"items" min:"1" desc:"The ids of the friction lines that show the pattern, at least one of them NEW."`
@@ -608,6 +644,9 @@ func formatRetroAction(a *RetroAction, f RetroFinding, cited []RetroItem, repo s
 		a.Body = "Seen again since the last retro:\n\n" + Defang(RetroSummary(cited))
 	} else {
 		a.Body = a3(f, cited)
+		if metric := retroMetric(f.Metric, cited); metric != "" {
+			a.Body += "\n\n<!-- factory-measure " + metric + " -->"
+		}
 	}
 	if len(versions) > 0 {
 		a.Body += "\n\nFactory commits: " + commits(repo, versions)

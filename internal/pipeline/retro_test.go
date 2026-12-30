@@ -381,7 +381,8 @@ func TestRetroItemRecordUsage(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			it := tc.initial
-			it.recordUsage(tc.ev, last)
+			tc.ev.Event = events.RunEnded
+			it.recordUsage(UsageRuns([]events.Event{tc.ev})[0], last)
 			if it.USD != tc.wantUSD || it.spentNew != tc.wantSpentNew || !it.Last.Equal(tc.wantLast) {
 				t.Errorf("got USD=%v spentNew=%v Last=%v, want USD=%v spentNew=%v Last=%v",
 					it.USD, it.spentNew, it.Last, tc.wantUSD, tc.wantSpentNew, tc.wantLast)

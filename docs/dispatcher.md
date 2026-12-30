@@ -202,6 +202,10 @@ answers, on Telegram or with `factory answer`: nothing proceeds on silence.
   ([`pipeline.Trace`](../internal/pipeline/escape.go)), and the digest lists
   each with the PR it came from, so the lead can see whether the factory can
   be trusted with more and pick the escapes worth an eval case.
+- **Compare work across subscriptions.** [API-equivalent cost](../internal/agentrun/usage.go)
+  gives different providers a common unit. Keeping estimates separate from
+  reported costs and [shared work](../internal/pipeline/usage.go) separate
+  from individual beads makes a change in review effort easier to spot.
 - **The factory looks back at itself, if asked.** With `retro = true` in
   the config and the factory's own checkout registered, a daily retro
   reads every repo's event log for friction that recurs and files it as
@@ -213,8 +217,10 @@ answers, on Telegram or with `factory answer`: nothing proceeds on silence.
   It sees the logs, not the source, so it reports what happened and names
   no cause or fix; each event carries the factory commit that wrote it, and
   each bead lists the commits its friction happened on, for refinement to
-  read the code at. It keeps no state: the markers on its own beads say when
-  it last ran, which pattern each tracks and which beads it named. Code
+  read the code at. A merge can precede deployment by days, so the
+  [follow-up comparison](../internal/pipeline/improvement.go) needs evidence
+  that the running factory contains the fix. The comparison can show a
+  change in friction without establishing what caused it. Code
   turns the log into a short summary, skips the model when nothing went
   wrong since the last retro, drops any finding that cites nothing new or
   names a bead it was not given, adds to the open bead that tracks a

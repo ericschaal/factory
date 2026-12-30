@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -18,6 +19,7 @@ import (
 	"github.com/ericschaal/factory/internal/beads/beadtype"
 	"github.com/ericschaal/factory/internal/config"
 	"github.com/ericschaal/factory/internal/events"
+	"github.com/ericschaal/factory/internal/gitx"
 	"github.com/ericschaal/factory/internal/pipeline"
 )
 
@@ -284,6 +286,56 @@ func TestRetro(t *testing.T) {
 	}
 	if len(bl.specs) != 2 || !slices.Equal(bl.specs[1].Deps, []string{"related:factory-r1"}) {
 		t.Errorf("friction after the close is not a new bead related to the old: %+v", bl.specs)
+	}
+}
+
+func TestRetroChecksDeployedBuildsOnQuietDays(t *testing.T) {
+	if _, err := exec.LookPath("git"); err != nil {
+		t.Skip("git not installed")
+	}
+	d, bl, be, clock := retroRig(t, "")
+	target := d.Repos[0]
+	run(t, target.Path, "git", "init", "-q")
+	commit := func(name string) string {
+		t.Helper()
+		run(t, target.Path, "git", "commit", "-qm", name, "--allow-empty")
+		return run(t, target.Path, "git", "rev-parse", "HEAD")
+	}
+	old, fix, build := commit("old"), commit("fix"), commit("build")
+	merged := clock.Now()
+	bl.beads = []beads.Bead{{
+		ID: "fix", Status: beads.StatusClosed, ClosedAt: merged, Labels: []string{pipeline.RetroLabel},
+		Description: "Items: factory-1\n<!-- factory-measure escalated -->\n<!-- factory-retro key=asks at=" + merged.Format(time.RFC3339) + " -->",
+	}}
+	add := func(e events.Event) {
+		t.Helper()
+		if err := target.Log.Add(e); err != nil {
+			t.Fatal(err)
+		}
+	}
+	add(events.Event{Bead: "fix", Time: merged, Event: events.PRMerged, Detail: fix})
+	add(events.Event{Bead: "fix", Time: clock.Add(time.Hour), Event: events.ImprovementDeployed, Detail: fix, Version: build[:12]})
+	for i := range 10 {
+		add(events.Event{Bead: "work", Time: merged.Add(-time.Hour), Run: fmt.Sprint("before-", i), Event: events.RunEnded, Version: old})
+		for _, v := range []string{old, build} {
+			add(events.Event{Bead: "work", Time: merged.Add(2 * time.Hour), Run: fmt.Sprint(v, i), Event: events.RunEnded, Version: v[:12]})
+		}
+	}
+	for range 2 {
+		clock.Add(pipeline.RetroWindow)
+		d = restarted(d)
+		d.Repos[0].Git = &gitx.Repo{Dir: target.Path}
+		if _, err := d.runRetro(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+	}
+	evs, err := target.Log.Read()
+	if err != nil {
+		t.Fatal(err)
+	}
+	checks := slices.DeleteFunc(evs, func(e events.Event) bool { return e.Event != events.ImprovementChecked })
+	if len(be.prompts) != 0 || len(checks) != 1 || !strings.Contains(checks[0].Detail, "after deployment 0.0 per 100 runs (10 runs)") {
+		t.Fatalf("checks %+v, prompts %d", checks, len(be.prompts))
 	}
 }
 
