@@ -69,16 +69,17 @@ func PlanModel(list config.ModelList, override *string, paused map[string]config
 	if err := agentrun.CheckModel(id); err != nil {
 		return "", err
 	}
-	var reason string
-	scope := PausedBy(paused, id)
-	switch {
-	case scope != "":
-		reason = fmt.Sprintf("%s is at the %s usage limit until %s", id, scope, paused[scope].Until.Format(time.RFC3339))
-	case !interactive:
-		reason = fmt.Sprintf("%s has no interactive session for %s", provider, id)
-	default:
+	var reasons []string
+	if !interactive {
+		reasons = append(reasons, fmt.Sprintf("%s has no interactive session for %s", provider, id))
+	}
+	if scope := PausedBy(paused, id); scope != "" {
+		reasons = append(reasons, fmt.Sprintf("%s is at the %s usage limit until %s", id, scope, paused[scope].Until.Format(time.RFC3339)))
+	}
+	if len(reasons) == 0 {
 		return id, nil
 	}
+	reason := strings.Join(reasons, ". ")
 	var commands []string
 	for _, candidate := range list {
 		p, _ := agentrun.Split(candidate)

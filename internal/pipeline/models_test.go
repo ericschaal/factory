@@ -283,6 +283,8 @@ func TestPlanModel(t *testing.T) {
 		{"override at limit", list[1:], new("claude:a"), limits, "", "claude:a is at the claude:weekly usage limit until 2026-12-31T12:00:00Z. Try:\n  " + alternatives},
 		{"none available", list, nil, map[string]config.Limit{"claude": {Until: reset}}, "", "claude usage limit until 2026-12-31T12:00:00Z. No model in models.plan"},
 		{"headless default", list[1:], nil, nil, "", "agy has no interactive session for agy:g. Try:\n  " + alternatives},
+		{"headless default at limit", list[1:], nil, map[string]config.Limit{"agy": {Until: reset}}, "",
+			"agy has no interactive session for agy:g. agy:g is at the agy usage limit until 2026-12-31T12:00:00Z. Try:\n  " + alternatives},
 		{"quoted alternative", config.ModelList{"agy:g", "claude:a b"}, nil, nil, "", "factory plan --model 'claude:a b'"},
 		{"headless override", list, new("codex:m"), nil, "", "codex has no interactive session"},
 		{"unknown provider", list, new("unknown:m"), nil, "", "unknown provider \"unknown\""},
