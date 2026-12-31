@@ -75,7 +75,7 @@ func closeChoice(ctx context.Context, r *Repo, id, why string) (string, error) {
 		return "", err
 	}
 	if recorded {
-		_ = r.BD.Comment(ctx, id, "", "The lead closed it: "+why)
+		r.leadComment(ctx, id, "The lead closed it: "+why)
 	}
 	return msg, nil
 }
@@ -142,8 +142,17 @@ func answered(ctx context.Context, r *Repo, b *beads.Bead, u beads.Update, s pip
 	if err := r.Log.Add(ev); err != nil {
 		slog.Warn("write committed answer event", "repo", r.Name, "bead", b.ID, "error", err)
 	}
-	_ = r.BD.Comment(ctx, b.ID, "", text)
+	r.leadComment(ctx, b.ID, text)
 	return nil
+}
+
+// leadComment leaves the lead's answer or reason on bead id as a comment, for
+// people. The write it explains is committed already, so a failure is only
+// logged.
+func (r *Repo) leadComment(ctx context.Context, id, text string) {
+	if err := r.BD.Comment(ctx, id, "", text); err != nil {
+		slog.Warn("write the lead's comment", "repo", r.Name, "bead", id, "error", err)
+	}
 }
 
 // waiting is a bead waiting on the lead and its state, provided qid, a

@@ -149,7 +149,7 @@ func (d *Dispatcher) fileAudit(ctx context.Context, r *Repo, specs []beads.Spec)
 		if err != nil {
 			return fmt.Errorf("bead %q: %w", s.Title, err)
 		}
-		_ = r.Log.Add(events.Event{Bead: bid, Title: s.Title, Event: events.BeadFiled, Detail: "audit"})
+		d.recordBeadEvent(r, events.Event{Bead: bid, Title: s.Title, Event: events.BeadFiled, Detail: "audit"})
 	}
 	return nil
 }

@@ -147,13 +147,13 @@ func (j *implementJob) apply(ctx context.Context, d *Dispatcher, lr *liveRun, b 
 		return err
 	}
 	if out.Outcome.Kind == contract.OutcomeAdvanced {
-		_ = r.Log.Add(events.Event{Bead: lr.bead.ID, Title: lr.bead.Title, Run: lr.id, Model: lr.start.Model, Event: events.HandedUp, Detail: pipeline.OneLine(out.Outcome.Advanced, 300)})
+		d.recordBeadEvent(r, events.Event{Bead: lr.bead.ID, Title: lr.bead.Title, Run: lr.id, Model: lr.start.Model, Event: events.HandedUp, Detail: pipeline.OneLine(out.Outcome.Advanced, 300)})
 	}
 	if a, ok := act.(pipeline.Reshape); ok {
 		if err := d.removeBeadWorkspace(ctx, r, lr.bead.ID); err != nil {
 			d.logf("%s %s: removing reshaped bead's workspace: %v", r.Name, lr.bead.ID, err)
 		}
-		_ = r.Log.Add(events.Event{Bead: lr.bead.ID, Title: lr.bead.Title, Run: lr.id, Model: lr.start.Model, Event: events.BeadReshaped, Detail: pipeline.OneLine(a.Reason, 300)})
+		d.recordBeadEvent(r, events.Event{Bead: lr.bead.ID, Title: lr.bead.Title, Run: lr.id, Model: lr.start.Model, Event: events.BeadReshaped, Detail: pipeline.OneLine(a.Reason, 300)})
 	}
 	d.ended(ctx, lr, w, "")
 	return nil
@@ -178,7 +178,7 @@ func (d *Dispatcher) closeAfterImplement(ctx context.Context, lr *liveRun, s pip
 	if err := d.removeBeadWorkspace(ctx, r, lr.bead.ID); err != nil {
 		d.logf("%s %s: removing closed bead's workspace: %v", r.Name, lr.bead.ID, err)
 	}
-	_ = r.Log.Add(events.Event{Bead: lr.bead.ID, Title: lr.bead.Title, Run: lr.id, Model: lr.start.Model, Event: events.BeadClosed, Detail: c.Detail})
+	d.recordBeadEvent(r, events.Event{Bead: lr.bead.ID, Title: lr.bead.Title, Run: lr.id, Model: lr.start.Model, Event: events.BeadClosed, Detail: c.Detail})
 	d.ended(ctx, lr, w, "")
 	return nil
 }

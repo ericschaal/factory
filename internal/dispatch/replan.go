@@ -64,7 +64,7 @@ func RequestReplan(ctx context.Context, r *Repo, id, seen string, answers []pipe
 		if err != nil {
 			return "", err
 		}
-		_ = r.BD.Comment(ctx, id, "", "The lead closed it: "+send.Why)
+		r.leadComment(ctx, id, "The lead closed it: "+send.Why)
 		return out, nil
 	case contract.ThenPark:
 		return setAside(ctx, r, b, s, "The lead set it for later: "+send.Why)
@@ -87,7 +87,7 @@ func RequestReplan(ctx context.Context, r *Repo, id, seen string, answers []pipe
 	case text == "":
 		text = "Sent to the planner, to plan it."
 	}
-	_ = r.BD.Comment(ctx, id, "", text)
+	r.leadComment(ctx, id, text)
 	_ = r.Log.Add(events.Event{Bead: id, Title: b.Title, Event: events.ReplanAsked, Detail: pipeline.OneLine(text, 120)})
 	return id + " went to the planner: it starts when the dispatcher has a free run slot.", nil
 }
