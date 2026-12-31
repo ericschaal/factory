@@ -16,10 +16,11 @@ func (r *Repo) UpdateRef(ctx context.Context, ref, sha string) error {
 
 // DeleteRef deletes ref; one already gone is fine.
 func (r *Repo) DeleteRef(ctx context.Context, ref string) error {
-	if !r.hasRef(ctx, ref) {
-		return nil
+	found, err := r.hasRef(ctx, ref)
+	if err != nil || !found {
+		return err
 	}
-	_, err := r.git(ctx, "update-ref", "-d", ref)
+	_, err = r.git(ctx, "update-ref", "-d", ref)
 	return err
 }
 

@@ -51,12 +51,15 @@ func (r *Repo) Fetch(ctx context.Context) error {
 }
 
 // Exists reports whether a commit exists locally.
-func (r *Repo) Exists(ctx context.Context, sha string) bool {
+func (r *Repo) Exists(ctx context.Context, sha string) (bool, error) {
 	if sha == "" {
-		return false
+		return false, nil
 	}
-	_, err := r.git(ctx, "cat-file", "-e", sha+"^{commit}")
-	return err == nil
+	_, err := r.git(ctx, "rev-parse", "--verify", "--quiet", "--end-of-options", sha+"^{commit}")
+	if sh.Code(err) == 1 {
+		return false, nil
+	}
+	return err == nil, err
 }
 
 // IsAncestor reports whether a is an ancestor of b.
@@ -173,9 +176,12 @@ func (r *Repo) CommitTime(ctx context.Context, sha string) (time.Time, error) {
 	return time.Unix(sec, 0), nil
 }
 
-func (r *Repo) hasRef(ctx context.Context, ref string) bool {
-	_, err := r.git(ctx, "show-ref", "--verify", "--quiet", ref)
-	return err == nil
+func (r *Repo) hasRef(ctx context.Context, ref string) (bool, error) {
+	_, err := r.git(ctx, "show-ref", "--exists", "--", ref)
+	if sh.Code(err) == 2 {
+		return false, nil
+	}
+	return err == nil, err
 }
 
 // worktreeFor returns the path of the linked worktree that has branch
@@ -221,17 +227,26 @@ func (r *Repo) RemoveBranch(ctx context.Context, branch string) error {
 	if _, err := r.git(ctx, "worktree", "prune"); err != nil {
 		errs = append(errs, err)
 	}
-	if p, err := r.worktreeFor(ctx, branch); err == nil && p != "" {
+	if p, err := r.worktreeFor(ctx, branch); err != nil {
+		errs = append(errs, err)
+	} else if p != "" {
 		if _, err := r.git(ctx, "worktree", "remove", "--force", p); err != nil {
 			errs = append(errs, err)
 		}
 	}
-	if branch != "" && r.hasRef(ctx, "refs/heads/"+branch) {
+	if branch == "" {
+		return errors.Join(errs...)
+	}
+	if local, err := r.hasRef(ctx, "refs/heads/"+branch); err != nil {
+		errs = append(errs, err)
+	} else if local {
 		if _, err := r.git(ctx, "branch", "-D", branch); err != nil {
 			errs = append(errs, err)
 		}
 	}
-	if branch != "" && r.hasRef(ctx, "refs/remotes/origin/"+branch) {
+	if remote, err := r.hasRef(ctx, "refs/remotes/origin/"+branch); err != nil {
+		errs = append(errs, err)
+	} else if remote {
 		// GitHub may have deleted it on merge already; a failure here is not an error.
 		_, _ = r.git(ctx, "push", "--quiet", "origin", "--delete", branch)
 	}
