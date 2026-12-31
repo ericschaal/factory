@@ -254,7 +254,9 @@ func (a *planApply) file(ctx context.Context, key string, spec beads.Spec, move 
 	if err := r.BD.Comment(ctx, id, actorDispatcher, w.String()); err != nil {
 		warnings = append(warnings, fmt.Sprintf("%s: record comment: %v", id, err))
 	}
-	_ = r.Log.Add(events.Event{Bead: id, Title: spec.Title, Event: events.BeadFiled, Detail: strings.Join(spec.Labels, " ")})
+	if err := r.Log.Add(events.Event{Bead: id, Title: spec.Title, Event: events.BeadFiled, Detail: strings.Join(spec.Labels, " ")}); err != nil {
+		warnings = append(warnings, fmt.Sprintf("%s: record %s: %v", id, events.BeadFiled, err))
+	}
 	return id, warnings, nil
 }
 
