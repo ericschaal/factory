@@ -355,8 +355,8 @@ func TestRetroNoTarget(t *testing.T) {
 	d.factorySlug = "o/elsewhere"
 	d.maybeRetro(context.Background())
 	d.retro.wg.Wait()
-	if len(be.prompts) != 0 || len(bl.specs) != 0 || !d.retro.next.Equal(clock.Now().Add(retroRetry)) {
-		t.Errorf("prompts %d, specs %d, next %v", len(be.prompts), len(bl.specs), d.retro.next)
+	if want := clock.Now().Add(time.Hour); len(be.prompts) != 0 || len(bl.specs) != 0 || !d.retro.next.Equal(want) {
+		t.Errorf("prompts %d, specs %d, next %v, want %v", len(be.prompts), len(bl.specs), d.retro.next, want)
 	}
 }
 
@@ -365,8 +365,8 @@ func TestRetroRetry(t *testing.T) {
 	d, _, _, clock := retroRig(t, "not json")
 	d.maybeRetro(context.Background())
 	d.retro.wg.Wait()
-	if !d.retro.next.Equal(clock.Now().Add(retroRetry)) {
-		t.Errorf("next = %v, want an hour on", d.retro.next)
+	if want := clock.Now().Add(time.Hour); !d.retro.next.Equal(want) {
+		t.Errorf("next = %v, want %v", d.retro.next, want)
 	}
 }
 
@@ -379,8 +379,8 @@ func TestRetroFilingRetry(t *testing.T) {
 	ctx := context.Background()
 	d.maybeRetro(ctx)
 	d.retro.wg.Wait()
-	if len(bl.specs) != 0 || len(d.retro.pending) != 2 || !d.retro.next.Equal(d.Now().Add(retroRefile)) {
-		t.Fatalf("specs %d, pending %d, next %v", len(bl.specs), len(d.retro.pending), d.retro.next)
+	if want := d.Now().Add(5 * time.Minute); len(bl.specs) != 0 || len(d.retro.pending) != 2 || !d.retro.next.Equal(want) {
+		t.Fatalf("specs %d, pending %d, next %v, want %v", len(bl.specs), len(d.retro.pending), d.retro.next, want)
 	}
 	if _, err := d.runRetro(ctx); err != nil || len(bl.specs) != 2 || len(be.prompts) != 1 || d.retro.pending != nil {
 		t.Errorf("retry: err %v, specs %d, prompts %d, pending %d", err, len(bl.specs), len(be.prompts), len(d.retro.pending))
