@@ -369,23 +369,33 @@ func (d *Dispatcher) recordBeadEvent(r *Repo, ev events.Event) {
 	recordEvent(d.logf, r, ev)
 }
 
+func (d *Dispatcher) recordBeadEventOnce(r *Repo, ev events.Event) {
+	if _, err := r.Log.Once(ev); err != nil {
+		logEventError(d.logf, r, ev, err)
+	}
+}
+
 func recordEvent(logf func(string, ...any), r *Repo, ev events.Event) {
 	if err := r.Log.Add(ev); err != nil {
-		if logf == nil {
-			logf = func(format string, a ...any) { fmt.Fprintf(os.Stderr, format+"\n", a...) }
-		}
-		var prefix strings.Builder
-		prefix.WriteString(r.Name)
-		if ev.Bead != "" {
-			prefix.WriteByte(' ')
-			prefix.WriteString(ev.Bead)
-		}
-		if ev.Run != "" {
-			prefix.WriteString(": run ")
-			prefix.WriteString(ev.Run)
-		}
-		logf("%s: record %s: %v", prefix.String(), ev.Event, err)
+		logEventError(logf, r, ev, err)
 	}
+}
+
+func logEventError(logf func(string, ...any), r *Repo, ev events.Event, err error) {
+	if logf == nil {
+		logf = func(format string, a ...any) { fmt.Fprintf(os.Stderr, format+"\n", a...) }
+	}
+	var prefix strings.Builder
+	prefix.WriteString(r.Name)
+	if ev.Bead != "" {
+		prefix.WriteByte(' ')
+		prefix.WriteString(ev.Bead)
+	}
+	if ev.Run != "" {
+		prefix.WriteString(": run ")
+		prefix.WriteString(ev.Run)
+	}
+	logf("%s: record %s: %v", prefix.String(), ev.Event, err)
 }
 
 func (d *Dispatcher) beginHelper(r *Repo, model, event string) events.Event {

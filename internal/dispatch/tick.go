@@ -99,7 +99,10 @@ func (d *Dispatcher) tickRepo(ctx context.Context, r *Repo, ctrl *config.Control
 	}
 	for _, v := range pipeline.Stuck(obs.merge, p, d.Now()) {
 		day := d.Now().Format("2006-01-02")
-		_, _ = r.Log.Once(events.Event{Bead: v.Bead.ID, Title: v.Bead.Title, Event: events.MergeStuck, Detail: "waiting since " + v.Approval.Since.Local().Format("Jan 2 15:04") + " (" + day + ")", Link: v.PR.URL})
+		d.recordBeadEventOnce(r, events.Event{
+			Bead: v.Bead.ID, Title: v.Bead.Title, Event: events.MergeStuck,
+			Detail: "waiting since " + v.Approval.Since.Local().Format("Jan 2 15:04") + " (" + day + ")", Link: v.PR.URL,
+		})
 	}
 	due := d.refineDue(ctx, r, ctrl, fetched)
 	var took pipeline.SlotTurn
@@ -226,7 +229,7 @@ func (d *Dispatcher) startRuns(ctx context.Context, r *Repo, ctrl *config.Contro
 	}
 	starts := pipeline.PickStarts(w)
 	for _, o := range starts.Overlaps {
-		_, _ = r.Log.Once(events.Event{Bead: o.Bead.ID, Title: o.Bead.Title,
+		d.recordBeadEventOnce(r, events.Event{Bead: o.Bead.ID, Title: o.Bead.Title,
 			Event: events.PathOverlap, Detail: fmt.Sprintf("%s held by %s", o.Resource, o.Holder)})
 	}
 	p := d.policy(r)
@@ -273,7 +276,7 @@ func (d *Dispatcher) act(ctx context.Context, r *Repo, v pipeline.View, a pipeli
 		}
 		if a.Event != "" {
 			ev.Event, ev.Detail = a.Event, a.Detail
-			_ = r.Log.Add(ev)
+			d.recordBeadEvent(r, ev)
 		}
 	case pipeline.Escalate:
 		u, outcome, err := actionUpdate(b, v.State, a)
@@ -355,15 +358,24 @@ func (d *Dispatcher) dispatcherRecord(v pipeline.View, mode, outcome, handoff st
 func (d *Dispatcher) noticeNewBeads(r *Repo, listed []beads.Bead) {
 	for _, b := range listed {
 		if b.CreatedAt.After(r.Log.First) && !b.Has(beads.DropRequested) && !r.Log.SeenEvent(b.ID, events.BeadFiled) {
-			_ = r.Log.Add(events.Event{Bead: b.ID, Title: b.Title, Event: events.BeadFiled, Detail: strings.Join(b.Labels, " ")})
+			d.recordBeadEvent(r, events.Event{
+				Bead: b.ID, Title: b.Title, Event: events.BeadFiled,
+				Detail: strings.Join(b.Labels, " "),
+			})
 		}
 	}
 }
 
 // noticePR logs pr.opened and branch.pushed once per PR and head.
 func (d *Dispatcher) noticePR(r *Repo, b *beads.Bead, pr *github.PR) {
-	_, _ = r.Log.Once(events.Event{Bead: b.ID, Title: b.Title, Event: events.PROpened, Detail: pr.Describe(), Link: pr.URL})
+	d.recordBeadEventOnce(r, events.Event{
+		Bead: b.ID, Title: b.Title, Event: events.PROpened,
+		Detail: pr.Describe(), Link: pr.URL,
+	})
 	if pr.State == github.PROpen {
-		_, _ = r.Log.Once(events.Event{Bead: b.ID, Title: b.Title, Event: events.BranchPushed, Detail: pr.HeadRefOid, Link: pr.URL})
+		d.recordBeadEventOnce(r, events.Event{
+			Bead: b.ID, Title: b.Title, Event: events.BranchPushed,
+			Detail: pr.HeadRefOid, Link: pr.URL,
+		})
 	}
 }

@@ -368,7 +368,7 @@ func TestE2EAutoQueueWaitsForAChange(t *testing.T) {
 		t.Fatalf("not queueable before the change: %v", b.Labels)
 	}
 	if err := h.overlapChange(id, func() error {
-		_, err := queueBead(h.ctx, h.r, id, time.Now(), "shaped, with no risk: it joined the queue")
+		_, err := h.d.queueBead(h.ctx, h.r, id, time.Now(), "shaped, with no risk: it joined the queue")
 		return err
 	}); err != nil {
 		t.Fatal(err)
