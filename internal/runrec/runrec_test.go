@@ -11,29 +11,40 @@ import (
 func TestString(t *testing.T) {
 	now := time.Now()
 	for _, tc := range []struct {
-		name string
-		w    Write
-		want []string
+		name   string
+		w      Write
+		want   []string
+		forbid []string
 	}{
 		{"crash escalated", Write{Run: "factory-1", Mode: ModeCrash, Outcome: "needs-human", Started: now, Ended: now, Handoff: "failed twice",
 			Question: &contract.Question{Proposal: "I'll retry.", Ask: "Retry?", Options: []contract.Option{{Choice: "yes"}, {Choice: "no"}}, Pick: "A", Why: "cheap"}},
-			[]string{"The run ended without a result → needs-human\n", "\nfailed twice\n", "\nI'll retry.\n\nRetry?\n\nA) yes\n", "Run factory-1."}},
+			[]string{"The run ended without a result → needs-human\n", "\nfailed twice\n", "\nI'll retry.\n\nRetry?\n\nA) yes\n", "Run factory-1."}, nil},
 		{"review", Write{Run: "factory-2", Skill: SkillReview, Mode: "review", Model: "opus", Outcome: "stage:changes", PR: "https://github.com/o/r/pull/7",
 			Head: "0123456789abcdef", Review: &contract.ReviewRecord{Verdict: "changes", Round: 2}},
-			[]string{"Review, round 2: changes → stage:changes\n", "PR https://github.com/o/r/pull/7 at 0123456789ab. Run factory-2 (opus)."}},
+			[]string{"Review, round 2: changes → stage:changes\n", "PR https://github.com/o/r/pull/7 at 0123456789ab. Run factory-2 (opus)."}, nil},
 		{"rerun", Write{Run: "d", Mode: ModeRerun, Outcome: ModeRerun, Rerun: &Rerun{Kind: "infra", Checks: []string{"test", "lint"}}},
-			[]string{"Reran CI jobs (infra): test, lint\n"}},
+			[]string{"Reran CI jobs (infra): test, lint\n"}, nil},
 		{"merge refused", Write{Run: "d", Mode: ModeMergeTry, Outcome: "stage:merge", Handoff: "GitHub refused the merge at abc: not allowed",
 			MergeTry: &MergeTry{Method: "squash", Refused: "not allowed"}},
-			[]string{"GitHub refused the merge (squash) → stage:merge\n", "\nGitHub refused the merge at abc: not allowed\n"}},
+			[]string{"GitHub refused the merge (squash) → stage:merge\n", "\nGitHub refused the merge at abc: not allowed\n"}, nil},
 		{"merge accepted", Write{Run: "d", Mode: ModeMergeTry, MergeTry: &MergeTry{Method: "merge"}},
-			[]string{"GitHub accepted the merge; the PR is still open\n"}},
+			[]string{"GitHub accepted the merge\n"}, []string{"still open"}},
+		{"merge unconfirmed", Write{Run: "d", Mode: ModeMergeTry, Outcome: "stage:merge",
+			Handoff:  "GitHub accepted the merge at abc; could not confirm whether the PR merged: HTTP 502: bad gateway",
+			MergeTry: &MergeTry{Method: "merge"}},
+			[]string{"GitHub accepted the merge → stage:merge\n", "\nGitHub accepted the merge at abc; could not confirm whether the PR merged: HTTP 502: bad gateway\n"},
+			[]string{"still open", "not merged yet"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			got := tc.w.String()
 			for _, w := range tc.want {
 				if !strings.Contains(got, w) {
 					t.Errorf("%q lacks %q", got, w)
+				}
+			}
+			for _, f := range tc.forbid {
+				if strings.Contains(got, f) {
+					t.Errorf("%q must not contain %q", got, f)
 				}
 			}
 			if strings.Contains(got, "{") {
