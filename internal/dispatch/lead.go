@@ -34,15 +34,6 @@ func (d *Dispatcher) HandleReply(ctx context.Context, rep notify.Reply) {
 	}
 	if rep.Data != "" {
 		p := strings.Split(rep.Data, "|")
-		if len(p) == 3 && p[0] == "plan" {
-			reply("Planning moved to the terminal: what a plan files goes to the Backlog, and refinement queues it; one that names a risk waits for your factory approve <id>.")
-			return
-		}
-		if len(p) == 4 && p[0] == "ans" && d.repo(p[1]) != nil {
-			// A button sent before questions had ids: which one it answers is unknown.
-			about(d.repo(p[1]), p[2], notify.Tag(p[1], p[2])+": that button is from an older message; reply to this one with what to do.")
-			return
-		}
 		if len(p) != 5 || p[0] != "ans" {
 			return
 		}

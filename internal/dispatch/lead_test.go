@@ -1,6 +1,8 @@
 package dispatch
 
 import (
+	"reflect"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -140,12 +142,32 @@ func TestE2EStaleQuestionButton(t *testing.T) {
 		})
 	}
 
-	// A button sent before questions had ids changes nothing either.
-	if reply := h.tap(notify.Message{Options: []notify.Option{{Label: "OK", Data: "ans|t|" + id + "|ok"}}}, "OK"); !strings.Contains(reply, "older message") {
-		t.Errorf("legacy button: reply %q", reply)
+	before := h.show(id)
+	retired := []struct {
+		name, data string
+	}{
+		{"retired plan", "plan|r1|go"},
+		{"answer without question ID", "ans|" + h.r.Name + "|" + id + "|ok"},
 	}
-	if b := h.show(id); b.Status != "blocked" {
-		t.Errorf("legacy button moved the bead: status %s", b.Status)
+	for _, c := range retired {
+		t.Run(c.name, func(t *testing.T) {
+			n := len(h.n.messages())
+			h.d.HandleReply(h.ctx, notify.Reply{Data: c.data})
+			if got := len(h.n.messages()) - n; got != 0 {
+				t.Errorf("got %d replies, want none", got)
+			}
+			b := h.show(id)
+			if b.Status != before.Status || !slices.Equal(b.Labels, before.Labels) {
+				t.Errorf("status %s, labels %v, want %s, %v", b.Status, b.Labels, before.Status, before.Labels)
+			}
+			st, _, err := pipeline.LoadState(b)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !reflect.DeepEqual(st.Question, rec2.Question) || st.Answer != "Keep v1 for now." {
+				t.Errorf("state changed: question %+v, answer %q", st.Question, st.Answer)
+			}
+		})
 	}
 
 	// Pressing Q2's own button answers Q2 as before.
