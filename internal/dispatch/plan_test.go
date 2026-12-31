@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
 	"testing"
@@ -132,6 +133,47 @@ func TestE2EApplyFilesIntoBacklog(t *testing.T) {
 	}
 	if out, err := ReadyBeads(h.ctx, h.r); err != nil || !strings.Contains(out, ids["New A"]) || strings.Contains(out, old) {
 		t.Errorf("ready beads: %q, %v", out, err)
+	}
+}
+
+func TestE2EReadyBeads(t *testing.T) {
+	h := newHarness(t, 0, false)
+	create := func(title, status string, labels ...string) string {
+		t.Helper()
+		id, err := h.bd.Create(h.ctx, "eric", title, "task", "2", "why", nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := h.bd.Update(h.ctx, id, "eric", beads.Update{Status: status, Add: append(labels, beads.Ready)}); err != nil {
+			t.Fatal(err)
+		}
+		return id
+	}
+	create("Set aside", beads.StatusOpen, beadtype.SetAside)
+	create("Set aside for later", beads.StatusDeferred, beadtype.SetAside)
+	create("Drop requested", beads.StatusOpen, beadtype.DropRequested)
+	if out, err := ReadyBeads(h.ctx, h.r); err != nil || out != "" {
+		t.Fatalf("ReadyBeads with none eligible = %q, %v, want an empty string", out, err)
+	}
+
+	want := [][]string{
+		{create("Eligible now", beads.StatusOpen, beadtype.RiskLabel("deletes-data")), "Eligible now", "deletes data"},
+		{create("Eligible later", beads.StatusDeferred), "Eligible later", "-"},
+	}
+	out, err := ReadyBeads(h.ctx, h.r)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got [][]string
+	for _, line := range strings.Split(out, "\n") {
+		if row, ok := strings.CutPrefix(line, "  "); ok {
+			got = append(got, regexp.MustCompile(` {2,}`).Split(row, -1))
+		}
+	}
+	slices.SortFunc(got, slices.Compare)
+	slices.SortFunc(want, slices.Compare)
+	if !slices.EqualFunc(got, want, slices.Equal) {
+		t.Errorf("ReadyBeads rows = %q, want %q", got, want)
 	}
 }
 

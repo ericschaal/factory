@@ -68,6 +68,7 @@ func TestShapedUnrefined(t *testing.T) {
 		{"queued, refined", beadtype.Bead{Status: "open", Labels: []string{beadtype.Ready, Refined, beadtype.StageImplement}}, false, false},
 		{"not ready", beadtype.Bead{Status: "open"}, false, false},
 		{"later", beadtype.Bead{Status: "deferred", Labels: []string{beadtype.Ready}}, false, false},
+		{"later, refined", beadtype.Bead{Status: "deferred", Labels: []string{beadtype.Ready, Refined}}, false, false},
 		{"set aside", beadtype.Bead{Status: "open", Labels: []string{beadtype.Ready, beadtype.SetAside}}, false, false},
 		{"taken", beadtype.Bead{Status: "open", Assignee: "x", Labels: []string{beadtype.Ready}}, false, false},
 		{"epic", beadtype.Bead{Status: "open", Type: "epic", Labels: []string{beadtype.Ready}}, false, false},
@@ -78,6 +79,42 @@ func TestShapedUnrefined(t *testing.T) {
 			}
 			if got := Unrefined(&c.b); got != c.unrefined {
 				t.Errorf("Unrefined = %v, want %v", got, c.unrefined)
+			}
+		})
+	}
+}
+
+func TestReadyInBacklog(t *testing.T) {
+	ready := func(status string, labels ...string) beadtype.Bead {
+		return beadtype.Bead{Type: "task", Status: status, Labels: append([]string{beadtype.Ready}, labels...)}
+	}
+	for _, c := range []struct {
+		name string
+		b    beadtype.Bead
+		want bool
+	}{
+		{"open", ready(beadtype.StatusOpen), true},
+		{"open, refined", ready(beadtype.StatusOpen, Refined), true},
+		{"deferred", ready(beadtype.StatusDeferred), true},
+		{"deferred, refined", ready(beadtype.StatusDeferred, Refined), true},
+		{"in progress", ready(beadtype.StatusInProgress), false},
+		{"blocked", ready(beadtype.StatusBlocked), false},
+		{"closed", ready(beadtype.StatusClosed), false},
+		{"open, not ready", beadtype.Bead{Type: "task", Status: beadtype.StatusOpen}, false},
+		{"deferred, not ready", beadtype.Bead{Type: "task", Status: beadtype.StatusDeferred}, false},
+		{"queued", ready(beadtype.StatusOpen, beadtype.StageImplement), false},
+		{"taken", beadtype.Bead{Type: "task", Status: beadtype.StatusOpen, Assignee: "x", Labels: []string{beadtype.Ready}}, false},
+		{"epic", beadtype.Bead{Type: "epic", Status: beadtype.StatusOpen, Labels: []string{beadtype.Ready}}, false},
+		{"pending plan edit", ready(beadtype.StatusOpen, PlanEditPending), false},
+		{"set aside", ready(beadtype.StatusOpen, beadtype.SetAside), false},
+		{"deferred, set aside", ready(beadtype.StatusDeferred, beadtype.SetAside), false},
+		{"needs the lead", ready(beadtype.StatusOpen, beadtype.NeedsHuman), false},
+		{"drop requested", ready(beadtype.StatusOpen, beadtype.DropRequested), false},
+		{"with the planner", ready(beadtype.StatusOpen, beadtype.Replan), false},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			if got := ReadyInBacklog(&c.b); got != c.want {
+				t.Errorf("ReadyInBacklog = %v, want %v", got, c.want)
 			}
 		})
 	}
