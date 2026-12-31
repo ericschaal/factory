@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"slices"
-	"strings"
 	"time"
 
 	"github.com/ericschaal/factory/internal/agent"
@@ -50,13 +49,9 @@ func RequestReplan(ctx context.Context, r *Repo, id, seen string, answers []pipe
 	if err != nil {
 		return "", err
 	}
-	// Nothing new after a failed replan sends the kept answers again.
-	retry := len(answers) == 0 && strings.TrimSpace(note) == "" && s.ReplanFailed != "" && s.Answer != ""
-	var send pipeline.Send
-	if !retry {
-		if send, err = pipeline.PlanSend(s.Planning, answers, note, s.PlanRounds); err != nil {
-			return "", err
-		}
+	send, err := pipeline.PlanSend(s, answers, note)
+	if err != nil {
+		return "", err
 	}
 	switch send.Then {
 	case contract.ThenClose:
@@ -82,7 +77,7 @@ func RequestReplan(ctx context.Context, r *Repo, id, seen string, answers []pipe
 		return "", err
 	}
 	switch {
-	case retry:
+	case send.Retry:
 		text = "Sent the planner the same answers again."
 	case text == "":
 		text = "Sent to the planner, to plan it."
