@@ -2,6 +2,7 @@ package pipeline
 
 import (
 	"encoding/json"
+	"fmt"
 	"maps"
 	"slices"
 	"strings"
@@ -9,6 +10,7 @@ import (
 	"time"
 
 	"github.com/ericschaal/factory/internal/beads/beadtype"
+	"github.com/ericschaal/factory/internal/contract"
 	"github.com/ericschaal/factory/internal/runrec"
 )
 
@@ -248,5 +250,109 @@ func TestWorkPaths(t *testing.T) {
 				t.Errorf("paths disabled, held %v", held)
 			}
 		})
+	}
+}
+
+func TestPickStarts(t *testing.T) {
+	build := func(id string, paths ...string) Candidate {
+		b := bead(id, beadtype.StageImplement, "area:"+id)
+		raw, err := json.Marshal(State{V: StateVersion, WritePaths: paths})
+		if err != nil {
+			t.Fatal(err)
+		}
+		b.Metadata = map[string]json.RawMessage{beadtype.MetaKey: raw}
+		return Candidate{Bead: b, Start: Start{Mode: contract.ModeNew}}
+	}
+	// a, b and d write x.go; c writes y.go, which work in flight holds.
+	a, b, c, d := build("a", "x.go"), build("b", "x.go"), build("c", "y.go"), build("d", "x.go")
+	e, f, g := build("e"), build("f"), build("g")
+	review := Candidate{Bead: bead("r", beadtype.StageReview, "area:r"), Start: Start{Mode: contract.ModeReview}}
+	changes := Candidate{Bead: bead("s", beadtype.StageChanges, "area:s"), Start: Start{Mode: contract.ModeChanges}}
+	held := map[string]string{"path:y.go": "held"}
+	type want struct {
+		picks []string
+		turn  SlotTurn
+	}
+	for _, tc := range []struct {
+		name      string
+		cands     []Candidate
+		unready   []string
+		slots     Slots
+		due, room bool
+		last      SlotTurn
+		areas     want  // path scheduling off
+		paths     *want // path scheduling on; nil when the same as off
+		overlaps  []string
+	}{
+		{name: "unmet dependencies wait", cands: []Candidate{e, f, g}, unready: []string{"e", "g"}, slots: Slots{Global: 3, Repo: 3},
+			areas: want{picks: []string{"f"}}},
+		{name: "nothing ready", cands: []Candidate{e, review}, unready: []string{"e", "r"}, slots: Slots{Global: 3, Repo: 3}},
+		{name: "global cap", cands: []Candidate{e, f, g}, slots: Slots{Global: 1, Repo: 3},
+			areas: want{picks: []string{"e"}}},
+		{name: "repo cap", cands: []Candidate{e, f, g}, slots: Slots{Global: 3, Repo: 2},
+			areas: want{picks: []string{"e", "f"}}},
+		{name: "global cap reached", cands: []Candidate{e, review}, slots: Slots{Global: 0, Repo: 3}},
+		{name: "repo cap reached", cands: []Candidate{e, review}, slots: Slots{Global: 3, Repo: 0}},
+		{name: "an unready bead leaves its slot to the next", cands: []Candidate{e, f, g}, unready: []string{"e"}, slots: Slots{Global: 2, Repo: 2},
+			areas: want{picks: []string{"f", "g"}}},
+
+		{name: "overlaps follow the area picks in both modes", cands: []Candidate{d, c, b, a}, slots: Slots{Global: 4, Repo: 4},
+			areas: want{picks: []string{"a", "b", "c", "d"}}, paths: &want{picks: []string{"a"}},
+			overlaps: []string{"b path:x.go a", "c path:y.go held", "d path:x.go a"}},
+		{name: "a build the round displaces from the area picks reports no overlap", cands: []Candidate{d, c, b, a}, slots: Slots{Global: 4, Repo: 4},
+			due: true, room: true, last: TurnBuild,
+			areas: want{picks: []string{"a", "b", "c"}, turn: TurnRefine}, paths: &want{picks: []string{"a"}},
+			overlaps: []string{"b path:x.go a", "c path:y.go held"}},
+		{name: "the last slot is contested only where a build would take it", cands: []Candidate{a, b}, slots: Slots{Global: 2, Repo: 2},
+			due: true, room: true, last: TurnBuild,
+			areas: want{picks: []string{"a"}, turn: TurnRefine}, paths: &want{picks: []string{"a"}}},
+		{name: "an unready holder reserves nothing", cands: []Candidate{a, b}, unready: []string{"a"}, slots: Slots{Global: 2, Repo: 2},
+			areas: want{picks: []string{"b"}}},
+
+		{name: "last slot, no round due", cands: []Candidate{e, f}, slots: Slots{Global: 1, Repo: 1}, room: true, last: TurnBuild,
+			areas: want{picks: []string{"e"}}},
+		{name: "last slot, a due round with no room", cands: []Candidate{e, f}, slots: Slots{Global: 1, Repo: 1}, due: true, last: TurnBuild,
+			areas: want{picks: []string{"e"}}},
+		{name: "last slot, neither took a turn yet", cands: []Candidate{e, f}, slots: Slots{Global: 1, Repo: 1}, due: true, room: true,
+			areas: want{picks: []string{"e"}, turn: TurnBuild}},
+		{name: "last slot, the round went last", cands: []Candidate{e, f}, slots: Slots{Global: 1, Repo: 1}, due: true, room: true, last: TurnRefine,
+			areas: want{picks: []string{"e"}, turn: TurnBuild}},
+		{name: "last slot, a build went last", cands: []Candidate{e, f}, slots: Slots{Global: 1, Repo: 1}, due: true, room: true, last: TurnBuild,
+			areas: want{turn: TurnRefine}},
+		{name: "last slot, a review keeps it", cands: []Candidate{e, review}, slots: Slots{Global: 1, Repo: 1}, due: true, room: true, last: TurnBuild,
+			areas: want{picks: []string{"r"}}},
+		{name: "last slot, changes keep it", cands: []Candidate{e, changes}, slots: Slots{Global: 1, Repo: 1}, due: true, room: true, last: TurnBuild,
+			areas: want{picks: []string{"s"}}},
+		{name: "open PRs keep their slots on the round's turn", cands: []Candidate{e, changes, review}, slots: Slots{Global: 3, Repo: 3}, due: true, room: true, last: TurnBuild,
+			areas: want{picks: []string{"r", "s"}, turn: TurnRefine}},
+		{name: "the dependency check decides whether the slot is contested", cands: []Candidate{e}, unready: []string{"e"}, slots: Slots{Global: 1, Repo: 1}, due: true, room: true, last: TurnRefine},
+	} {
+		ready := map[string]bool{}
+		for _, c := range tc.cands {
+			ready[c.Bead.ID] = !slices.Contains(tc.unready, c.Bead.ID)
+		}
+		for _, paths := range []bool{false, true} {
+			w := tc.areas
+			if paths && tc.paths != nil {
+				w = *tc.paths
+			}
+			t.Run(fmt.Sprintf("%s/paths=%v", tc.name, paths), func(t *testing.T) {
+				got := PickStarts(Tick{Candidates: tc.cands, Ready: ready, Held: held, Slots: tc.slots,
+					RefineDue: tc.due, RefineRoom: tc.room, LastTurn: tc.last, Paths: paths})
+				var picks, overlaps []string
+				for _, p := range got.Picks {
+					picks = append(picks, p.Bead.ID)
+				}
+				for _, o := range got.Overlaps {
+					overlaps = append(overlaps, o.Bead.ID+" "+o.Resource+" "+o.Holder)
+				}
+				if !slices.Equal(picks, w.picks) || got.Turn != w.turn {
+					t.Errorf("picks %v, turn %q; want %v, turn %q", picks, got.Turn, w.picks, w.turn)
+				}
+				if !slices.Equal(overlaps, tc.overlaps) {
+					t.Errorf("overlaps %v, want %v", overlaps, tc.overlaps)
+				}
+			})
+		}
 	}
 }
