@@ -89,6 +89,31 @@ func RestartFor(v View) RestartChecks {
 	return RestartChecks{Head: v.PR.HeadRefOid, Method: m}
 }
 
+type RestartFailureAction int
+
+const (
+	RestartRetry RestartFailureAction = iota
+	RestartRetryAndNotify
+	RestartToAuthor
+	RestartCountAsUsed
+)
+
+// AfterRestartFailure decides what follows a failed attempt to start CI.
+// A refusal in the merge line must count so that a stalled PR cannot
+// hold up the line indefinitely without the lead hearing about it.
+func AfterRestartFailure(method string, mergeLine, conflict, noAnswer bool) RestartFailureAction {
+	switch {
+	case mergeLine && noAnswer:
+		return RestartRetry
+	case method == RestartUpdate && conflict:
+		return RestartToAuthor
+	case mergeLine:
+		return RestartCountAsUsed
+	default:
+		return RestartRetryAndNotify
+	}
+}
+
 // waitChecks decides for a merge-line PR whose CI is pending: it waits, until
 // nothing has been running for NoChecksAfter since the latest of the head's
 // commit, a CI restart and the lead's answer (Merges.Since). Then CI is

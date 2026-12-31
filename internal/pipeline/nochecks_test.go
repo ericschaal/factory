@@ -137,6 +137,30 @@ func TestRestartCI(t *testing.T) {
 	}
 }
 
+func TestAfterRestartFailure(t *testing.T) {
+	for _, tc := range []struct {
+		method             string
+		conflict, noAnswer bool
+		ci, merge          RestartFailureAction
+	}{
+		{RestartUpdate, false, false, RestartRetryAndNotify, RestartCountAsUsed},
+		{RestartUpdate, false, true, RestartRetryAndNotify, RestartRetry},
+		{RestartUpdate, true, false, RestartToAuthor, RestartToAuthor},
+		{RestartUpdate, true, true, RestartToAuthor, RestartRetry},
+		{RestartEmptyCommit, false, false, RestartRetryAndNotify, RestartCountAsUsed},
+		{RestartEmptyCommit, false, true, RestartRetryAndNotify, RestartRetry},
+		{RestartEmptyCommit, true, false, RestartRetryAndNotify, RestartCountAsUsed},
+		{RestartEmptyCommit, true, true, RestartRetryAndNotify, RestartRetry},
+	} {
+		if got := AfterRestartFailure(tc.method, false, tc.conflict, tc.noAnswer); got != tc.ci {
+			t.Errorf("CI %s conflict=%v noAnswer=%v: got %v, want %v", tc.method, tc.conflict, tc.noAnswer, got, tc.ci)
+		}
+		if got := AfterRestartFailure(tc.method, true, tc.conflict, tc.noAnswer); got != tc.merge {
+			t.Errorf("merge %s conflict=%v noAnswer=%v: got %v, want %v", tc.method, tc.conflict, tc.noAnswer, got, tc.merge)
+		}
+	}
+}
+
 // restart is the dispatcher's record of a CI restart at minute m that left
 // the PR at head.
 func restart(m int, head string) Event {

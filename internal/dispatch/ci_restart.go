@@ -15,25 +15,23 @@ import (
 )
 
 // noChecks restarts CI on a PR head whose checks stalled, or tells the lead.
-// When pipeline.RestartCI says so, it updates the branch from the base or
-// adds an empty commit (the new head starts CI) and records the restart; an
-// update conflict sends the bead to its author. A restart that failed records
-// nothing, so the next tick tries it again. Otherwise the lead hears of it
-// once per head: the bead keeps waiting, and a push starts CI again.
+// pipeline.AfterRestartFailure decides how to handle a failed restart.
 func (d *Dispatcher) noChecks(ctx context.Context, r *Repo, v pipeline.View) {
 	b, head := v.Bead, v.PR.HeadRefOid
 	if pipeline.RestartCI(v) {
 		a := pipeline.RestartFor(v)
 		newHead, err := doRestart(ctx, r, v, a)
-		switch {
-		case err == nil:
+		if err == nil {
 			d.restarted(ctx, r, v, a, newHead)
 			return
-		case a.Method == pipeline.RestartUpdate && isConflict(err):
+		}
+		switch pipeline.AfterRestartFailure(a.Method, false, isConflict(err), github.Transient(err)) {
+		case pipeline.RestartToAuthor:
 			d.updateConflicts(ctx, r, v)
 			return
+		case pipeline.RestartRetryAndNotify:
+			d.logf("%s %s: %s to restart CI, trying again next tick: %v", r.Name, b.ID, a.Method, err)
 		}
-		d.logf("%s %s: %s to restart CI, trying again next tick: %v", r.Name, b.ID, a.Method, err)
 	}
 	d.noticeOnce(ctx, r,
 		events.Event{Bead: b.ID, Title: b.Title, Event: events.CINone, Detail: "no checks at " + head, Link: v.PR.URL},
@@ -55,14 +53,14 @@ func doRestart(ctx context.Context, r *Repo, v pipeline.View, a pipeline.Restart
 	}
 }
 
-// restartChecks restarts CI on a merge-line PR whose checks stopped
-// reporting, as pipeline.waitChecks decided: it updates the branch from the
-// base or adds an empty commit on top of Head, then records the restart at the
-// head the PR has after it, so the restart counts there. A restart GitHub
-// refused counts too, at the old head, so the next deadline asks the lead
-// instead of trying again; no answer from GitHub records nothing, and an
-// update conflict sends the bead to its author.
+// restartChecks restarts CI on a merge-line PR whose checks stalled.
+// pipeline.AfterRestartFailure decides how to handle a failed restart.
 func (d *Dispatcher) restartChecks(ctx context.Context, r *Repo, v pipeline.View, a pipeline.RestartChecks) {
+	head, err := doRestart(ctx, r, v, a)
+	if err == nil {
+		d.restarted(ctx, r, v, a, head)
+		return
+	}
 	b := v.Bead
 	what := "update branch"
 	failHandoff := "updating the branch from " + r.Branch()
@@ -70,20 +68,15 @@ func (d *Dispatcher) restartChecks(ctx context.Context, r *Repo, v pipeline.View
 		what = "empty commit"
 		failHandoff = "adding an empty commit"
 	}
-	head, err := doRestart(ctx, r, v, a)
-	switch {
-	case err != nil && github.Transient(err):
+	switch pipeline.AfterRestartFailure(a.Method, true, isConflict(err), github.Transient(err)) {
+	case pipeline.RestartRetry:
 		d.logf("%s %s: %s to restart CI: no answer from GitHub, trying again next tick: %v", r.Name, b.ID, what, err)
-		return
-	case err != nil && a.Method == pipeline.RestartUpdate && isConflict(err):
+	case pipeline.RestartToAuthor:
 		d.updateConflicts(ctx, r, v)
-		return
-	case err != nil:
+	case pipeline.RestartCountAsUsed:
 		d.logf("%s %s: %s to restart CI: %v", r.Name, b.ID, what, err)
 		d.recordRestart(ctx, r, v, a.Head, "no check running at "+a.Head+"; "+failHandoff+" to start CI failed: "+pipeline.OneLine(err.Error(), 300))
-		return
 	}
-	d.restarted(ctx, r, v, a, head)
 }
 
 // restarted logs and records a CI restart at the head the PR has after it
