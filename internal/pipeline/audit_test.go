@@ -52,6 +52,35 @@ func TestReadLastAudit(t *testing.T) {
 	}
 }
 
+func TestAuditNowShouldList(t *testing.T) {
+	now := time.Date(2026, 12, 1, 12, 0, 0, 0, time.UTC)
+	for _, c := range []struct {
+		name           string
+		merges         int
+		forced         bool
+		failedRecently bool
+		want           bool
+	}{
+		{"forced below threshold", AuditMerges - 1, true, false, true},
+		{"below threshold", AuditMerges - 1, false, false, false},
+		{"at threshold", AuditMerges, false, false, true},
+		{"above threshold", AuditMerges + 1, false, false, true},
+		{"waiting after failure", AuditMerges, false, true, false},
+		{"forced while waiting after failure", AuditMerges, true, true, false},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			n := AuditNow{Fetched: true, FreeSlot: true, Forced: c.forced, Now: now}
+			n.Last.Merged = make([]string, c.merges)
+			if c.failedRecently {
+				n.Last.Started = now.Add(-AuditRetry + time.Minute)
+			}
+			if got := n.ShouldList(); got != c.want {
+				t.Errorf("ShouldList = %v, want %v", got, c.want)
+			}
+		})
+	}
+}
+
 func TestAuditDue(t *testing.T) {
 	now := time.Date(2026, 12, 1, 12, 0, 0, 0, time.UTC)
 	many := func(n int, prefix string) []string {
