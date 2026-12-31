@@ -4,9 +4,11 @@ import (
 	"context"
 	"io"
 	"maps"
+	"os"
 	"path/filepath"
 	"slices"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -461,5 +463,137 @@ func TestProbeAfterRestart(t *testing.T) {
 				t.Errorf("workspaces left after the probe: %v", left)
 			}
 		})
+	}
+}
+
+// unwritableLog makes every write to r's journal fail, and returns the line
+// that warns of a lost event of that kind.
+func unwritableLog(t *testing.T, r *Repo) (warning func(event string) string) {
+	t.Helper()
+	path := events.Path(r.Path)
+	if err := os.MkdirAll(path, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	return func(event string) string {
+		return r.Name + ": record " + event + ": open " + path + ": " + syscall.EISDIR.Error() + "\n"
+	}
+}
+
+// A limit change that one repo's journal cannot take warns of it, once per
+// scope, and still takes effect and reaches the next repo's journal.
+func TestLimitEventWriteFailures(t *testing.T) {
+	t.Parallel()
+	now := time.Date(2026, 12, 3, 16, 0, 0, 0, time.UTC)
+	until := now.Add(time.Hour)
+	const model = "agy:claude-opus-5-5-high"
+	held := map[string]config.Limit{"agy:one": {Until: until, Model: model}}
+	expired := map[string]config.Limit{"agy:one": {Until: now.Add(-time.Minute)}, "agy:two": {Until: now.Add(-time.Minute)}}
+	for _, c := range []struct {
+		name       string
+		before     map[string]config.Limit
+		act        func(d *Dispatcher, snapshot *config.Control)
+		event      string
+		details    []string
+		wantLimits []string
+		wantWake   bool
+	}{
+		{
+			name: "pause",
+			act: func(d *Dispatcher, _ *config.Control) {
+				d.pauseForLimit(model, &agentrun.LimitError{Reset: until, Quotas: []agentrun.Quota{
+					{Name: "one", Models: []string{"claude-opus-5-5"}}, {Name: "two", Models: []string{"claude-opus-5-5"}}}})
+			},
+			event:      events.FactoryPaused,
+			details:    []string{"agy:one usage limit until " + until.Local().Format("15:04"), "agy:two usage limit until " + until.Local().Format("15:04")},
+			wantLimits: []string{"agy:one", "agy:two"},
+		},
+		{
+			name:    "scheduled reset",
+			before:  expired,
+			act:     func(d *Dispatcher, snapshot *config.Control) { d.resumeAfterLimit(t.Context(), snapshot) },
+			event:   events.FactoryResumed,
+			details: []string{"agy:one usage limit reset", "agy:two usage limit reset"},
+		},
+		{
+			name:   "early reset",
+			before: held,
+			act: func(d *Dispatcher, snapshot *config.Control) {
+				d.probeLimits(t.Context(), snapshot)
+				d.probeWG.Wait()
+			},
+			event:    events.FactoryResumed,
+			details:  []string{"agy:one usage limit lifted early"},
+			wantWake: true,
+		},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			bad, good := NewRepo(filepath.Join(t.TempDir(), "bad"), nil), NewRepo(filepath.Join(t.TempDir(), "good"), nil)
+			warning := unwritableLog(t, bad)
+			out := &lockedBuffer{}
+			fb := &fakeBackend{probe: func(context.Context, string) error { return nil }}
+			d := New(&config.Global{}, []*Repo{bad, good}, map[string]agent.Backend{"agy": fb}, nil, out)
+			d.Control = config.ControlFile(filepath.Join(t.TempDir(), "state.json"))
+			d.Workspace = newFakeWorkspace(t.TempDir())
+			d.SetNow(func() time.Time { return now })
+			snapshot, err := d.Control.Update(func(ctl *config.Control) { ctl.Limits = maps.Clone(c.before) })
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			c.act(d, snapshot)
+
+			if got, want := strings.Count(out.String(), warning(c.event)), len(c.details); got != want {
+				t.Errorf("%d warnings %q, want %d; output:\n%s", got, warning(c.event), want, out)
+			}
+			ctl, err := d.Control.Load()
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := slices.Sorted(maps.Keys(ctl.Limits)); !slices.Equal(got, c.wantLimits) {
+				t.Errorf("limits on %v, want %v", got, c.wantLimits)
+			}
+			if got := len(d.tickNow) == 1; got != c.wantWake {
+				t.Errorf("dispatcher woken: %v, want %v", got, c.wantWake)
+			}
+			evs, err := good.Log.Read()
+			if err != nil {
+				t.Fatal(err)
+			}
+			var details []string
+			for _, e := range evs {
+				if e.Event == c.event {
+					details = append(details, e.Detail)
+				}
+			}
+			if !slices.Equal(details, c.details) {
+				t.Errorf("writable journal's %s events %q, want %q", c.event, details, c.details)
+			}
+		})
+	}
+}
+
+// Not parallel: it captures os.Stderr.
+func TestRecordSessionLimitEventWriteFailure(t *testing.T) {
+	now := time.Date(2026, 12, 3, 12, 0, 0, 0, time.UTC)
+	until := now.Add(time.Hour)
+	r := NewRepo(filepath.Join(t.TempDir(), "demo"), nil)
+	warning := unwritableLog(t, r)
+	control := config.ControlFile(filepath.Join(t.TempDir(), "state.json"))
+	printed := captureStderr(t)
+
+	res := agentrun.Result{Err: &agentrun.LimitError{At: now, Reset: until}}
+	if err := RecordSessionLimit(control, r, "codex:m", res, now); err != nil {
+		t.Errorf("RecordSessionLimit = %v, want no error", err)
+	}
+
+	if got, want := printed(), warning(events.FactoryPaused); got != want {
+		t.Errorf("stderr %q, want %q", got, want)
+	}
+	c, err := control.Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !c.Limits["codex"].Until.Equal(until) {
+		t.Errorf("limits %v, want codex's until %v", c.Limits, until)
 	}
 }

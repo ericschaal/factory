@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"slices"
 	"strings"
 	"time"
@@ -52,11 +53,11 @@ func (d *Dispatcher) queuePolicy() pipeline.QueuePolicy {
 // it: first those the lead asked to queue (pipeline.Requested), at once and
 // with no turn taken; then, on a tick that queued none of those, the rest
 // (pipeline.AutoQueue) while it has room, keeping the queue's turns for the
-// next tick. A bead that falls short of the bar is logged once a day and
-// left for refinement or the lead, and takes no turn (each candidate is
-// read in full to check it). A failed join ends this tick's turns, so its
-// level is not charged for it. Without the turns, nothing joins this tick;
-// starts do not need them.
+// next tick. A bead that falls short of the bar is logged once a day (each
+// tick while the event log cannot be written) and left for refinement or the
+// lead, and takes no turn (each candidate is read in full to check it). A
+// failed join ends this tick's turns, so its level is not charged for it.
+// Without the turns, nothing joins this tick; starts do not need them.
 func (d *Dispatcher) autoQueue(ctx context.Context, r *Repo, notClosed []beads.Bead) {
 	var cands []beads.Bead
 	for i := range notClosed {
@@ -71,7 +72,10 @@ func (d *Dispatcher) autoQueue(ctx context.Context, r *Repo, notClosed []beads.B
 		}
 		if err != nil {
 			day := d.Now().Format("2006-01-02")
-			if first, _ := r.Log.Once(events.Event{Bead: b.ID, Event: events.QueueRefused, Detail: err.Error() + " (" + day + ")"}); first {
+			first, logErr := r.Log.Once(events.Event{Bead: b.ID, Event: events.QueueRefused, Detail: err.Error() + " (" + day + ")"})
+			if logErr != nil {
+				d.logf("%s %s: %v; record %s: %v", r.Name, b.ID, err, events.QueueRefused, logErr)
+			} else if first {
 				d.logf("%s %s: %v", r.Name, b.ID, err)
 			}
 			continue
@@ -80,7 +84,7 @@ func (d *Dispatcher) autoQueue(ctx context.Context, r *Repo, notClosed []beads.B
 	}
 	requested := false
 	for _, id := range pipeline.Requested(cands) {
-		out, err := queueBead(ctx, r, id, d.Now(), "shaped, and the lead had queued it: it joined the queue")
+		out, err := d.queueBead(ctx, r, id, d.Now(), "shaped, and the lead had queued it: it joined the queue")
 		if err != nil {
 			d.logf("%s %s: %v", r.Name, id, err)
 		}
@@ -99,7 +103,7 @@ func (d *Dispatcher) autoQueue(ctx context.Context, r *Repo, notClosed []beads.B
 	}
 	taken := turns
 	for _, t := range pipeline.AutoQueue(cands, d.queuePolicy(), turns) {
-		out, err := queueBead(ctx, r, t.ID, d.Now(), "shaped, with no risk: it joined the queue")
+		out, err := d.queueBead(ctx, r, t.ID, d.Now(), "shaped, with no risk: it joined the queue")
 		if err != nil {
 			d.logf("%s %s: %v", r.Name, t.ID, err)
 		}
@@ -171,10 +175,11 @@ func requestQueue(ctx context.Context, r *Repo, b *beads.Bead, s pipeline.State)
 	return fmt.Sprintf("%s goes to be shaped: %s.\nIt joins the queue once refinement has shaped it; a risk it names waits for your Approve.", b.ID, b.Title), nil
 }
 
-// Approve is the lead's yes to the risks shaped bead id names: they are
-// marked approved, and the bead then joins the queue on its fair-share
-// turn, like a bead that names none (pipeline.Queueable). seen is the bead's
-// content as the lead saw it, as for Queue; "" skips that check.
+// Approve is the lead's yes to the risks shaped bead id names
+// (pipeline.DecideApprove): they are marked approved, and the bead then
+// joins the queue on its fair-share turn, like a bead that names none
+// (pipeline.Queueable). seen is the bead's content as the lead saw it, as
+// for Queue; "" skips that check.
 func Approve(ctx context.Context, r *Repo, id, seen string) (string, error) {
 	unlock, err := r.lockBacklog(ctx) // from the read through the guarded write
 	if err != nil {
@@ -188,19 +193,9 @@ func Approve(ctx context.Context, r *Repo, id, seen string) (string, error) {
 	if seen != "" && pipeline.Hash(b) != seen {
 		return "", fmt.Errorf("%s: %w; nothing was written, look again", id, pipeline.ErrStale)
 	}
-	risks := beadtype.Unapproved(b.Labels)
-	switch {
-	case pipeline.Unrefined(b):
-		return "", fmt.Errorf("%s has nothing to approve: refinement has not checked it yet; it shows in Needs you once it has", id)
-	case b.Stage() != "":
-		return "", fmt.Errorf("%s has nothing to approve: it is queued already", id)
-	case !pipeline.Shaped(b):
-		return "", fmt.Errorf("%s has nothing to approve: it is not ready, or it waits on someone", id)
-	case len(risks) == 0:
-		return "", fmt.Errorf("%s has no risk left to approve", id)
-	}
-	if _, err := pipeline.QueueStage(b); err != nil {
-		return "", fmt.Errorf("%s cannot be approved: %w", id, err)
+	risks, err := pipeline.DecideApprove(b)
+	if err != nil {
+		return "", fmt.Errorf("%s %w", id, err)
 	}
 	s, err := r.state(ctx, b)
 	if err != nil {
@@ -226,7 +221,7 @@ func Approve(ctx context.Context, r *Repo, id, seen string) (string, error) {
 // and the bar QueueStage checks): it takes its stage in
 // the same guarded write Queue makes, with no risk to allow, recorded with
 // handoff.
-func queueBead(ctx context.Context, r *Repo, id string, now time.Time, handoff string) (string, error) {
+func (d *Dispatcher) queueBead(ctx context.Context, r *Repo, id string, now time.Time, handoff string) (string, error) {
 	unlock, err := r.lockBacklog(ctx) // from the read through the guarded write
 	if err != nil {
 		return "", err
@@ -245,7 +240,7 @@ func queueBead(ctx context.Context, r *Repo, id string, now time.Time, handoff s
 	}
 	// Past the stage nothing takes a stale covered mark off, and the tick's
 	// own removal may have failed: the cover is held against the brief here.
-	if lost, err := uncoverHeld(ctx, r, b, s); err != nil {
+	if lost, err := d.uncoverHeld(ctx, r, b, s); err != nil {
 		return "", fmt.Errorf("%s cannot join the queue: its covered risks: %w", id, err)
 	} else if len(lost) > 0 {
 		return "", nil
@@ -283,7 +278,9 @@ func giveStage(ctx context.Context, r *Repo, b *beads.Bead, s pipeline.State, ki
 		w.Mode, w.PR, w.Head = "adopt", pr.URL, pr.HeadRefOid
 		w.Handoff = "the lead queued it; adopted branch " + branch
 	}
-	if _, err := r.commit(ctx, id, actorDispatcher, s, &w, u, time.Now(), func(error) {}); errors.Is(err, beads.ErrGuard) {
+	if _, err := r.commit(ctx, id, actorDispatcher, s, &w, u, time.Now(), func(err error) {
+		slog.Warn("write queue record comment", "repo", r.Name, "bead", id, "error", err)
+	}); errors.Is(err, beads.ErrGuard) {
 		return "", fmt.Errorf("%s: %w; bead was not queued", id, pipeline.ErrStale)
 	} else if err != nil {
 		return "", err

@@ -47,7 +47,10 @@ func (d *Dispatcher) relevel(ctx context.Context, r *Repo, notClosed []beads.Bea
 			}
 			continue
 		}
-		_ = r.Log.Add(events.Event{Bead: b.ID, Title: b.Title, Event: events.BeadLeveled, Detail: fmt.Sprintf("P%d → P%d", b.Priority, p)})
+		d.recordBeadEvent(r, events.Event{
+			Bead: b.ID, Title: b.Title, Event: events.BeadLeveled,
+			Detail: fmt.Sprintf("P%d → P%d", b.Priority, p),
+		})
 		b.Priority = p
 	}
 	d.uncover(ctx, r, notClosed, brief)
@@ -103,7 +106,7 @@ func (d *Dispatcher) uncoverBead(ctx context.Context, r *Repo, id string) ([]str
 	if err != nil {
 		return nil, err
 	}
-	return uncoverHeld(ctx, r, cur, s)
+	return d.uncoverHeld(ctx, r, cur, s)
 }
 
 // uncoverHeld removes from b, read with its state s under the Backlog lock
@@ -111,7 +114,7 @@ func (d *Dispatcher) uncoverBead(ctx context.Context, r *Repo, id string) ([]str
 // backs (pipeline.StaleCovered), guarded on its status, logs the bead as
 // uncovered and returns the marks. The brief is read under the lock too, so
 // a spec written to the words the lead just saved is held against them.
-func uncoverHeld(ctx context.Context, r *Repo, b *beads.Bead, s pipeline.State) ([]string, error) {
+func (d *Dispatcher) uncoverHeld(ctx context.Context, r *Repo, b *beads.Bead, s pipeline.State) ([]string, error) {
 	if s.PlanEdit != nil || b.Has(pipeline.PlanEditPending) || len(beadtype.GoalCovered(b.Labels)) == 0 {
 		return nil, nil
 	}
@@ -130,6 +133,9 @@ func uncoverHeld(ctx context.Context, r *Repo, b *beads.Bead, s pipeline.State) 
 	risks := slices.DeleteFunc(beadtype.GoalCovered(b.Labels), func(risk string) bool {
 		return !slices.Contains(remove, beadtype.CoveredLabel(risk))
 	})
-	_ = r.Log.Add(events.Event{Bead: b.ID, Title: b.Title, Event: events.BeadUncovered, Detail: strings.Join(risks, ", ")})
+	d.recordBeadEvent(r, events.Event{
+		Bead: b.ID, Title: b.Title, Event: events.BeadUncovered,
+		Detail: strings.Join(risks, ", "),
+	})
 	return remove, nil
 }

@@ -145,3 +145,37 @@ func ReReviewFrom(reviewed, prBase string, changed, ancestor, mergedBase bool) s
 	}
 	return reviewed
 }
+
+// reviewDetailLimit caps a review.verdict event's detail so board history and
+// logs stay on one short line while leaving room beyond retroNoteLimit.
+const reviewDetailLimit = 300
+
+// ReviewVerdictDetail is the one-line detail for an events.ReviewVerdict
+// event. Merge and escalate verdicts name only the verdict and round; a
+// changes verdict adds every open item's kind before the items' problems so
+// the kinds survive both this cut and the retro's note clip.
+func ReviewVerdictDetail(rr contract.ReviewRecord) string {
+	base := fmt.Sprintf("%s (round %d)", rr.Verdict, rr.Round)
+	if rr.Verdict != contract.VerdictChanges || len(rr.Items) == 0 {
+		return base
+	}
+	var kinds, problems []string
+	for _, it := range rr.Items {
+		if k := strings.TrimSpace(it.Kind); k != "" && !slices.Contains(kinds, k) {
+			kinds = append(kinds, k)
+		}
+		if p := strings.TrimSpace(it.Problem); p != "" {
+			problems = append(problems, p)
+		}
+	}
+	switch {
+	case len(kinds) > 0 && len(problems) > 0:
+		return OneLine(fmt.Sprintf("%s: %s — %s", base, strings.Join(kinds, ", "), strings.Join(problems, "; ")), reviewDetailLimit)
+	case len(kinds) > 0:
+		return OneLine(fmt.Sprintf("%s: %s", base, strings.Join(kinds, ", ")), reviewDetailLimit)
+	case len(problems) > 0:
+		return OneLine(fmt.Sprintf("%s: %s", base, strings.Join(problems, "; ")), reviewDetailLimit)
+	default:
+		return base
+	}
+}

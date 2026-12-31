@@ -440,7 +440,8 @@ func (c *Client) Lint(ctx context.Context, id string) string {
 func (c *Client) KVGet(ctx context.Context, key string) (value string, found bool, err error) {
 	out, err := c.bd(ctx, "kv", "get", key, "--json")
 	var kv struct {
-		Found bool   `json:"found"`
+		Found *bool  `json:"found"`
+		Error string `json:"error"`
 		Value string `json:"value"`
 	}
 	if jerr := json.Unmarshal(out, &kv); jerr != nil {
@@ -449,7 +450,22 @@ func (c *Client) KVGet(ctx context.Context, key string) (value string, found boo
 		}
 		return "", false, err
 	}
-	return kv.Value, kv.Found, nil // bd exits 1 for a key not set
+	if err != nil {
+		if sh.Code(err) == 1 && kv.Found != nil && !*kv.Found && kv.Error == "" {
+			return "", false, nil
+		}
+		if kv.Error != "" && !strings.Contains(err.Error(), kv.Error) {
+			err = fmt.Errorf("%s: %w", kv.Error, err)
+		}
+		return "", false, err
+	}
+	if kv.Error != "" {
+		return "", false, fmt.Errorf("bd kv get %s: %s", key, kv.Error)
+	}
+	if kv.Found == nil {
+		return "", false, fmt.Errorf("bd kv get %s: missing found field", key)
+	}
+	return kv.Value, *kv.Found, nil
 }
 
 // KVSet keeps value under key.

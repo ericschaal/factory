@@ -255,7 +255,7 @@ func (d *Dispatcher) refineRound(ctx context.Context, r *Repo, clock func() time
 	var w roundWrites
 	var problem string
 	res, end, err := d.planningTurns(ctx, model, spec, func(raw []byte, session string) (bool, error) {
-		reportProblem(r, events.Event{Run: id, Link: logPath(r, id)}, raw, &problem)
+		reportProblem(d.logf, r, events.Event{Run: id, Link: logPath(r, id)}, raw, &problem)
 		out, err := schema.Decode[contract.Refine](raw)
 		if err != nil {
 			return false, err

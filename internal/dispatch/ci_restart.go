@@ -91,10 +91,15 @@ func (d *Dispatcher) restartChecks(ctx context.Context, r *Repo, v pipeline.View
 // back to the head before): pipeline.RestartCI reads the record so the
 // restart is not tried again at that head.
 func (d *Dispatcher) restarted(ctx context.Context, r *Repo, v pipeline.View, a pipeline.RestartChecks, newHead string) {
+	b := v.Bead
 	from, head := a.Head, newHead
 	if head == "" {
 		head = from
-		if pr, err := r.GH.PR(ctx, strconv.Itoa(v.PR.Number)); err == nil && pr.HeadRefOid != "" {
+		pr, err := r.GH.PR(ctx, strconv.Itoa(v.PR.Number))
+		switch {
+		case err != nil:
+			d.logf("%s %s: could not read the PR after %s to restart CI; using old head %s: %v", r.Name, b.ID, a.Method, from, err)
+		case pr.HeadRefOid != "":
 			head = pr.HeadRefOid
 		}
 	}
@@ -104,8 +109,7 @@ func (d *Dispatcher) restarted(ctx context.Context, r *Repo, v pipeline.View, a 
 		detail = "empty commit at " + from
 		handoff = "no check running at " + from + "; added an empty commit to start CI"
 	}
-	b := v.Bead
-	_ = r.Log.Add(events.Event{Bead: b.ID, Title: b.Title, Event: events.CIRestart, Detail: detail, Link: v.PR.URL})
+	d.recordBeadEvent(r, events.Event{Bead: b.ID, Title: b.Title, Event: events.CIRestart, Detail: detail, Link: v.PR.URL})
 	d.recordRestart(ctx, r, v, head, handoff)
 }
 
@@ -154,5 +158,5 @@ func (d *Dispatcher) rerun(ctx context.Context, r *Repo, v pipeline.View, a pipe
 			d.logf("%s %s: rerun %d: %v", r.Name, b.ID, id, err)
 		}
 	}
-	_ = r.Log.Add(events.Event{Bead: b.ID, Title: b.Title, Event: events.CIRerun, Detail: a.Kind + ": " + strings.Join(names, ", "), Link: v.PR.URL})
+	d.recordBeadEvent(r, events.Event{Bead: b.ID, Title: b.Title, Event: events.CIRerun, Detail: a.Kind + ": " + strings.Join(names, ", "), Link: v.PR.URL})
 }

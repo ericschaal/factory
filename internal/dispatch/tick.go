@@ -64,9 +64,10 @@ func (d *Dispatcher) tickRepo(ctx context.Context, r *Repo, ctrl *config.Control
 		return
 	}
 	open, blocked := pipeline.WithStatus(pending, beads.StatusOpen), pipeline.WithStatus(pending, beads.StatusBlocked)
-	fetched := r.fetch(ctx) == nil
+	fetchErr := r.fetch(ctx)
+	fetched := fetchErr == nil
 	if !fetched {
-		d.logf("%s: git fetch failed; PR checks and new runs wait for the next tick", r.Name)
+		d.logf("%s: git fetch failed; PR checks and new runs wait for the next tick: %v", r.Name, fetchErr)
 	}
 
 	// Work reservations: a live run's, and those with a PR in flight, including
@@ -98,7 +99,10 @@ func (d *Dispatcher) tickRepo(ctx context.Context, r *Repo, ctrl *config.Control
 	}
 	for _, v := range pipeline.Stuck(obs.merge, p, d.Now()) {
 		day := d.Now().Format("2006-01-02")
-		_, _ = r.Log.Once(events.Event{Bead: v.Bead.ID, Title: v.Bead.Title, Event: events.MergeStuck, Detail: "waiting since " + v.Approval.Since.Local().Format("Jan 2 15:04") + " (" + day + ")", Link: v.PR.URL})
+		d.recordBeadEventOnce(r, events.Event{
+			Bead: v.Bead.ID, Title: v.Bead.Title, Event: events.MergeStuck,
+			Detail: "waiting since " + v.Approval.Since.Local().Format("Jan 2 15:04") + " (" + day + ")", Link: v.PR.URL,
+		})
 	}
 	due := d.refineDue(ctx, r, ctrl, fetched)
 	var took pipeline.SlotTurn
@@ -200,9 +204,9 @@ func (d *Dispatcher) lastStartsOf(start string) map[string]time.Time {
 	return out
 }
 
-// startRuns starts what Schedule picks, unless the factory is paused, sharing
-// the free slots with a due refinement round (due) by TakeTurns, and
-// returns who took a slot both wanted. A candidate whose provider is at its
+// startRuns starts what pipeline.PickStarts picks, unless the factory is
+// paused, and returns who took a slot the due refinement round (due) and a
+// build both wanted. A candidate whose provider is at its
 // usage limit waits. Each start is decided again from its view with the
 // starts made since, so the runs started in one tick spread over a stage's
 // models too.
@@ -219,31 +223,17 @@ func (d *Dispatcher) startRuns(ctx context.Context, r *Repo, ctrl *config.Contro
 	for _, b := range ready {
 		isReady[b.ID] = true
 	}
-	var ok []pipeline.Candidate
-	for _, c := range cands {
-		if isReady[c.Bead.ID] { // dependencies met
-			ok = append(ok, c)
-		}
-	}
-	slots := d.freeSlots(r)
-	p := d.policy(r)
-	free, refine, room := min(slots.Global, slots.Repo), due != nil, due != nil && due.room
-	var turn pipeline.SlotTurn // TakeTurns reads it only for a due round
+	w := pipeline.Tick{Candidates: cands, Ready: isReady, Held: busy, Slots: d.freeSlots(r), Paths: d.Global().PathScheduling}
 	if due != nil {
-		turn = due.turn
+		w.RefineDue, w.RefineRoom, w.LastTurn = true, due.room, due.turn
 	}
-	picks, took := pipeline.TakeTurns(pipeline.Schedule(ok, busy, slots), free, refine, room, turn)
-	pathPicks, waits := pipeline.SchedulePaths(ok, busy, slots)
-	for _, c := range picks {
-		if w, exists := waits[c.Bead.ID]; exists {
-			_, _ = r.Log.Once(events.Event{Bead: c.Bead.ID, Title: c.Bead.Title,
-				Event: events.PathOverlap, Detail: fmt.Sprintf("%s held by %s", w.Resource, w.Holder)})
-		}
+	starts := pipeline.PickStarts(w)
+	for _, o := range starts.Overlaps {
+		d.recordBeadEventOnce(r, events.Event{Bead: o.Bead.ID, Title: o.Bead.Title,
+			Event: events.PathOverlap, Detail: fmt.Sprintf("%s held by %s", o.Resource, o.Holder)})
 	}
-	if d.Global().PathScheduling {
-		picks, took = pipeline.TakeTurns(pathPicks, free, refine, room, turn)
-	}
-	for _, c := range picks {
+	p := d.policy(r)
+	for _, c := range starts.Picks {
 		// The view's state, not the listed bead's: this tick may have
 		// written it since (fileFound).
 		v := views[c.Bead.ID]
@@ -254,7 +244,7 @@ func (d *Dispatcher) startRuns(ctx context.Context, r *Repo, ctrl *config.Contro
 		}
 		d.startRun(ctx, r, c.Bead, start, v.State)
 	}
-	return took
+	return starts.Turn.Settle(d.hasFreeSlot(r))
 }
 
 // act carries out one decision. Every action can be repeated safely: a tick
@@ -286,7 +276,7 @@ func (d *Dispatcher) act(ctx context.Context, r *Repo, v pipeline.View, a pipeli
 		}
 		if a.Event != "" {
 			ev.Event, ev.Detail = a.Event, a.Detail
-			_ = r.Log.Add(ev)
+			d.recordBeadEvent(r, ev)
 		}
 	case pipeline.Escalate:
 		u, outcome, err := actionUpdate(b, v.State, a)
@@ -368,15 +358,24 @@ func (d *Dispatcher) dispatcherRecord(v pipeline.View, mode, outcome, handoff st
 func (d *Dispatcher) noticeNewBeads(r *Repo, listed []beads.Bead) {
 	for _, b := range listed {
 		if b.CreatedAt.After(r.Log.First) && !b.Has(beads.DropRequested) && !r.Log.SeenEvent(b.ID, events.BeadFiled) {
-			_ = r.Log.Add(events.Event{Bead: b.ID, Title: b.Title, Event: events.BeadFiled, Detail: strings.Join(b.Labels, " ")})
+			d.recordBeadEvent(r, events.Event{
+				Bead: b.ID, Title: b.Title, Event: events.BeadFiled,
+				Detail: strings.Join(b.Labels, " "),
+			})
 		}
 	}
 }
 
 // noticePR logs pr.opened and branch.pushed once per PR and head.
 func (d *Dispatcher) noticePR(r *Repo, b *beads.Bead, pr *github.PR) {
-	_, _ = r.Log.Once(events.Event{Bead: b.ID, Title: b.Title, Event: events.PROpened, Detail: pr.Describe(), Link: pr.URL})
+	d.recordBeadEventOnce(r, events.Event{
+		Bead: b.ID, Title: b.Title, Event: events.PROpened,
+		Detail: pr.Describe(), Link: pr.URL,
+	})
 	if pr.State == github.PROpen {
-		_, _ = r.Log.Once(events.Event{Bead: b.ID, Title: b.Title, Event: events.BranchPushed, Detail: pr.HeadRefOid, Link: pr.URL})
+		d.recordBeadEventOnce(r, events.Event{
+			Bead: b.ID, Title: b.Title, Event: events.BranchPushed,
+			Detail: pr.HeadRefOid, Link: pr.URL,
+		})
 	}
 }

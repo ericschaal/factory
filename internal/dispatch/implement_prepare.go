@@ -154,7 +154,11 @@ func (d *Dispatcher) readyWorkspace(ctx context.Context, r *Repo, bead, branch, 
 	if err != nil {
 		return "", false, err
 	}
-	remoteHead, remoteErr := r.Git.Head(ctx, "refs/remotes/origin/"+branch)
+	ref := "refs/remotes/origin/" + branch
+	remoteHead, remoteHas, err := r.Git.LookupRef(ctx, ref)
+	if err != nil {
+		return "", false, fmt.Errorf("read %s: %w", ref, err)
+	}
 	// A workspace whose clone step stopped halfway has none: the step makes
 	// one then, as for a new workspace.
 	made, err := d.Workspace.Clone(ctx, r, ws, branch, base)
@@ -162,7 +166,7 @@ func (d *Dispatcher) readyWorkspace(ctx context.Context, r *Repo, bead, branch, 
 		return "", false, err
 	}
 	if exists && !made {
-		head, err := d.reuseWorkspace(ctx, r, bead, branch, remoteHead, remoteErr == nil)
+		head, err := d.reuseWorkspace(ctx, r, bead, branch, remoteHead, remoteHas)
 		return head, false, err
 	}
 	// The clone came from the mirror just synced, whose base branch is at
@@ -170,7 +174,7 @@ func (d *Dispatcher) readyWorkspace(ctx context.Context, r *Repo, bead, branch, 
 	if err := r.Git.UpdateRef(ctx, baseRef(bead), baseAt); err != nil {
 		return "", false, err
 	}
-	if remoteErr == nil {
+	if remoteHas {
 		return remoteHead, true, nil
 	}
 	return baseAt, true, nil

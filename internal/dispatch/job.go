@@ -112,24 +112,26 @@ func (d *Dispatcher) prepare(ctx context.Context, lr *liveRun, st pipeline.State
 	return j, nil
 }
 
-// loadJob reads a run's saved job and the pinned model it ran on; nil if it
-// has none.
-func loadJob(r *Repo, id string) (job, string) {
+// loadJob returns a nil job without error if the run never wrote its inputs.
+func loadJob(r *Repo, id string) (job, string, error) {
 	b, err := os.ReadFile(jobPath(r, id))
+	if errors.Is(err, os.ErrNotExist) {
+		return nil, "", nil
+	}
 	if err != nil {
-		return nil, ""
+		return nil, "", err
 	}
 	var s saved
-	if json.Unmarshal(b, &s) != nil {
-		return nil, ""
+	if err := json.Unmarshal(b, &s); err != nil {
+		return nil, "", fmt.Errorf("decode job.json: %w", err)
 	}
 	switch {
 	case s.Review != nil:
-		return s.Review, s.Model
+		return s.Review, s.Model, nil
 	case s.Implement != nil:
-		return s.Implement, s.Model
+		return s.Implement, s.Model, nil
 	}
-	return nil, ""
+	return nil, "", errors.New("job.json contains neither a review nor an implement job")
 }
 
 // spec starts the job from its brief or sends a repair to its session.
@@ -155,7 +157,7 @@ func (d *Dispatcher) finishJob(ctx context.Context, lr *liveRun, b *beads.Bead, 
 	r := lr.repo
 	err := cmp.Or(e.Result.Err, pipeline.ErrNoResult)
 	if e.Result.Structured != nil {
-		reportProblem(r, lr.event(), e.Result.Structured, &lr.problem)
+		reportProblem(d.logf, r, lr.event(), e.Result.Structured, &lr.problem)
 		err = lr.job.check(ctx, d, r, e.Result.Structured)
 	}
 	_, readFailed := errors.AsType[reviewTreeErr](err)
@@ -197,7 +199,7 @@ func (d *Dispatcher) finishJob(ctx context.Context, lr *liveRun, b *beads.Bead, 
 			d.mu.Unlock()
 			ev := lr.event()
 			ev.Event, ev.Detail, ev.Usage = events.RunRetried, fmt.Sprintf("result rejected, repair turn %d", lr.repairs), nil
-			_ = r.Log.Add(ev)
+			d.recordBeadEvent(r, ev)
 			return
 		}
 		err = serr
@@ -214,7 +216,7 @@ func (d *Dispatcher) finishJob(ctx context.Context, lr *liveRun, b *beads.Bead, 
 // itself (contract.Problem), so the retro sees it whatever became of the
 // result. last is the problem already logged for this run: a repair turn
 // that repeats it logs nothing.
-func reportProblem(r *Repo, ev events.Event, raw []byte, last *string) {
+func reportProblem(logf func(string, ...any), r *Repo, ev events.Event, raw []byte, last *string) {
 	var p contract.Problem
 	if json.Unmarshal(raw, &p) != nil {
 		return
@@ -225,7 +227,7 @@ func reportProblem(r *Repo, ev events.Event, raw []byte, last *string) {
 	}
 	*last = text
 	ev.Event, ev.Detail, ev.Usage = events.RunProblem, text, nil
-	_ = r.Log.Add(ev)
+	recordEvent(logf, r, ev)
 }
 
 // retryApply puts a run whose result could not be applied back, to be
@@ -252,10 +254,10 @@ func (d *Dispatcher) cleanupRun(lr *liveRun) {
 	}
 }
 
-func (lr *liveRun) claimLost() {
+func (d *Dispatcher) claimLost(lr *liveRun) {
 	ev := lr.event()
 	ev.Event, ev.Detail = events.RunEnded, "the run no longer holds the claim"
-	_ = lr.repo.Log.Add(ev)
+	d.recordBeadEvent(lr.repo, ev)
 }
 
 // releaseTo commits the delivery update and record while the run owns the bead.
@@ -264,7 +266,7 @@ func (d *Dispatcher) releaseTo(ctx context.Context, lr *liveRun, s pipeline.Stat
 	u.IfStatus, u.IfAssignee, u.Assignee = beads.StatusInProgress, beads.Ptr(lr.id), beads.Ptr("")
 	err := d.commit(ctx, lr.repo, lr.bead.ID, lr.id, s, w, u)
 	if errors.Is(err, beads.ErrGuard) {
-		lr.claimLost()
+		d.claimLost(lr)
 		return false, nil
 	}
 	return err == nil, err
@@ -285,10 +287,10 @@ func (d *Dispatcher) ended(ctx context.Context, lr *liveRun, w runrec.Write, det
 	ev := lr.event()
 	ev.Link = w.PR
 	ev.Event, ev.Detail = events.RunEnded, fmt.Sprintf("%s after %s", w.Outcome, d.Now().Sub(lr.started).Round(time.Second))
-	_ = r.Log.Add(ev)
+	d.recordBeadEvent(r, ev)
 	if detail != "" {
 		ev.Event, ev.Detail, ev.Usage = events.ReviewVerdict, detail, nil
-		_ = r.Log.Add(ev)
+		d.recordBeadEvent(r, ev)
 	}
 	if w.Outcome == beads.NeedsHuman {
 		d.escalated(ctx, r, lr.bead, notify.Decision, w.Question, w.PR)

@@ -18,6 +18,10 @@ const (
 	RetroCostly = 5.0
 	// retroItems caps the summary the model reads.
 	retroItems = 120
+	// retroNotes caps indented note lines per item in the summary.
+	retroNotes = 3
+	// retroNoteLimit caps each indented note line in the summary.
+	retroNoteLimit = 200
 )
 
 // friction are the events that count as friction on a bead or a repo. A
@@ -55,7 +59,7 @@ type RetroItem struct {
 	USD                  float64
 	ReworkUSD, Estimated float64
 	Changes, Unknown     int
-	Notes                []string // why, from the details; public repos only
+	Notes                []RetroNote // why, from the details; public repos only
 	Last                 time.Time
 	// New: friction after the last retro. A finding must cite a new item,
 	// so the same evidence is never reported twice.
@@ -66,6 +70,34 @@ type RetroItem struct {
 	// Versions are the factory builds its friction happened on, sorted.
 	Versions            []string
 	spentNew, reworkNew bool
+}
+
+// RetroNote is one event's own words on why the friction happened.
+type RetroNote struct {
+	Event string
+	Text  string
+	New   bool // happened after the last retro
+}
+
+func (n RetroNote) String() string {
+	if n.New {
+		return n.Event + ": " + n.Text
+	}
+	return n.Event + " (before the last retro): " + n.Text
+}
+
+// rank orders notes by how much they deserve one of an item's few lines. An
+// operational failure outranks any review reason, so repeated review rounds
+// never hide an escalation, crash, retry or refused merge.
+func (n RetroNote) rank() int {
+	rank := 0
+	if noted[n.Event] {
+		rank += 2
+	}
+	if n.New {
+		rank++
+	}
+	return rank
 }
 
 func (it RetroItem) weight() int {
@@ -159,6 +191,19 @@ func isChangesVerdict(e events.Event) bool {
 	return e.Event == events.ReviewVerdict && strings.HasPrefix(e.Detail, "changes")
 }
 
+// isNoted reports whether e's detail explains the friction. Older changes
+// verdicts recorded only the round, so they add no note.
+func isNoted(e events.Event) bool {
+	if noted[e.Event] {
+		return e.Detail != ""
+	}
+	if !isChangesVerdict(e) {
+		return false
+	}
+	_, rest, ok := strings.Cut(e.Detail, ")")
+	return ok && strings.TrimSpace(strings.TrimPrefix(rest, ":")) != ""
+}
+
 func (it *RetroItem) recordUsage(e UsageRun, last time.Time) {
 	it.USD += e.Total.USD
 	it.Estimated += e.Total.Estimated
@@ -185,12 +230,27 @@ func (it *RetroItem) recordFriction(e events.Event, last time.Time, public bool)
 		it.Counts[e.Event]++
 	}
 	it.observe(e.Time, e.Version)
-	if e.Time.After(last) {
-		it.New = true
+	isNew := e.Time.After(last)
+	it.New = it.New || isNew
+	if public && isNoted(e) {
+		it.recordNote(RetroNote{Event: e.Event, Text: clip(e.Detail, retroNoteLimit), New: isNew})
 	}
-	if public && noted[e.Event] && e.Detail != "" && len(it.Notes) < 3 {
-		it.Notes = append(it.Notes, e.Event+": "+clip(e.Detail, 200))
+}
+
+// recordNote adds note and, past the cap, drops the lowest-ranked one, the
+// latest of them on a tie.
+func (it *RetroItem) recordNote(note RetroNote) {
+	it.Notes = append(it.Notes, note)
+	if len(it.Notes) <= retroNotes {
+		return
 	}
+	drop := 0
+	for i, n := range it.Notes {
+		if n.rank() <= it.Notes[drop].rank() {
+			drop = i
+		}
+	}
+	it.Notes = slices.Delete(it.Notes, drop, drop+1)
 }
 
 func (it *RetroItem) observe(at time.Time, version string) {

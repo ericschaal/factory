@@ -96,17 +96,23 @@ func (n AuditNow) Possible() bool {
 	return n.Last.OK || n.Last.Started.IsZero() || n.Now.Sub(n.Last.Started) >= AuditRetry
 }
 
-// AuditDue says whether an audit starts now: it is possible, the lead
-// forced it or AuditMerges beads merged since the last one that are not its
-// own fixes, and none of
-// its own beads is still open. own are the audit's beads, any
-// status. A bead the lead set aside does not hold it, so the audit cannot
-// chase its own tail and a proposal nobody wants does not stop it for good.
+// ShouldList reports whether the audit could be due before excluding its
+// own fixes. Listing its beads can only reduce the eligible merge count.
+func (n AuditNow) ShouldList() bool {
+	return n.Possible() && n.enoughMerges(len(n.Last.Merged))
+}
+
+func (n AuditNow) enoughMerges(count int) bool {
+	return n.Forced || count >= AuditMerges
+}
+
+// AuditDue reports whether to start an audit given all its proposals, of
+// any status. Ignoring its own fixes keeps the audit from chasing its tail.
 func AuditDue(n AuditNow, own []beadtype.Bead) bool {
 	if !n.Possible() || AuditOpen(own) > 0 {
 		return false
 	}
-	return n.Forced || AuditMerged(n.Last, own) >= AuditMerges
+	return n.enoughMerges(AuditMerged(n.Last, own))
 }
 
 // AuditOpen counts the audit's beads that hold the next audit: not closed,

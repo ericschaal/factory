@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"log"
 	"os"
 	"path/filepath"
 	"slices"
@@ -14,6 +15,7 @@ import (
 
 	"github.com/ericschaal/factory/internal/beads"
 	"github.com/ericschaal/factory/internal/beads/beadtype"
+	"github.com/ericschaal/factory/internal/config"
 	"github.com/ericschaal/factory/internal/contract"
 	"github.com/ericschaal/factory/internal/events"
 	"github.com/ericschaal/factory/internal/pipeline"
@@ -368,7 +370,7 @@ func TestE2EAutoQueueWaitsForAChange(t *testing.T) {
 		t.Fatalf("not queueable before the change: %v", b.Labels)
 	}
 	if err := h.overlapChange(id, func() error {
-		_, err := queueBead(h.ctx, h.r, id, time.Now(), "shaped, with no risk: it joined the queue")
+		_, err := h.d.queueBead(h.ctx, h.r, id, time.Now(), "shaped, with no risk: it joined the queue")
 		return err
 	}); err != nil {
 		t.Fatal(err)
@@ -405,5 +407,68 @@ func TestE2EApproveWaitsForAChange(t *testing.T) {
 	// From the board without a view to check: it is refused as unshaped.
 	if _, err := Approve(h.ctx, h.r, id, ""); err == nil || !strings.Contains(err.Error(), "refinement has not checked it") {
 		t.Errorf("approve after the change: %v", err)
+	}
+}
+
+// A queue record comment that fails to save after giveStage commits is warned
+// about, while keeping the queued stage and success response on both manual
+// and automatic queueing paths.
+func TestQueueRecordCommentFailureIsLogged(t *testing.T) {
+	const id = "sample-a"
+	for _, tt := range []struct {
+		name string
+		act  func(ctx context.Context, r *Repo, id string) (string, error)
+	}{
+		{"manual", func(ctx context.Context, r *Repo, id string) (string, error) {
+			return Queue(ctx, r, id, "")
+		}},
+		{"automatic", func(ctx context.Context, r *Repo, id string) (string, error) {
+			d := New(&config.Global{}, []*Repo{r}, nil, nil, nil)
+			return d.queueBead(ctx, r, id, time.Now(), "shaped, with no risk: it joined the queue")
+		}},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			var logged strings.Builder
+			previous := log.Writer()
+			log.SetOutput(&logged) // where the default slog logger writes
+			t.Cleanup(func() { log.SetOutput(previous) })
+
+			b := beads.Bead{
+				ID:                 id,
+				Title:              "Export run history",
+				Type:               "task",
+				Status:             beads.StatusOpen,
+				Revision:           "1",
+				Description:        "Export run history as JSON.",
+				AcceptanceCriteria: "- [ ] exports run history",
+				Design:             "queue.go. Out of scope: imports.",
+				Labels:             []string{beads.Ready, pipeline.Refined, "size:s"},
+			}
+			store := newMemBeadStore(b)
+			r := NewRepo(filepath.Join(t.TempDir(), "sample"), nil)
+			r.BD = refusingComments{store}
+
+			out, err := tt.act(t.Context(), r, id)
+			wantOut := id + " queued: " + b.Title + ", at " + beads.StageImplement + "."
+			if err != nil || out != wantOut {
+				t.Fatalf("queue = %q, %v; want %q, nil", out, err, wantOut)
+			}
+			after, err := store.Show(t.Context(), id)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if after.Stage() != beads.StageImplement || after.Status != beads.StatusOpen || after.Has(beads.Ready) {
+				t.Errorf("bead after queue: status %s, labels %v; want open at %s without ready", after.Status, after.Labels, beads.StageImplement)
+			}
+			got := logged.String()
+			if n := strings.Count(got, "\n"); n != 1 {
+				t.Errorf("logged %d lines, want 1:\n%s", n, got)
+			}
+			for _, want := range []string{"WARN", "write queue record comment", "repo=sample", "bead=" + id, `error="comment refused"`} {
+				if !strings.Contains(got, want) {
+					t.Errorf("warning lacks %q:\n%s", want, got)
+				}
+			}
+		})
 	}
 }

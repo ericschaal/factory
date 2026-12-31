@@ -4,6 +4,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"unicode/utf8"
 
 	"github.com/ericschaal/factory/internal/beads/beadtype"
 	"github.com/ericschaal/factory/internal/contract"
@@ -296,6 +297,142 @@ func TestReReviewFrom(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			if got := ReReviewFrom("reviewed", "base", c.changed, c.ancestor, c.mergedBase); got != c.want {
 				t.Errorf("ReReviewFrom = %q, want %q", got, c.want)
+			}
+		})
+	}
+}
+
+func TestReviewVerdictDetail(t *testing.T) {
+	earlierRR, _ := DecideReview(
+		contract.ReviewInput{
+			Round: 2, MaxRounds: 3, NextItem: 3,
+			Earlier: []contract.Item{
+				{N: 1, Change: contract.Change{Kind: "bug", Problem: "already fixed"}},
+				{N: 2, Change: contract.Change{Kind: "tests", Problem: "edge case uncovered"}},
+			},
+		},
+		contract.Review{
+			Verdict: contract.VerdictChanges,
+			Earlier: []contract.EarlierCheck{{N: 1, Fixed: true}, {N: 2, Fixed: false}},
+			Changes: []contract.Change{{Kind: "criterion", Problem: "criterion 2 missing"}},
+		},
+	)
+	lastRoundRR, _ := DecideReview(
+		contract.ReviewInput{Round: 3, MaxRounds: 3, NextItem: 1},
+		contract.Review{
+			Verdict: contract.VerdictChanges,
+			Changes: []contract.Change{{Kind: "scope", Problem: "touched unrelated package"}},
+		},
+	)
+	longProblem := "first line of problem\n\tsecond line with details\n" + strings.Repeat("word ", 80)
+
+	cases := []struct {
+		name       string
+		rr         contract.ReviewRecord
+		want       string
+		wantPrefix string
+		wantKinds  []string
+		wantCut    bool
+	}{
+		{
+			name: "one item",
+			rr: contract.ReviewRecord{
+				Verdict: contract.VerdictChanges, Round: 1,
+				Items: []contract.Item{{N: 1, Change: contract.Change{Kind: "bug", Problem: "nil pointer in parse"}}},
+			},
+			want: "changes (round 1): bug — nil pointer in parse",
+		},
+		{
+			name: "several items of different kinds",
+			rr: contract.ReviewRecord{
+				Verdict: contract.VerdictChanges, Round: 1,
+				Items: []contract.Item{
+					{N: 1, Change: contract.Change{Kind: "bug", Problem: "nil pointer"}},
+					{N: 2, Change: contract.Change{Kind: "tests", Problem: "missing table test"}},
+					{N: 3, Change: contract.Change{Kind: "rules", Problem: "comment restates code"}},
+				},
+			},
+			want: "changes (round 1): bug, tests, rules — nil pointer; missing table test; comment restates code",
+		},
+		{
+			name: "duplicate kinds deduplicated in order",
+			rr: contract.ReviewRecord{
+				Verdict: contract.VerdictChanges, Round: 1,
+				Items: []contract.Item{
+					{N: 1, Change: contract.Change{Kind: "bug", Problem: "first bug"}},
+					{N: 2, Change: contract.Change{Kind: "tests", Problem: "missing test"}},
+					{N: 3, Change: contract.Change{Kind: "bug", Problem: "second bug"}},
+				},
+			},
+			want: "changes (round 1): bug, tests — first bug; missing test; second bug",
+		},
+		{
+			name: "earlier item still open",
+			rr:   earlierRR,
+			want: "changes (round 2): tests, criterion — edge case uncovered; criterion 2 missing",
+		},
+		{
+			name: "last allowed round keeps changes detail",
+			rr:   lastRoundRR,
+			want: "changes (round 3): scope — touched unrelated package",
+		},
+		{
+			name: "long multi-line problem cut to limit",
+			rr: contract.ReviewRecord{
+				Verdict: contract.VerdictChanges, Round: 1,
+				Items: []contract.Item{
+					{N: 1, Change: contract.Change{Kind: "bug", Problem: longProblem}},
+					{N: 2, Change: contract.Change{Kind: "structure", Problem: "line a\nline b"}},
+				},
+			},
+			wantPrefix: "changes (round 1): bug, structure — first line of problem second line with details ",
+			wantKinds:  []string{"bug", "structure"},
+			wantCut:    true,
+		},
+		{
+			name: "changes with no items",
+			rr:   contract.ReviewRecord{Verdict: contract.VerdictChanges, Round: 1},
+			want: "changes (round 1)",
+		},
+		{
+			name: "merge verdict",
+			rr:   contract.ReviewRecord{Verdict: contract.VerdictMerge, Round: 2},
+			want: "merge (round 2)",
+		},
+		{
+			name: "escalate verdict",
+			rr: contract.ReviewRecord{
+				Verdict: contract.VerdictEscalate, Round: 1,
+				Items: []contract.Item{{N: 1, Change: contract.Change{Kind: "bug", Problem: "ignored"}}},
+			},
+			want: "escalate (round 1)",
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			got := ReviewVerdictDetail(tc.rr)
+			if strings.ContainsAny(got, "\r\n") {
+				t.Errorf("ReviewVerdictDetail returned multiple lines: %q", got)
+			}
+			if tc.want != "" && got != tc.want {
+				t.Errorf("ReviewVerdictDetail = %q, want %q", got, tc.want)
+			}
+			if tc.wantPrefix != "" && !strings.HasPrefix(got, tc.wantPrefix) {
+				t.Errorf("ReviewVerdictDetail = %q, want prefix %q", got, tc.wantPrefix)
+			}
+			for _, k := range tc.wantKinds {
+				if !strings.Contains(got, k) {
+					t.Errorf("ReviewVerdictDetail = %q, missing kind %q", got, k)
+				}
+			}
+			if tc.wantCut {
+				if !strings.HasSuffix(got, "…") {
+					t.Errorf("ReviewVerdictDetail = %q, want cut with ellipsis", got)
+				}
+				if n := utf8.RuneCountInString(got); n != reviewDetailLimit+1 {
+					t.Errorf("rune count = %d, want %d", n, reviewDetailLimit+1)
+				}
 			}
 		})
 	}

@@ -43,7 +43,7 @@ func (d *Dispatcher) fileFound(ctx context.Context, r *Repo, v pipeline.View) (p
 				d.logf("%s %s: file %q: %v", r.Name, b.ID, nb.Title, err)
 				continue
 			}
-			_ = r.Log.Add(events.Event{Bead: id, Title: nb.Title, Event: events.BeadFiled, Detail: "follow-up of " + b.ID})
+			d.recordBeadEvent(r, events.Event{Bead: id, Title: nb.Title, Event: events.BeadFiled, Detail: "follow-up of " + b.ID})
 			known.Add(b.ID, nb.Title)
 		}
 		filed = append(filed, nb)

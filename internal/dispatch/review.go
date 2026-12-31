@@ -123,7 +123,11 @@ func (d *Dispatcher) prepareReview(ctx context.Context, lr *liveRun, s pipeline.
 	}
 	sinceDiff := ""
 	in.ChangedSince = changed
-	if rh.LastReviewed != "" && r.Git.Exists(ctx, rh.LastReviewed) {
+	found, err := r.Git.Exists(ctx, rh.LastReviewed)
+	if err != nil {
+		return nil, nil, err
+	}
+	if found {
 		since, err := r.Git.Since(ctx, rh.LastReviewed, head, base)
 		if err != nil {
 			return nil, nil, err
@@ -257,6 +261,6 @@ func (j *reviewJob) apply(ctx context.Context, d *Dispatcher, lr *liveRun, b *be
 	if released, err := d.releaseTo(ctx, lr, s, u, &w); !released {
 		return err
 	}
-	d.ended(ctx, lr, w, fmt.Sprintf("%s (round %d)", rr.Verdict, rr.Round))
+	d.ended(ctx, lr, w, pipeline.ReviewVerdictDetail(rr))
 	return nil
 }

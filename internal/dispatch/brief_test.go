@@ -4,10 +4,12 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -20,7 +22,8 @@ import (
 
 type briefKVStore struct {
 	beadStore
-	kv map[string]string
+	kv   map[string]string
+	list []beads.Bead
 }
 
 func (s *briefKVStore) KVGet(_ context.Context, key string) (string, bool, error) {
@@ -34,6 +37,10 @@ func (s *briefKVStore) KVSet(_ context.Context, key, value string) error {
 	}
 	s.kv[key] = value
 	return nil
+}
+
+func (s *briefKVStore) List(_ context.Context, _, _ string) ([]beads.Bead, error) {
+	return slices.Clone(s.list), nil
 }
 
 func migrationEvents(t *testing.T, log *events.Log) int {
@@ -60,6 +67,29 @@ func TestLoadBriefLegacyCharter(t *testing.T) {
 		store := &briefKVStore{}
 		return &Repo{Name: "sample", Path: dir, BD: store, Log: events.Open(dir, "sample")}, store
 	}
+
+	t.Run("failed brief read prevents import", func(t *testing.T) {
+		t.Parallel()
+		r, _ := newRepo(t)
+		writeFile(t, charterPath(r.Path), "Legacy purpose")
+		bin := filepath.Join(r.Path, "bd")
+		script := `#!/bin/sh
+case "$2" in
+  get) echo '{"error":"invalid manifest"}'; exit 1 ;;
+  set) : > written ;;
+esac
+`
+		if err := os.WriteFile(bin, []byte(script), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		r.BD = &beads.Client{Dir: r.Path, Bin: bin}
+		if _, err := LoadBrief(t.Context(), r); err == nil || !strings.Contains(err.Error(), "invalid manifest") {
+			t.Errorf("LoadBrief error = %v, want invalid manifest", err)
+		}
+		if _, err := os.Stat(filepath.Join(r.Path, "written")); !errors.Is(err, os.ErrNotExist) {
+			t.Errorf("KVSet marker stat = %v, want no write", err)
+		}
+	})
 
 	t.Run("unreadable charter then readable charter", func(t *testing.T) {
 		t.Parallel()
@@ -342,6 +372,18 @@ func (h *harness) coveredReady(title, quote string) string {
 	return id
 }
 
+type failFirstShow struct {
+	beadStore
+	failed atomic.Bool
+}
+
+func (s *failFirstShow) Show(ctx context.Context, id string) (*beads.Bead, error) {
+	if !s.failed.Swap(true) {
+		return nil, errors.New("database is locked")
+	}
+	return s.beadStore.Show(ctx, id)
+}
+
 // The tick's removal of a stale covered mark can fail, and a bead with a
 // stage is never checked again: the door to the queue holds the cover
 // against the brief itself. Here the tick's read of the bead fails once,
@@ -352,15 +394,9 @@ func TestE2EUncoverFailedBeforeQueue(t *testing.T) {
 		t.Fatal(err)
 	}
 	id := h.coveredReady("Split the tick", "restructure code")
-	failed := filepath.Join(t.TempDir(), "show-failed")
-	bin := filepath.Join(t.TempDir(), "bd")
-	body := "#!/bin/sh\nif [ ! -f " + failed + " ]; then for a; do [ \"$a\" = show ] && { : > " + failed + "; echo 'database is locked' >&2; exit 1; }; done; fi\nexec bd \"$@\"\n"
-	if err := os.WriteFile(bin, []byte(body), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	h.setBD(&beads.Client{Dir: h.repo, Bin: bin})
+	h.setBD(&failFirstShow{beadStore: h.bd})
 	h.tick()
-	if !strings.Contains(h.out.String(), id+": uncover: ") {
+	if !strings.Contains(h.out.String(), id+": uncover: database is locked") {
 		t.Fatalf("the tick's removal did not fail:\n%s", h.out.String())
 	}
 	b := h.show(id)
@@ -463,5 +499,169 @@ func TestE2EIdleGoal(t *testing.T) {
 	}
 	if got := idle(week); len(got) != 0 {
 		t.Errorf("idle after Done and Not yet: %v", got)
+	}
+}
+
+// Not parallel: it captures os.Stderr.
+func TestBriefEventWrite(t *testing.T) {
+	now := time.Date(2026, 12, 31, 12, 0, 0, 0, time.UTC)
+	closedBead := beads.Bead{
+		ID:       "demo-1",
+		Status:   beads.StatusClosed,
+		Labels:   []string{pipeline.GoalPrefix + "export"},
+		ClosedAt: now.Add(-pipeline.GoalIdleFor - time.Hour),
+	}
+	mustMarshal := func(v any) string {
+		t.Helper()
+		b, err := json.Marshal(v)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return string(b)
+	}
+	savedBrief := contract.Brief{
+		Purpose: "A CLI.",
+		Goals: []contract.Goal{
+			{ID: "clear-errors", Goal: "Errors name what failed.", Done: "Every command names the file."},
+		},
+	}
+	initialGoals := contract.Brief{
+		Purpose: "A CLI.",
+		Goals: []contract.Goal{
+			{ID: "export", Goal: "Export CSV.", Done: "CSV works."},
+			{ID: "docs", Goal: "Keep docs short.", Done: "Docs are short."},
+		},
+	}
+	afterDone := contract.Brief{
+		Purpose: "A CLI.",
+		Goals:   []contract.Goal{initialGoals.Goals[1]},
+	}
+
+	cases := []struct {
+		name       string
+		setup      func(t *testing.T, r *Repo, store *briefKVStore)
+		act        func(t *testing.T, r *Repo) (string, error)
+		wantReply  string
+		wantKV     map[string]string
+		wantEvent  string
+		wantDetail string
+	}{
+		{
+			name: "migrate legacy charter",
+			setup: func(t *testing.T, r *Repo, _ *briefKVStore) {
+				writeFile(t, charterPath(r.Path), "  Keep errors clear.\n")
+			},
+			act: func(t *testing.T, r *Repo) (string, error) {
+				b, err := LoadBrief(t.Context(), r)
+				if err != nil {
+					return "", err
+				}
+				return mustMarshal(b), nil
+			},
+			wantReply:  mustMarshal(contract.Brief{Purpose: "Keep errors clear.", Goals: []contract.Goal{}}),
+			wantKV:     map[string]string{BriefKey: mustMarshal(contract.Brief{Purpose: "Keep errors clear.", Goals: []contract.Goal{}})},
+			wantEvent:  events.BriefMigrated,
+			wantDetail: filepath.Join(".factory", "charter.md"),
+		},
+		{
+			name:  "save brief",
+			setup: func(*testing.T, *Repo, *briefKVStore) {},
+			act: func(t *testing.T, r *Repo) (string, error) {
+				return SaveBrief(t.Context(), r, []byte(mustMarshal(savedBrief)))
+			},
+			wantReply:  "Stored. Refinement reads it from its next round:\n\n" + savedBrief.Render(),
+			wantKV:     map[string]string{BriefKey: mustMarshal(savedBrief)},
+			wantEvent:  events.BriefUpdated,
+			wantDetail: mustMarshal(savedBrief),
+		},
+		{
+			name: "goal done",
+			setup: func(_ *testing.T, _ *Repo, store *briefKVStore) {
+				store.kv = map[string]string{BriefKey: mustMarshal(initialGoals)}
+				store.list = []beads.Bead{closedBead}
+			},
+			act: func(t *testing.T, r *Repo) (string, error) {
+				return GoalDone(t.Context(), r, "export", now)
+			},
+			wantReply:  "Goal export is done: removed from the brief.",
+			wantKV:     map[string]string{BriefKey: mustMarshal(afterDone)},
+			wantEvent:  events.BriefUpdated,
+			wantDetail: mustMarshal(afterDone),
+		},
+		{
+			name: "goal not yet",
+			setup: func(_ *testing.T, _ *Repo, store *briefKVStore) {
+				store.kv = map[string]string{BriefKey: mustMarshal(initialGoals)}
+				store.list = []beads.Bead{closedBead}
+			},
+			act: func(t *testing.T, r *Repo) (string, error) {
+				return GoalNotYet(t.Context(), r, "export", now)
+			},
+			wantReply: "Goal export stays; you are asked again in a week.",
+			wantKV: map[string]string{
+				BriefKey:  mustMarshal(initialGoals),
+				NotYetKey: mustMarshal(map[string]time.Time{"export": now}),
+			},
+			wantEvent:  events.GoalNotYet,
+			wantDetail: "export",
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			newRepo := func() (*Repo, *briefKVStore) {
+				dir := filepath.Join(t.TempDir(), "demo")
+				if err := os.MkdirAll(dir, 0o755); err != nil {
+					t.Fatal(err)
+				}
+				store := &briefKVStore{}
+				r := NewRepo(dir, nil)
+				r.BD = store
+				tc.setup(t, r, store)
+				return r, store
+			}
+
+			// Writable log: no warning, expected event recorded.
+			good, goodStore := newRepo()
+			goodStderr := captureStderr(t)
+			goodReply, err := tc.act(t, good)
+			if err != nil {
+				t.Fatalf("writable %s: %v", tc.name, err)
+			}
+			if goodReply != tc.wantReply {
+				t.Errorf("writable reply = %q, want %q", goodReply, tc.wantReply)
+			}
+			if !maps.Equal(goodStore.kv, tc.wantKV) {
+				t.Errorf("writable kv = %v, want %v", goodStore.kv, tc.wantKV)
+			}
+			if got := goodStderr(); got != "" {
+				t.Errorf("writable stderr = %q, want empty", got)
+			}
+			evs, err := good.Log.Read()
+			if err != nil || len(evs) != 1 {
+				t.Fatalf("writable events = %+v, %v; want 1 event", evs, err)
+			}
+			if evs[0].Event != tc.wantEvent || evs[0].Detail != tc.wantDetail || evs[0].Bead != "" || evs[0].Title != "" || evs[0].Link != "" {
+				t.Errorf("writable event = %+v, want event %q detail %q", evs[0], tc.wantEvent, tc.wantDetail)
+			}
+
+			// Unwritable log: same reply and stored state, one warning on stderr.
+			bad, badStore := newRepo()
+			warning := unwritableLog(t, bad)
+			badStderr := captureStderr(t)
+			badReply, err := tc.act(t, bad)
+			if err != nil {
+				t.Fatalf("unwritable %s: %v", tc.name, err)
+			}
+			if badReply != goodReply {
+				t.Errorf("unwritable reply = %q, want %q", badReply, goodReply)
+			}
+			if !maps.Equal(badStore.kv, goodStore.kv) {
+				t.Errorf("unwritable kv = %v, want %v", badStore.kv, goodStore.kv)
+			}
+			if got, want := badStderr(), warning(tc.wantEvent); got != want {
+				t.Errorf("unwritable stderr = %q, want %q", got, want)
+			}
+		})
 	}
 }

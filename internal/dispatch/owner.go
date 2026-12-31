@@ -166,7 +166,7 @@ func TranscriptPaths(r *Repo, run string) (main, subagents string) {
 // Door is the planner's door for repo r (door.Server), for a session on
 // model, a pinned id; gh reads its GitHub.
 func Door(r *Repo, model string, gh door.GitHub) (*mcp.Server, error) {
-	return door.Server(doorBacklog{r, model}, gh, PlanSchema, BriefSchema)
+	return door.Server(doorBacklog{Repo: r, model: model}, gh, PlanSchema, BriefSchema)
 }
 
 // doorBacklog is a repo's beads as the door reads and files them, for a
@@ -174,6 +174,15 @@ func Door(r *Repo, model string, gh door.GitHub) (*mcp.Server, error) {
 type doorBacklog struct {
 	*Repo
 	model string
+	out   io.Writer
+}
+
+func (b doorBacklog) logf(format string, a ...any) {
+	out := b.out
+	if out == nil {
+		out = os.Stderr
+	}
+	fmt.Fprintf(out, format+"\n", a...)
 }
 
 func (b doorBacklog) List(ctx context.Context, status, label string) ([]beads.Bead, error) {
@@ -203,7 +212,7 @@ func (b doorBacklog) SetBrief(ctx context.Context, brief []byte) (string, error)
 // File checks the plan and files it, as the planning session.
 func (b doorBacklog) File(ctx context.Context, plan []byte) (string, error) {
 	var logged string
-	reportProblem(b.Repo, events.Event{}, plan, &logged)
+	reportProblem(b.logf, b.Repo, events.Event{}, plan, &logged)
 	p, err := CheckPlan(ctx, b.Repo, plan)
 	if err != nil {
 		return "", fmt.Errorf("the plan was rejected; nothing was written. Fix every error and file it again:\n%w", err)

@@ -58,12 +58,26 @@ func Choose(ctx context.Context, r *Repo, id, qid, choice string) (pipeline.Choi
 		return c.Step, fmt.Sprintf("%s is yours: it stays blocked and nothing runs on it. When you are done, close it, or set it open (bd update %s --status open) for the factory to go on from %s.",
 			notify.Tag(r.Name, id), id, strings.TrimPrefix(b.Stage(), "stage:")), nil
 	case pipeline.ChoiceClose:
-		_ = r.BD.Comment(ctx, id, "", "The lead closed it: "+c.Why)
-		msg, err := Drop(ctx, r, id, "")
+		msg, err := closeChoice(ctx, r, id, c.Why)
 		return c.Step, msg, err
 	}
 	msg, err := answer(ctx, r, id, c.Text, c.Grants, c.To)
 	return c.Step, msg, err
+}
+
+// closeChoice requests the drop of bead id for the lead's close option, whose
+// text is why, and replies as Drop does. The bead's history gets the choice
+// only when this call recorded the request, so a refused or repeated request
+// leaves no comment; a comment that fails leaves the request standing.
+func closeChoice(ctx context.Context, r *Repo, id, why string) (string, error) {
+	msg, recorded, err := dropReply(ctx, r, id, "")
+	if err != nil {
+		return "", err
+	}
+	if recorded {
+		r.leadComment(ctx, id, "The lead closed it: "+why)
+	}
+	return msg, nil
 }
 
 // Answer gives the bead the lead's answer and reopens it (also `factory
@@ -128,8 +142,17 @@ func answered(ctx context.Context, r *Repo, b *beads.Bead, u beads.Update, s pip
 	if err := r.Log.Add(ev); err != nil {
 		slog.Warn("write committed answer event", "repo", r.Name, "bead", b.ID, "error", err)
 	}
-	_ = r.BD.Comment(ctx, b.ID, "", text)
+	r.leadComment(ctx, b.ID, text)
 	return nil
+}
+
+// leadComment leaves the lead's answer or reason on bead id as a comment, for
+// people. The write it explains is committed already, so a failure is only
+// logged.
+func (r *Repo) leadComment(ctx context.Context, id, text string) {
+	if err := r.BD.Comment(ctx, id, "", text); err != nil {
+		slog.Warn("write the lead's comment", "repo", r.Name, "bead", id, "error", err)
+	}
 }
 
 // waiting is a bead waiting on the lead and its state, provided qid, a

@@ -48,7 +48,7 @@ func (d *Dispatcher) maybeAudit(ctx context.Context, r *Repo, ctrl *config.Contr
 		return
 	}
 	n.Last = pipeline.ReadLastAudit(evs)
-	if !n.Possible() || !n.Forced && len(n.Last.Merged) < pipeline.AuditMerges {
+	if !n.ShouldList() {
 		return
 	}
 	own, err := listSource(ctx, r.BD, beadtype.Audit, pipeline.AuditLabel)
@@ -119,7 +119,7 @@ func (d *Dispatcher) audit(ctx context.Context, r *Repo, id, model string, last 
 	}
 	var problem string
 	res, end, err := d.planningTurns(ctx, model, spec, func(raw []byte, _ string) (bool, error) {
-		reportProblem(r, events.Event{Run: id, Link: logPath(r, id)}, raw, &problem)
+		reportProblem(d.logf, r, events.Event{Run: id, Link: logPath(r, id)}, raw, &problem)
 		specs, dropped, err := pipeline.PlanAudit(raw, last.Commit, head)
 		if err != nil {
 			return false, err
@@ -149,7 +149,7 @@ func (d *Dispatcher) fileAudit(ctx context.Context, r *Repo, specs []beads.Spec)
 		if err != nil {
 			return fmt.Errorf("bead %q: %w", s.Title, err)
 		}
-		_ = r.Log.Add(events.Event{Bead: bid, Title: s.Title, Event: events.BeadFiled, Detail: "audit"})
+		d.recordBeadEvent(r, events.Event{Bead: bid, Title: s.Title, Event: events.BeadFiled, Detail: "audit"})
 	}
 	return nil
 }

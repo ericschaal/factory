@@ -121,7 +121,7 @@ func (w *fakeWorkspace) Clone(_ context.Context, r *Repo, id, branch, base strin
 	if _, err := stepGit(tmp, "rev-parse", "--verify", "--quiet", "refs/remotes/origin/"+branch); err == nil {
 		start = "origin/" + branch
 	}
-	if _, err := stepGit(tmp, "checkout", "--quiet", "--no-track", "-b", branch, start); err != nil {
+	if _, err := stepGit(tmp, "checkout", "--quiet", "--no-track", "-B", branch, start); err != nil {
 		return false, err
 	}
 	return true, os.Rename(tmp, dir)

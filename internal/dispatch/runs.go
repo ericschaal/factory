@@ -60,21 +60,14 @@ func pidPath(r *Repo, id string) string { return filepath.Join(runsDir(r), id+".
 // and reaps the ones that ended.
 func (d *Dispatcher) superviseRuns(ctx context.Context) {
 	now := d.Now()
-	delta := time.Duration(0)
-	if !d.lastTick.IsZero() {
-		delta = now.Sub(d.lastTick)
-		// A long gap is the laptop waking up, not work time.
-		if longest := 2 * d.Interval; delta > longest {
-			delta = longest
-		}
-	}
+	delta := pipeline.AwakeDelta(d.lastTick, now, d.Interval)
 	d.lastTick = now
 	for _, lr := range d.liveRuns() {
 		if d.reapRun(ctx, lr) {
 			continue
 		}
 		lr.active += delta
-		if !lr.timedOut && lr.active > d.Timeout {
+		if pipeline.ShouldTimeoutRun(lr.active, d.Timeout, lr.timedOut) {
 			lr.timedOut = true
 			d.logf("%s %s: timed out after %s, stopping", lr.repo.Name, lr.bead.ID, d.Timeout)
 			go lr.run.Kill()
@@ -215,7 +208,9 @@ func (d *Dispatcher) recover(ctx context.Context, r *Repo, inProgress []beads.Be
 		// apply it rather than throw the work away. Its provider's backend
 		// reads the log. A lost run keeps what it used and its session, so the
 		// next run can resume it; its job cleans up after it either way.
-		if j, model := loadJob(r, b.Assignee); j != nil {
+		if j, model, err := loadJob(r, b.Assignee); err != nil {
+			d.logf("%s %s: cannot load saved job for run %s: %v", r.Name, b.ID, b.Assignee, err)
+		} else if j != nil {
 			lr.job = j
 			lr.start = pipeline.Start{Skill: j.skill(), Mode: j.mode(), Model: model}
 			provider, _ := agentrun.Split(model)
@@ -249,7 +244,7 @@ func (d *Dispatcher) startRun(ctx context.Context, r *Repo, b *beads.Bead, s pip
 	// model's latest start and the next pick rotates past it.
 	ev := lr.event()
 	ev.Event, ev.Detail = events.RunStarted, fmt.Sprintf("%s %s", s.Skill, s.Mode)
-	_ = r.Log.Add(ev)
+	d.recordBeadEvent(r, ev)
 	if err := d.launch(ctx, lr, st); err != nil {
 		d.launchFailed(ctx, lr, st, "the dispatcher could not start the run", err)
 		return

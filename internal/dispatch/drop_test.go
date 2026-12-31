@@ -3,6 +3,7 @@ package dispatch
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"html"
 	"os"
 	"path/filepath"
@@ -1175,22 +1176,54 @@ func TestE2EStatusDroppingDeferred(t *testing.T) {
 	}
 }
 
+// mergePaths are the ways the dispatcher asks GitHub to merge a PR.
+var mergePaths = []struct {
+	name   string
+	queued bool
+	act    func(h *harness, v pipeline.View)
+}{
+	{"merge", false, func(h *harness, v pipeline.View) {
+		h.d.merge(h.ctx, h.r, v, pipeline.Merge{Method: h.gh.rules.MergeMethods[0], Head: v.PR.HeadRefOid}, events.MergePending)
+	}},
+	{"enqueue", true, func(h *harness, v pipeline.View) {
+		h.d.enqueue(h.ctx, h.r, v, pipeline.Enqueue{Method: h.gh.rules.MergeMethods[0], Head: v.PR.HeadRefOid})
+	}},
+}
+
+// dropCheckFailed is what the dispatcher logs, after the repo and bead, when
+// it cannot read a bead just before a merge or a run start.
+const dropCheckFailed = "skipping its merge or run start, cannot read the bead: "
+
+// unreadableBead fails every single-bead read and counts the claims.
+type unreadableBead struct {
+	beadStore
+	err    error
+	claims int
+}
+
+func (s *unreadableBead) Show(context.Context, string) (*beads.Bead, error) { return nil, s.err }
+
+func (s *unreadableBead) Claim(ctx context.Context, id, assignee string) error {
+	s.claims++
+	return s.beadStore.Claim(ctx, id, assignee)
+}
+
+// mergeCounter counts the merges asked of GitHub.
+type mergeCounter struct {
+	GitHub
+	merges int
+}
+
+func (g *mergeCounter) Merge(ctx context.Context, n int, method, head string) error {
+	g.merges++
+	return g.GitHub.Merge(ctx, n, method, head)
+}
+
 // factory drop can write its request after a tick listed the bead; a
 // merge, or a merge queue's enqueue, reads the bead again and leaves the PR
 // to the drop.
 func TestMergeSkipsDropRequestedAfterSnapshot(t *testing.T) {
-	for _, c := range []struct {
-		name   string
-		queued bool
-		act    func(h *harness, v pipeline.View)
-	}{
-		{"merge", false, func(h *harness, v pipeline.View) {
-			h.d.merge(h.ctx, h.r, v, pipeline.Merge{Method: h.gh.rules.MergeMethods[0], Head: v.PR.HeadRefOid}, events.MergePending)
-		}},
-		{"enqueue", true, func(h *harness, v pipeline.View) {
-			h.d.enqueue(h.ctx, h.r, v, pipeline.Enqueue{Head: v.PR.HeadRefOid})
-		}},
-	} {
+	for _, c := range mergePaths {
 		t.Run(c.name, func(t *testing.T) {
 			h := newHarness(t, 1, false)
 			id := h.readyToMerge("Late request")
@@ -1219,8 +1252,39 @@ func TestMergeSkipsDropRequestedAfterSnapshot(t *testing.T) {
 			if now, _ := h.gh.git("rev-parse", "main"); now != main {
 				t.Errorf("main moved from %s to %s", main, now)
 			}
+			if log := h.out.String(); strings.Contains(log, dropCheckFailed) {
+				t.Errorf("read error logged for a bead that was read:\n%s", log)
+			}
 			h.tick()
 			h.assertDropped(id)
+		})
+	}
+}
+
+// A bead that cannot be read just before its merge is not merged, and the
+// log says why.
+func TestMergeSkipsUnreadableBead(t *testing.T) {
+	for _, c := range mergePaths {
+		t.Run(c.name, func(t *testing.T) {
+			h := newHarness(t, 1, false)
+			id := h.readyToMerge("Unreadable")
+			v, err := h.r.observe(h.ctx, h.show(id), true)
+			if err != nil || v.PR == nil {
+				t.Fatalf("observe: %v, PR %v", err, v.PR)
+			}
+			gh := &mergeCounter{GitHub: h.gh}
+			h.r.GH = gh
+			h.setBD(&unreadableBead{beadStore: h.bd, err: errors.New("database is locked")})
+			h.gh.mu.Lock()
+			h.gh.queued = c.queued
+			h.gh.mu.Unlock()
+			c.act(h, v)
+			if gh.merges != 0 {
+				t.Errorf("GitHub asked to merge %d times", gh.merges)
+			}
+			if log, want := h.out.String(), "t "+id+": "+dropCheckFailed+"database is locked\n"; !strings.Contains(log, want) {
+				t.Errorf("log lacks %q:\n%s", want, log)
+			}
 		})
 	}
 }
@@ -1252,8 +1316,41 @@ func TestStartRunSkipsDropRequestedAfterSnapshot(t *testing.T) {
 	if b := h.show(id); b.Status != "open" || b.Assignee != "" {
 		t.Fatalf("bead %s, assignee %q; want open and unclaimed", b.Status, b.Assignee)
 	}
+	if log := h.out.String(); strings.Contains(log, dropCheckFailed) {
+		t.Errorf("read error logged for a bead that was read:\n%s", log)
+	}
 	h.tick()
 	h.assertDroppedUnpushed(id)
+}
+
+// A bead that cannot be read just before its run starts is neither claimed
+// nor run, and the log says why.
+func TestStartRunSkipsUnreadableBead(t *testing.T) {
+	h := newHarness(t, 1, false)
+	id := h.bead("Unreadable", "unreadable.txt", "unreadable\n")
+	b := h.show(id)
+	s, _, err := pipeline.LoadState(b)
+	if err != nil {
+		t.Fatal(err)
+	}
+	bd := &unreadableBead{beadStore: h.bd, err: errors.New("database is locked")}
+	h.setBD(bd)
+	h.d.startRun(h.ctx, h.r, b, pipeline.Start{Skill: runrec.SkillImplement, Mode: "new", Model: "claude:claude-sonnet-5-5"}, s)
+	if bd.claims != 0 {
+		t.Errorf("bead claimed %d times", bd.claims)
+	}
+	if n := len(h.d.liveRuns()); n != 0 {
+		t.Errorf("%d live runs, want none", n)
+	}
+	if n := len(h.be.specs); n != 0 {
+		t.Errorf("%d runs started", n)
+	}
+	if got := h.starts(id, "implement-bead new"); len(got) != 0 {
+		t.Errorf("run.started logged: %v", got)
+	}
+	if log, want := h.out.String(), "t "+id+": "+dropCheckFailed+"database is locked\n"; !strings.Contains(log, want) {
+		t.Errorf("log lacks %q:\n%s", want, log)
+	}
 }
 
 // factory drop on a stage:implement bead logs drop.requested (never
@@ -1455,7 +1552,7 @@ func TestRequestDropUnguardedWritesNoStatus(t *testing.T) {
 			if tc.seen {
 				seen = pipeline.Hash(&b)
 			}
-			if _, _, err := requestDrop(t.Context(), r, b.ID, seen, func(*beads.Bead) bool { return false }); err != nil {
+			if _, _, _, err := requestDrop(t.Context(), r, b.ID, seen, func(*beads.Bead) bool { return false }); err != nil {
 				t.Fatal(err)
 			}
 			var flags []string

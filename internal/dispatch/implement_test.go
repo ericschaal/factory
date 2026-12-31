@@ -8,6 +8,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -20,7 +21,75 @@ import (
 	"github.com/ericschaal/factory/internal/gitx"
 	"github.com/ericschaal/factory/internal/pipeline"
 	"github.com/ericschaal/factory/internal/runrec"
+	"github.com/ericschaal/factory/internal/sh"
 )
+
+func TestReadyWorkspaceOriginRef(t *testing.T) {
+	dir, mirror, pushed, _ := repoUpToDateWithMain(t, "published")
+	base := run(t, dir, "git", "rev-parse", "origin/main")
+	r := &Repo{Name: "demo", Git: &gitx.Repo{Dir: dir}, Mirror: mirror}
+	ws := newFakeWorkspace(t.TempDir())
+	d := &Dispatcher{Workspace: ws}
+
+	check := func(id, want string, fresh bool) {
+		t.Helper()
+		head, made, err := d.readyWorkspace(t.Context(), r, id, "bead/"+id, "main", base)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if head != want || made != fresh {
+			t.Errorf("%s: got (%s, %v), want (%s, %v)", id, head, made, want, fresh)
+		}
+		if got := run(t, ws.repo(beadWS(r, id)), "git", "rev-parse", "HEAD"); got != want {
+			t.Errorf("%s: workspace HEAD = %s, want %s", id, got, want)
+		}
+	}
+	check("unpublished", base, true)
+	check("published", pushed, true)
+	run(t, ws.repo(beadWS(r, "published")), "git", "reset", "--hard", base)
+	check("published", pushed, false)
+}
+
+func TestReadyWorkspaceUnreadableOriginRef(t *testing.T) {
+	const id = "b-1"
+	const branch = "bead/" + id
+	const ref = "refs/remotes/origin/" + branch
+	t.Setenv("GIT_DEFAULT_REF_FORMAT", "files")
+	dir, mirror, _, _ := repoUpToDateWithMain(t, id)
+	base := run(t, dir, "git", "rev-parse", "origin/main")
+	r := &Repo{Name: "demo", Git: &gitx.Repo{Dir: dir}, Mirror: mirror}
+	ws := newFakeWorkspace(t.TempDir())
+	d := &Dispatcher{Workspace: ws}
+	run(t, dir, "git", "update-ref", ref, "HEAD^{tree}")
+
+	check := func() {
+		t.Helper()
+		_, _, err := d.readyWorkspace(t.Context(), r, id, branch, "main", base)
+		if _, ok := errors.AsType[*sh.Error](err); !ok || !strings.Contains(err.Error(), ref) {
+			t.Errorf("got %v, want Git failure naming %s", err, ref)
+		}
+	}
+	check()
+	if ws.exists(beadWS(r, id)) {
+		t.Fatal("created a workspace despite the failed lookup")
+	}
+	if got := run(t, dir, "git", "for-each-ref", baseRef(id)); got != "" {
+		t.Fatalf("recorded a workspace base despite the failed lookup: %s", got)
+	}
+
+	if _, err := ws.Clone(t.Context(), r, beadWS(r, id), branch, "main"); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.Git.UpdateRef(t.Context(), baseRef(id), base); err != nil {
+		t.Fatal(err)
+	}
+	check()
+	writeFile(t, filepath.Join(dir, ".git", ref), "broken\n")
+	check()
+	if ws.bundles[beadWS(r, id)] != 0 {
+		t.Error("harvested the existing workspace despite the failed lookup")
+	}
+}
 
 func TestPrepareImplementStoppedModel(t *testing.T) {
 	if _, err := exec.LookPath("git"); err != nil {
@@ -210,6 +279,8 @@ func TestApplyImplementReshape(t *testing.T) {
 		commentFile := filepath.Join(t.TempDir(), "comment.txt")
 		script := "prev=\"\"\nfor a; do\n  if [ \"$prev\" = \"--file\" ]; then cp \"$a\" " + commentFile + "; fi\n  prev=\"$a\"\ndone\nexit 0"
 		d, r, ws, n, logFile := applyEnv(t, script)
+		var out bytes.Buffer
+		d.Out = &out
 		if err := ws.Make(context.Background(), beadWS(r, "b-1")); err != nil {
 			t.Fatal(err)
 		}
@@ -248,9 +319,13 @@ func TestApplyImplementReshape(t *testing.T) {
 		if ws.exists(beadWS(r, "b-1")) {
 			t.Errorf("workspace not removed on reshape")
 		}
-		if !r.Log.Seen("b-1", events.BeadReshaped, firstReason) {
-			t.Errorf("no bead.reshaped event logged")
+		if out.Len() != 0 {
+			t.Errorf("unexpected diagnostic: %s", out.String())
 		}
+		assertOutcomeEvent(t, r, events.Event{
+			Bead: "b-1", Title: "Stale spec", Run: "factory-r1", Model: "claude:sonnet",
+			Event: events.BeadReshaped, Detail: firstReason,
+		})
 		if len(n.sent) != 0 {
 			t.Errorf("first reshape notified the lead: %+v", n.sent)
 		}
@@ -291,6 +366,8 @@ func TestApplyImplementAlreadyDone(t *testing.T) {
 	const evidence = "cli/flags.go:12 already parses --limit"
 	t.Run("closes bead with evidence and cleans workspace", func(t *testing.T) {
 		d, r, ws, _, logFile := applyEnv(t, "exit 0")
+		var out bytes.Buffer
+		d.Out = &out
 		if err := ws.Make(context.Background(), beadWS(r, "b-2")); err != nil {
 			t.Fatal(err)
 		}
@@ -313,9 +390,13 @@ func TestApplyImplementAlreadyDone(t *testing.T) {
 		if ws.exists(beadWS(r, "b-2")) {
 			t.Errorf("workspace not removed on already-done")
 		}
-		if !r.Log.Seen("b-2", events.BeadClosed, pipeline.ClosedAlreadyDone) {
-			t.Errorf("no bead.closed (already done) event logged")
+		if out.Len() != 0 {
+			t.Errorf("unexpected diagnostic: %s", out.String())
 		}
+		assertOutcomeEvent(t, r, events.Event{
+			Bead: "b-2", Title: "Add --limit", Run: "factory-r3", Model: "claude:sonnet",
+			Event: events.BeadClosed, Detail: pipeline.ClosedAlreadyDone,
+		})
 	})
 
 	t.Run("lost claim closes nothing", func(t *testing.T) {
@@ -351,6 +432,8 @@ func TestApplyImplementAlreadyDone(t *testing.T) {
 func TestApplyImplementCannotReproduce(t *testing.T) {
 	const tried = "ran the steps on main at a86ccf8: the list paginates at 20"
 	d, r, ws, _, logFile := applyEnv(t, "exit 0")
+	var out bytes.Buffer
+	d.Out = &out
 	if err := ws.Make(context.Background(), beadWS(r, "b-4")); err != nil {
 		t.Fatal(err)
 	}
@@ -373,8 +456,184 @@ func TestApplyImplementCannotReproduce(t *testing.T) {
 	if ws.exists(beadWS(r, "b-4")) {
 		t.Errorf("workspace not removed on cannot-reproduce")
 	}
-	if !r.Log.Seen("b-4", events.BeadClosed, pipeline.ClosedCannotReproduce) {
-		t.Errorf("no bead.closed (cannot reproduce) event logged")
+	if out.Len() != 0 {
+		t.Errorf("unexpected diagnostic: %s", out.String())
+	}
+	assertOutcomeEvent(t, r, events.Event{
+		Bead: "b-4", Title: "List ignores --limit", Run: "factory-r5", Model: "claude:sonnet",
+		Event: events.BeadClosed, Detail: pipeline.ClosedCannotReproduce,
+	})
+}
+
+func TestApplyImplementHandedUp(t *testing.T) {
+	const difficulty = "lock ordering spans two packages"
+	d, r, ws, _, logFile := applyEnv(t, "exit 0")
+	var out bytes.Buffer
+	d.Out = &out
+	if err := ws.Make(context.Background(), beadWS(r, "b-5")); err != nil {
+		t.Fatal(err)
+	}
+	lr := &liveRun{id: "factory-r6", repo: r,
+		bead: &beads.Bead{ID: "b-5", Title: "Fix lock order", Status: beads.StatusInProgress, Assignee: "factory-r6",
+			Labels: []string{beads.StageImplement, pipeline.Refined}},
+		start:   pipeline.Start{Skill: runrec.SkillImplement, Mode: contract.ModeNew, Model: "claude:sonnet"},
+		started: d.Now().Add(-time.Minute)}
+	j := &implementJob{In: contract.ImplementInput{Mode: contract.ModeNew, Bead: contract.Bead{ID: "b-5"}},
+		out: contract.Implement{Outcome: contract.Outcome{Kind: contract.OutcomeAdvanced, Advanced: difficulty}}}
+	if err := j.apply(context.Background(), d, lr, lr.bead, pipeline.State{}); err != nil {
+		t.Fatal(err)
+	}
+	calls, err := os.ReadFile(logFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{"update b-5", "--if-assignee factory-r6", "--status open", "--assignee ", "--add-label " + beads.TierAdvanced} {
+		if !strings.Contains(string(calls), want) {
+			t.Errorf("bd calls lack %q:\n%s", want, calls)
+		}
+	}
+	if !ws.exists(beadWS(r, "b-5")) {
+		t.Errorf("workspace removed on hand-up")
+	}
+	if out.Len() != 0 {
+		t.Errorf("unexpected diagnostic: %s", out.String())
+	}
+	assertOutcomeEvent(t, r, events.Event{
+		Bead: "b-5", Title: "Fix lock order", Run: "factory-r6", Model: "claude:sonnet",
+		Event: events.HandedUp, Detail: difficulty,
+	})
+}
+
+func TestApplyImplementEventWriteFailure(t *testing.T) {
+	cases := []struct {
+		name         string
+		runID        string
+		bead         beads.Bead
+		outcome      contract.Outcome
+		wantEvent    string
+		wantBDSubstr []string
+		wantWSKept   bool
+	}{
+		{
+			name:  "handed up",
+			runID: "factory-up",
+			bead: beads.Bead{ID: "b-10", Title: "Fix lock order", Status: beads.StatusInProgress, Assignee: "factory-up",
+				Labels: []string{beads.StageImplement, pipeline.Refined}},
+			outcome:      contract.Outcome{Kind: contract.OutcomeAdvanced, Advanced: "lock ordering spans two packages"},
+			wantEvent:    events.HandedUp,
+			wantBDSubstr: []string{"update b-10", "--add-label " + beads.TierAdvanced},
+			wantWSKept:   true,
+		},
+		{
+			name:  "first reshape",
+			runID: "factory-rs",
+			bead: beads.Bead{ID: "b-11", Title: "Stale spec", Status: beads.StatusInProgress, Assignee: "factory-rs",
+				Labels: []string{beads.StageImplement, pipeline.Refined}},
+			outcome:      contract.Outcome{Kind: contract.OutcomeReshape, Reshape: "store/sqlite.go was replaced"},
+			wantEvent:    events.BeadReshaped,
+			wantBDSubstr: []string{"update b-11", "--remove-label stage:implement", "comment b-11"},
+		},
+		{
+			name:  "already done",
+			runID: "factory-ad",
+			bead: beads.Bead{ID: "b-12", Title: "Add --limit", Status: beads.StatusInProgress, Assignee: "factory-ad",
+				Labels: []string{beads.StageImplement}},
+			outcome:      contract.Outcome{Kind: contract.OutcomeAlreadyDone, AlreadyDone: "cli/flags.go:12 already parses --limit"},
+			wantEvent:    events.BeadClosed,
+			wantBDSubstr: []string{"close b-12 --reason Already done: cli/flags.go:12 already parses --limit"},
+		},
+		{
+			name:  "cannot reproduce",
+			runID: "factory-cr",
+			bead: beads.Bead{ID: "b-13", Title: "List ignores --limit", Type: "bug", Status: beads.StatusInProgress, Assignee: "factory-cr",
+				Labels: []string{beads.StageImplement}},
+			outcome:      contract.Outcome{Kind: contract.OutcomeCannotReproduce, CannotReproduce: "paginates at 20 on main"},
+			wantEvent:    events.BeadClosed,
+			wantBDSubstr: []string{"close b-13 --reason Cannot reproduce: paginates at 20 on main"},
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			d, r, ws, _, logFile := applyEnv(t, "exit 0")
+			var out bytes.Buffer
+			d.Out = &out
+			if err := ws.Make(context.Background(), beadWS(r, tc.bead.ID)); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.MkdirAll(events.Path(r.Path), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			b := tc.bead
+			lr := &liveRun{id: tc.runID, repo: r, bead: &b,
+				start:   pipeline.Start{Skill: runrec.SkillImplement, Mode: contract.ModeNew, Model: "claude:sonnet"},
+				started: d.Now().Add(-time.Minute)}
+			j := &implementJob{
+				In:  contract.ImplementInput{Mode: contract.ModeNew, Bead: contract.Bead{ID: b.ID, Type: b.Type}},
+				out: contract.Implement{Outcome: tc.outcome},
+			}
+			if err := j.apply(context.Background(), d, lr, lr.bead, pipeline.State{}); err != nil {
+				t.Fatalf("apply failed when event log is unwritable: %v", err)
+			}
+			calls, err := os.ReadFile(logFile)
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, want := range tc.wantBDSubstr {
+				if !strings.Contains(string(calls), want) {
+					t.Errorf("bd calls lack %q:\n%s", want, calls)
+				}
+			}
+			if got := ws.exists(beadWS(r, b.ID)); got != tc.wantWSKept {
+				t.Errorf("workspace exists = %v, want %v", got, tc.wantWSKept)
+			}
+			assertOutcomeEventDiagnostic(t, out.String(), r.Name, b.ID, tc.runID, tc.wantEvent, events.Path(r.Path))
+		})
+	}
+}
+
+func assertOutcomeEvent(t *testing.T, r *Repo, want events.Event) {
+	t.Helper()
+	evs, err := r.Log.Read()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var matched []events.Event
+	for _, ev := range evs {
+		if ev.Event == want.Event {
+			matched = append(matched, ev)
+		}
+	}
+	if len(matched) != 1 {
+		t.Fatalf("events with name %q = %+v, want 1", want.Event, matched)
+	}
+	got := matched[0]
+	if got.Bead != want.Bead || got.Title != want.Title || got.Run != want.Run ||
+		got.Model != want.Model || got.Detail != want.Detail {
+		t.Errorf("event %q = %+v, want bead=%q title=%q run=%q model=%q detail=%q",
+			want.Event, got, want.Bead, want.Title, want.Run, want.Model, want.Detail)
+	}
+	if got.Mode != "" || got.Link != "" || got.Usage != nil || got.Pricing != nil {
+		t.Errorf("event %q carried extra run fields: mode=%q link=%q usage=%v pricing=%v",
+			want.Event, got.Mode, got.Link, got.Usage, got.Pricing)
+	}
+}
+
+func assertOutcomeEventDiagnostic(t *testing.T, output, repo, bead, runID, eventName, logPath string) {
+	t.Helper()
+	marker := "record " + eventName + ":"
+	var matched []string
+	for line := range strings.SplitSeq(strings.TrimSpace(output), "\n") {
+		if strings.Contains(line, marker) {
+			matched = append(matched, line)
+		}
+	}
+	if len(matched) != 1 {
+		t.Fatalf("lines matching %q = %d, want 1:\n%s", marker, len(matched), output)
+	}
+	for _, want := range []string{repo + " " + bead, runID, eventName, logPath, syscall.EISDIR.Error()} {
+		if !strings.Contains(matched[0], want) {
+			t.Errorf("diagnostic %q missing %q", matched[0], want)
+		}
 	}
 }
 

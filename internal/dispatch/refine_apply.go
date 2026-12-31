@@ -59,7 +59,7 @@ func (d *Dispatcher) applyRefine(ctx context.Context, r *Repo, clock func() time
 		if cur.Has(pipeline.QueueRequest) && slices.Contains(u.Remove, pipeline.QueueRequest) {
 			detail += pipeline.RequestCleared
 		}
-		_ = r.Log.Add(events.Event{Bead: m.ID, Title: title, Event: events.RefineMove, Run: id, Detail: detail})
+		d.recordBeadEvent(r, events.Event{Bead: m.ID, Title: title, Event: events.RefineMove, Run: id, Detail: detail})
 		if m.Action == "ready" {
 			ready = append(ready, fmt.Sprintf("%s (%s)", title, m.ID))
 		}
@@ -76,10 +76,10 @@ func (d *Dispatcher) applyRefine(ctx context.Context, r *Repo, clock func() time
 		}
 		rw.writes = append(rw.writes, pipeline.RoundWrite{ID: bid, Filed: true, Text: &spec})
 		done["idea"]++
-		_ = r.Log.Add(events.Event{Bead: bid, Title: idea.Title, Event: events.RefineMove, Run: id, Detail: "idea: filed deferred"})
+		d.recordBeadEvent(r, events.Event{Bead: bid, Title: idea.Title, Event: events.RefineMove, Run: id, Detail: "idea: filed deferred"})
 	}
 	if notes := strings.TrimSpace(out.Notes); notes != "" {
-		_ = r.Log.Add(events.Event{Event: events.RefineNotes, Run: id, Detail: pipeline.OneLine(notes, 1000)})
+		d.recordBeadEvent(r, events.Event{Event: events.RefineNotes, Run: id, Detail: pipeline.OneLine(notes, 1000)})
 	}
 	if skipped > 0 {
 		d.logf("%s: refinement %s skipped %d moves: changed since the brief, or could not be written", r.Name, id, skipped)
@@ -135,7 +135,7 @@ func (d *Dispatcher) rate(ctx context.Context, r *Repo, run string, m contract.M
 	if err := r.BD.Update(ctx, m.ID, actorDispatcher, beads.Update{IfStatus: cur.Status, IfRevision: cur.Revision, Add: add, Remove: remove}); err != nil {
 		return pipeline.RoundWrite{}, err
 	}
-	_ = r.Log.Add(events.Event{Bead: m.ID, Title: cur.Title, Event: events.RefineMove, Run: run, Detail: "rate: " + pipeline.OneLine(m.Reason, 200)})
+	d.recordBeadEvent(r, events.Event{Bead: m.ID, Title: cur.Title, Event: events.RefineMove, Run: run, Detail: "rate: " + pipeline.OneLine(m.Reason, 200)})
 	return w, nil
 }
 

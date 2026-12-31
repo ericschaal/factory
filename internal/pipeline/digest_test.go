@@ -14,6 +14,39 @@ import (
 
 var digestNow = time.Date(2026, 12, 5, 12, 0, 0, 0, time.UTC)
 
+func TestDigestDue(t *testing.T) {
+	t.Parallel()
+	at := time.Date(2026, 12, 5, 18, 0, 0, 0, time.UTC)
+	for _, tc := range []struct {
+		name          string
+		in            DigestNow
+		wantScheduled bool
+		wantDue       bool
+	}{
+		{"scheduling disabled", DigestNow{Enabled: false, At: at, Now: at}, false, false},
+		{"scheduling disabled with zero time", DigestNow{Enabled: false, Now: at}, false, false},
+		{"enabled with zero scheduled time", DigestNow{Enabled: true, Now: at}, false, false},
+		{"before scheduled time", DigestNow{Enabled: true, At: at, Now: at.Add(-time.Second)}, false, false},
+		{"first attempt at scheduled time", DigestNow{Enabled: true, At: at, Now: at}, true, true},
+		{"first attempt after scheduled time", DigestNow{Enabled: true, At: at, Now: at.Add(time.Minute)}, true, true},
+		{"today's file exists", DigestNow{Enabled: true, At: at, Exists: true, Now: at}, true, false},
+		{"last attempt less than one hour ago", DigestNow{Enabled: true, At: at, Last: at, Now: at.Add(time.Hour - time.Second)}, true, false},
+		{"retry exactly one hour after last attempt", DigestNow{Enabled: true, At: at, Last: at, Now: at.Add(time.Hour)}, true, true},
+		{"retry after one hour when today's file exists", DigestNow{Enabled: true, At: at, Exists: true, Last: at, Now: at.Add(time.Hour)}, true, false},
+		{"retry before scheduled time", DigestNow{Enabled: true, At: at, Last: at.Add(-2 * time.Hour), Now: at.Add(-time.Second)}, false, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			if got := tc.in.Scheduled(); got != tc.wantScheduled {
+				t.Errorf("Scheduled() = %v, want %v", got, tc.wantScheduled)
+			}
+			if got := DigestDue(tc.in); got != tc.wantDue {
+				t.Errorf("DigestDue() = %v, want %v", got, tc.wantDue)
+			}
+		})
+	}
+}
+
 // digestState is the state a needs-human implement record left ago, with
 // the question q ("" for none).
 func digestState(ago time.Duration, q string) State {

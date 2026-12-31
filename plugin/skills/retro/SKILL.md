@@ -33,7 +33,9 @@ week: its id, its repo, its title (for the factory's own beads), how often
 each kind of friction happened, review rounds that asked for changes, what
 it cost, the day it last happened, the factory versions it happened on, and
 NEW when some of it happened since the last retro. Indented lines are the
-agents' and the dispatcher's own words on why.
+agents' and the dispatcher's own words on why. One marked `(before the last
+retro)` is from before that retro, so do not take it for the reason the line
+is NEW.
 
 Beads in other repos show only as `private-…` ids and counts. Their work is
 not yours to judge, and their text is never shown: count them as evidence

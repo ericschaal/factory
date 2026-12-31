@@ -64,7 +64,7 @@ func RequestReplan(ctx context.Context, r *Repo, id, seen string, answers []pipe
 		if err != nil {
 			return "", err
 		}
-		_ = r.BD.Comment(ctx, id, "", "The lead closed it: "+send.Why)
+		r.leadComment(ctx, id, "The lead closed it: "+send.Why)
 		return out, nil
 	case contract.ThenPark:
 		return setAside(ctx, r, b, s, "The lead set it for later: "+send.Why)
@@ -87,7 +87,7 @@ func RequestReplan(ctx context.Context, r *Repo, id, seen string, answers []pipe
 	case text == "":
 		text = "Sent to the planner, to plan it."
 	}
-	_ = r.BD.Comment(ctx, id, "", text)
+	r.leadComment(ctx, id, text)
 	_ = r.Log.Add(events.Event{Bead: id, Title: b.Title, Event: events.ReplanAsked, Detail: pipeline.OneLine(text, 120)})
 	return id + " went to the planner: it starts when the dispatcher has a free run slot.", nil
 }
@@ -116,7 +116,7 @@ func (d *Dispatcher) maybeReplan(ctx context.Context, r *Repo, ctrl *config.Cont
 		return
 	}
 	id := newID(runrec.RunPrefix+"replan-", d.Now())
-	_ = r.Log.Add(events.Event{Bead: b.ID, Title: b.Title, Event: events.ReplanStarted, Run: id, Model: model, Link: logPath(r, id)})
+	d.recordBeadEvent(r, events.Event{Bead: b.ID, Title: b.Title, Event: events.ReplanStarted, Run: id, Model: model, Link: logPath(r, id)})
 	d.startPlanning(ctx, r, func(ctx context.Context) {
 		d.replan(ctx, r, id, ws, b.ID, model)
 	})
@@ -134,7 +134,7 @@ func (d *Dispatcher) replan(ctx context.Context, r *Repo, run, ws, bead, model s
 	if errors.As(res.Err, &limit) {
 		// It stays marked, and starts again once the limit ends.
 		ev.Detail = "usage limit"
-		_ = r.Log.Add(ev)
+		d.recordBeadEvent(r, ev)
 		d.pauseForLimit(model, limit)
 		return
 	}
@@ -146,7 +146,7 @@ func (d *Dispatcher) replan(ctx context.Context, r *Repo, run, ws, bead, model s
 			d.logf("%s %s: replan failed (%s), and recording it failed: %v", r.Name, bead, failure, err)
 		}
 	}
-	_ = r.Log.Add(ev)
+	d.recordBeadEvent(r, ev)
 }
 
 // replanFailed takes the replan mark off the bead and records why, unless
@@ -195,7 +195,7 @@ func (d *Dispatcher) replanRound(ctx context.Context, r *Repo, run, ws, id, mode
 	}
 	var problem string
 	res, end, err := d.planningTurns(ctx, model, spec, func(raw []byte, session string) (bool, error) {
-		reportProblem(r, events.Event{Bead: id, Run: run, Link: logPath(r, run)}, raw, &problem)
+		reportProblem(d.logf, r, events.Event{Bead: id, Run: run, Link: logPath(r, run)}, raw, &problem)
 		p, err := schema.Decode[contract.Plan](raw)
 		if err != nil {
 			return false, err

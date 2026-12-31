@@ -167,3 +167,85 @@ func TestDecideQueue(t *testing.T) {
 		})
 	}
 }
+
+func TestDecideApprove(t *testing.T) {
+	// risky is a shaped bead that names one risk the lead has not approved,
+	// changed by edit.
+	risky := func(edit func(*beadtype.Bead)) beadtype.Bead {
+		return readyBead(func(b *beadtype.Bead) {
+			b.Labels = append(b.Labels, Refined, "risk:security")
+			if edit != nil {
+				edit(b)
+			}
+		})
+	}
+	add := func(labels ...string) func(*beadtype.Bead) {
+		return func(b *beadtype.Bead) { b.Labels = append(b.Labels, labels...) }
+	}
+	drop := func(labels ...string) func(*beadtype.Bead) {
+		return func(b *beadtype.Bead) {
+			b.Labels = slices.DeleteFunc(b.Labels, func(l string) bool { return slices.Contains(labels, l) })
+		}
+	}
+	both := func(edits ...func(*beadtype.Bead)) func(*beadtype.Bead) {
+		return func(b *beadtype.Bead) {
+			for _, edit := range edits {
+				edit(b)
+			}
+		}
+	}
+	belowBar := func(b *beadtype.Bead) { b.Design = "x.go" }
+	const (
+		unrefined = "has nothing to approve: refinement has not checked it yet; it shows in Needs you once it has"
+		queued    = "has nothing to approve: it is queued already"
+		unshaped  = "has nothing to approve: it is not ready, or it waits on someone"
+		noRisk    = "has no risk left to approve"
+		bar       = "cannot be approved: it no longer meets the bar: its design names nothing out of scope ('Out of scope: …')"
+	)
+	for _, tt := range []struct {
+		name  string
+		b     beadtype.Bead
+		risks []string
+		err   string
+	}{
+		{"eligible", risky(nil), []string{"security"}, ""},
+		{"eligible: only the risks not yet approved", risky(add("risk:design", "approved:security")), []string{"design"}, ""},
+		{"eligible: a covered risk is not the lead's", risky(add("risk:design", "covered:design")), []string{"security"}, ""},
+
+		{"unrefined", risky(drop(Refined)), nil, unrefined},
+		{"queued already", risky(add(beadtype.StageImplement)), nil, queued},
+		{"unshaped: not ready", risky(drop(beadtype.Ready)), nil, unshaped},
+		{"unshaped: set aside", risky(add(beadtype.SetAside)), nil, unshaped},
+		{"blocked: waits for an answer", risky(add(beadtype.NeedsHuman)), nil, unshaped},
+		{"blocked: held", risky(func(b *beadtype.Bead) { b.Assignee = "run-1" }), nil, unshaped},
+		{"blocked: plan edit pending", risky(add(PlanEditPending)), nil, unshaped},
+		{"no risk named", risky(drop("risk:security")), nil, noRisk},
+		{"every risk approved", risky(add("approved:security")), nil, noRisk},
+		{"every risk covered", risky(add("covered:security")), nil, noRisk},
+		{"below the bar", risky(belowBar), nil, bar},
+
+		{"unrefined before no risk", risky(drop(Refined, "risk:security")), nil, unrefined},
+		{"unrefined before the bar", risky(both(drop(Refined), belowBar)), nil, unrefined},
+		{"queued before unshaped", risky(both(drop(Refined), add(beadtype.StageImplement))), nil, queued},
+		{"queued before no risk", risky(both(drop("risk:security"), add(beadtype.StageImplement))), nil, queued},
+		{"queued before the bar", risky(both(add(beadtype.StageImplement), belowBar)), nil, queued},
+		{"blocked and unrefined is unshaped", risky(both(drop(Refined), add(beadtype.NeedsHuman))), nil, unshaped},
+		{"unshaped before no risk", risky(both(drop("risk:security"), add(beadtype.NeedsHuman))), nil, unshaped},
+		{"unshaped before the bar", risky(both(add(beadtype.NeedsHuman), belowBar)), nil, unshaped},
+		{"no risk before the bar", risky(both(drop("risk:security"), belowBar)), nil, noRisk},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			risks, err := DecideApprove(&tt.b)
+			if !slices.Equal(risks, tt.risks) {
+				t.Errorf("risks = %v, want %v", risks, tt.risks)
+			}
+			var got string
+			if err != nil {
+				got = err.Error()
+			}
+			if got != tt.err {
+				t.Errorf("err = %q, want %q", got, tt.err)
+			}
+		})
+	}
+}

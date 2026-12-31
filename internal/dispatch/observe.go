@@ -104,7 +104,11 @@ func (r *Repo) observe(ctx context.Context, b *beads.Bead, withPR bool) (pipelin
 	}
 	base := "origin/" + r.Branch()
 	head := v.PR.HeadRefOid
-	if !r.Git.Exists(ctx, head) {
+	found, err := r.Git.Exists(ctx, head)
+	if err != nil {
+		return v, err
+	}
+	if !found {
 		return v, fmt.Errorf("PR head %s: %w", head, pipeline.ErrHeadNotFetched)
 	}
 	if pipeline.NeedsBase(v) {
@@ -118,17 +122,12 @@ func (r *Repo) observe(ctx context.Context, b *beads.Bead, withPR bool) (pipelin
 		}
 	}
 	v.Approval = pipeline.ReviewApproval(v.State, v.PR.URL)
-	if v.Approval.Reviewed != "" {
-		// A reviewed sha that does not exist (typed by hand, wrong) never approves.
-		if r.Git.Exists(ctx, v.Approval.Reviewed) {
-			ok, err := r.Git.CleanUpdate(ctx, v.Approval.Reviewed, head, base)
-			if err != nil {
-				return v, err
-			}
-			v.Approval.Valid = ok
-		}
+	found, err = r.Git.Exists(ctx, v.Approval.Reviewed)
+	if err != nil || !found {
+		return v, err
 	}
-	return v, nil
+	v.Approval.Valid, err = r.Git.CleanUpdate(ctx, v.Approval.Reviewed, head, base)
+	return v, err
 }
 
 // findPR is the bead's PR: url (the state's), else the open PR of its

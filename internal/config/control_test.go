@@ -90,7 +90,7 @@ func TestUpdateControlConcurrent(t *testing.T) {
 			t.Error(err)
 		}
 	}
-	c, err := LoadControl()
+	c, err := DefaultControl().Load()
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -177,7 +177,7 @@ func TestUpdateControlProcesses(t *testing.T) {
 		}
 	}
 	wg.Wait()
-	c, err := LoadControl()
+	c, err := DefaultControl().Load()
 	if err != nil {
 		t.Fatal(err)
 	}
