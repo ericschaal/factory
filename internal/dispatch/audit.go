@@ -133,13 +133,13 @@ func (d *Dispatcher) audit(ctx context.Context, r *Repo, id, model string, last 
 		return true, d.fileAudit(ctx, r, specs)
 	})
 	switch end {
-	case planningApplied:
+	case pipeline.PlanningApplied:
 		return res, nil
-	case planningLimit:
+	case pipeline.PlanningLimit:
 		return res, res.Err
-	case planningKilled:
+	case pipeline.PlanningKilled:
 		return res, errors.New("it ran past the timeout, or the dispatcher stopped")
-	case planningStartErr:
+	case pipeline.PlanningStartErr:
 		return res, fmt.Errorf("could not start: %w", err)
 	}
 	return res, err
