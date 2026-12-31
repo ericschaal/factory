@@ -1,8 +1,10 @@
 package pipeline
 
 import (
+	"cmp"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 
@@ -10,6 +12,40 @@ import (
 	"github.com/ericschaal/factory/internal/contract"
 	"github.com/ericschaal/factory/internal/events"
 )
+
+// ReplanNow holds the conditions for starting a replan in one repo.
+type ReplanNow struct {
+	Paused   bool
+	FreeSlot bool
+	Planning bool
+}
+
+// Possible reports whether to look for a waiting bead.
+func (n ReplanNow) Possible() bool {
+	return !n.Paused && n.FreeSlot && !n.Planning
+}
+
+// NextReplan returns the next eligible bead, if any, without changing waiting.
+// The lead's sends take precedence over refinement's, oldest first within each.
+func NextReplan(waiting []beadtype.Bead) (beadtype.Bead, bool) {
+	eligible := slices.DeleteFunc(slices.Clone(waiting), func(b beadtype.Bead) bool { return b.Has(PlanEditPending) })
+	if len(eligible) == 0 {
+		return beadtype.Bead{}, false
+	}
+	return slices.MinFunc(eligible, func(a, b beadtype.Bead) int {
+		if c := cmp.Compare(btoi(a.Has(RefineSent)), btoi(b.Has(RefineSent))); c != 0 {
+			return c
+		}
+		return a.UpdatedAt.Compare(b.UpdatedAt)
+	}), true
+}
+
+func btoi(b bool) int {
+	if b {
+		return 1
+	}
+	return 0
+}
 
 // Replannable says why the lead cannot send bead b's planner answers, nil
 // when they can: only a Backlog bead nobody holds, and not an epic, which
