@@ -1,13 +1,18 @@
 package dispatch
 
 import (
+	"context"
+	"errors"
 	"fmt"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/ericschaal/factory/internal/beads"
+	"github.com/ericschaal/factory/internal/config"
 	"github.com/ericschaal/factory/internal/contract"
+	"github.com/ericschaal/factory/internal/events"
 	"github.com/ericschaal/factory/internal/notify"
 	"github.com/ericschaal/factory/internal/pipeline"
 	"github.com/ericschaal/factory/internal/runrec"
@@ -74,6 +79,107 @@ func TestRenderNeedsYou(t *testing.T) {
 				if col := strings.Index(lines[i], fmt.Sprintf("%q", it.Title)); col != titleCol {
 					t.Errorf("row %d title col = %d, want %d:\n%s", i, col, titleCol, got)
 				}
+			}
+		})
+	}
+}
+
+// statusStore is a repo's beads and goals as Status reads them, with the
+// errors its reads fail with. A read Status does not make panics.
+type statusStore struct {
+	beadStore
+	beads   []beads.Bead     // what every list but the deferred one returns
+	listErr map[string]error // by the status listed
+	kv      map[string]string
+	kvErr   map[string]error
+}
+
+func (s statusStore) List(_ context.Context, status, _ string) ([]beads.Bead, error) {
+	if err := s.listErr[status]; err != nil {
+		return nil, err
+	}
+	if status == beads.StatusDeferred {
+		return nil, nil
+	}
+	return s.beads, nil
+}
+
+func (s statusStore) Ready(context.Context, []string) ([]beads.Bead, error) { return nil, nil }
+
+func (s statusStore) KVGet(_ context.Context, key string) (string, bool, error) {
+	v, ok := s.kv[key]
+	return v, ok, s.kvErr[key]
+}
+
+// A read that fails says so in the section that opens the status, beside what
+// the other reads and the other repos found.
+func TestStatusNeedsYouFailedReads(t *testing.T) {
+	const active = "open,in_progress,blocked"
+	asks := []beads.Bead{{ID: "t-1", Title: "Asks", Status: beads.StatusBlocked, Labels: []string{beads.NeedsHuman}}}
+	goals := map[string]string{BriefKey: `{"purpose":"p","goals":[{"id":"export","goal":"Export to CSV.","done":"d"}]}`}
+	locked := errors.New("database is locked\n(bd: exit status 1)")
+	long := errors.New("locked " + strings.Repeat("x", 200))
+	unchecked := func(what, cause string) string {
+		return fmt.Sprintf("  not checked demo %q: could not check whether any need you: %s\n", what, cause)
+	}
+	const oneLine = "database is locked (bd: exit status 1)"
+	const answer = "  answer      t-1  \"Asks\"\n"
+
+	cases := []struct {
+		name        string
+		demo        statusStore
+		healthy     *statusStore // a second repo, listed first
+		want        string       // the section that opens the status
+		unavailable bool         // demo's summary says bd is unavailable
+	}{
+		{name: "all read, nothing waits", demo: statusStore{kv: goals}, want: "Nothing needs you\n"},
+		{name: "bead listing fails",
+			demo: statusStore{listErr: map[string]error{active: locked}},
+			want: "Needs you\n" + unchecked("beads", oneLine), unavailable: true},
+		{name: "deferred listing fails",
+			demo: statusStore{listErr: map[string]error{beads.StatusDeferred: locked}},
+			want: "Needs you\n" + unchecked("beads", oneLine), unavailable: true},
+		{name: "long cause is cut",
+			demo: statusStore{listErr: map[string]error{active: long}},
+			want: "Needs you\n" + unchecked("beads", pipeline.OneLine(long.Error(), 160)), unavailable: true},
+		{name: "brief unread",
+			demo: statusStore{beads: asks, kvErr: map[string]error{BriefKey: locked}},
+			want: "Needs you\n" + answer + unchecked("goals", "read the product brief: "+oneLine)},
+		{name: "goal's beads unread",
+			demo: statusStore{beads: asks, kv: goals, listErr: map[string]error{beads.StatusAll: locked}},
+			want: "Needs you\n" + answer + unchecked("goals", oneLine)},
+		{name: "goal answers unread",
+			demo: statusStore{beads: asks, kv: goals, kvErr: map[string]error{NotYetKey: locked}},
+			want: "Needs you\n" + answer + unchecked("goals", "read the goal answers: "+oneLine)},
+		{name: "healthy repo beside a failed one",
+			healthy: &statusStore{beads: asks},
+			demo:    statusStore{listErr: map[string]error{active: locked}},
+			want:    "Needs you\n" + answer + unchecked("beads", oneLine), unavailable: true},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			repo := func(name string, bd statusStore) *Repo {
+				dir := t.TempDir()
+				return testRepo(&Repo{Name: name, Path: dir, BD: bd, Log: events.Open(dir, name)}, nil)
+			}
+			var repos []*Repo
+			if c.healthy != nil {
+				repos = append(repos, repo("app", *c.healthy))
+			}
+			repos = append(repos, repo("demo", c.demo))
+			ctrl := config.ControlFile(filepath.Join(t.TempDir(), "state.json"))
+
+			st := Status(t.Context(), &config.Global{}, ctrl, repos, time.Now())
+			_, rest, _ := strings.Cut(st, "\n\n")
+			section, _, ok := strings.Cut(rest, "\n"+repos[0].Name)
+			if !ok {
+				t.Fatalf("no %s section in status:\n%s", repos[0].Name, st)
+			}
+			if section != c.want {
+				t.Errorf("status opens with:\n%s\nwant:\n%s", section, c.want)
+			}
+			if got := strings.Contains(st, "\ndemo\n  bd unavailable: "); got != c.unavailable {
+				t.Errorf("demo's summary says bd unavailable: %v, want %v:\n%s", got, c.unavailable, st)
 			}
 		})
 	}
