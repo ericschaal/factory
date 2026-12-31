@@ -3,6 +3,7 @@ package dispatch
 import (
 	"context"
 	"fmt"
+	"os"
 	"path/filepath"
 	"strings"
 	"time"
@@ -53,8 +54,25 @@ func (lr *liveRun) event() events.Event {
 }
 
 func (d *Dispatcher) recordRunEvent(r *Repo, ev events.Event) {
+	recordEvent(d.logf, r, ev)
+}
+
+func recordEvent(logf func(string, ...any), r *Repo, ev events.Event) {
 	if err := r.Log.Add(ev); err != nil {
-		d.logf("%s %s: run %s: record %s: %v", r.Name, ev.Bead, ev.Run, ev.Event, err)
+		if logf == nil {
+			logf = func(format string, a ...any) { fmt.Fprintf(os.Stderr, format+"\n", a...) }
+		}
+		var prefix strings.Builder
+		prefix.WriteString(r.Name)
+		if ev.Bead != "" {
+			prefix.WriteByte(' ')
+			prefix.WriteString(ev.Bead)
+		}
+		if ev.Run != "" {
+			prefix.WriteString(": run ")
+			prefix.WriteString(ev.Run)
+		}
+		logf("%s: record %s: %v", prefix.String(), ev.Event, err)
 	}
 }
 

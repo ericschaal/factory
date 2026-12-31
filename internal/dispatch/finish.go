@@ -95,7 +95,7 @@ func (d *Dispatcher) finish(ctx context.Context, lr *liveRun, e pipeline.Exit) {
 	case pipeline.Failed:
 		d.finishFailed(ctx, lr, s, e, "")
 	case pipeline.ClaimLost:
-		lr.claimLost()
+		d.claimLost(lr)
 	}
 	d.cleanupRun(lr)
 }

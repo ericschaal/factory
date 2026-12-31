@@ -153,6 +153,9 @@ func (d *Dispatcher) SetNow(now func() time.Time) {
 }
 
 func (d *Dispatcher) logf(format string, a ...any) {
+	if d.Out == nil {
+		return
+	}
 	fmt.Fprintf(d.Out, "%s %s\n", d.Now().Format("15:04:05"), fmt.Sprintf(format, a...))
 }
 
