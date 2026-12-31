@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"syscall"
 	"testing"
@@ -338,6 +339,128 @@ func TestE2EAuditForced(t *testing.T) {
 	}
 	if runs != 2 {
 		t.Errorf("%d audits: the request was used more than once", runs)
+	}
+}
+
+func TestE2EAuditStartWriteFailure(t *testing.T) {
+	for _, tc := range []struct {
+		name                 string
+		requeue, failRestore bool
+	}{
+		{name: "retry"},
+		{name: "fresh request", requeue: true},
+		{name: "restore fails", failRestore: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h := newHarness(t, 2, false)
+			var runs int
+			var briefs []string
+			h.auditScript(&runs, &briefs, func() agentrun.Result {
+				return result(map[string]any{"findings": []any{}})
+			})
+			h.merged(1, "m", time.Now())
+			key := controlKey(h.r)
+			ctrl, err := h.d.Control.Update(func(c *config.Control) {
+				c.Audit = []string{"/elsewhere", key}
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			ctx, cancel := context.WithCancel(h.ctx)
+			defer cancel()
+			var restore func()
+			tmp := string(h.d.Control) + ".tmp"
+			h.d.SetNow(func() time.Time {
+				if restore != nil {
+					return time.Now()
+				}
+				c, err := h.d.Control.Load()
+				if err != nil {
+					t.Fatal(err)
+				}
+				if slices.Contains(c.Audit, key) {
+					return time.Now()
+				}
+				restore = blockJournal(t, h.r)
+				cancel()
+				if tc.requeue {
+					if _, err := RequestAudit(h.ctx, h.d.Control, h.r); err != nil {
+						t.Fatal(err)
+					}
+				}
+				if tc.failRestore {
+					if err := os.Mkdir(tmp, 0o700); err != nil {
+						t.Fatal(err)
+					}
+				}
+				return time.Now()
+			})
+			h.d.maybeAudit(ctx, h.r, ctrl, true)
+			h.d.SetNow(nil)
+			if restore == nil {
+				t.Fatal("audit request was never cleared")
+			}
+			restore()
+			h.waitRefine()
+			if runs != 0 || len(h.d.planningRuns()) != 0 {
+				t.Fatal("started a worker without recording the start")
+			}
+			log := h.out.String()
+			if !strings.Contains(log, "record audit start:") {
+				t.Fatalf("missing start error: %s", log)
+			}
+			if got := strings.Contains(log, "restore the forced audit request:"); got != tc.failRestore || (got && !strings.Contains(log, tmp)) {
+				t.Errorf("restore error logged = %t, want %t: %s", got, tc.failRestore, log)
+			}
+			ctrl, err = h.d.Control.Load()
+			if err != nil {
+				t.Fatal(err)
+			}
+			want := []string{"/elsewhere"}
+			if !tc.failRestore {
+				want = append(want, key)
+			}
+			if !slices.Equal(ctrl.Audit, want) {
+				t.Fatalf("requests = %v, want %v", ctrl.Audit, want)
+			}
+			if tc.failRestore {
+				return
+			}
+
+			h.d.maybeAudit(h.ctx, h.r, ctrl, true)
+			h.waitRefine()
+			ctrl, err = h.d.Control.Load()
+			if err != nil {
+				t.Fatal(err)
+			}
+			if runs != 1 || !slices.Equal(ctrl.Audit, []string{"/elsewhere"}) {
+				t.Errorf("after retry: %d audits, requests %v", runs, ctrl.Audit)
+			}
+		})
+	}
+}
+
+func TestE2EScheduledAuditStartWriteFailure(t *testing.T) {
+	h := newHarness(t, 2, false)
+	h.merged(pipeline.AuditMerges, "m", time.Now())
+	lock := events.Path(h.r.Path) + ".lock"
+	if err := os.Remove(lock); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(lock, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	h.d.maybeAudit(h.ctx, h.r, &config.Control{}, true)
+	if log := h.out.String(); !strings.Contains(log, "record audit start:") {
+		t.Fatalf("missing start error: %s", log)
+	}
+	ctrl, err := h.d.Control.Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(ctrl.Audit) != 0 {
+		t.Errorf("scheduled audit queued requests %v", ctrl.Audit)
 	}
 }
 
