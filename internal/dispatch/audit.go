@@ -68,7 +68,7 @@ func (d *Dispatcher) maybeAudit(ctx context.Context, r *Repo, ctrl *config.Contr
 	// It does not start until the request is cleared, so a control file it
 	// cannot write does not spend a run every tick.
 	if n.Forced {
-		if _, err := d.Control.Update(func(c *config.Control) {
+		if _, err := d.Control.UpdateContext(ctx, func(c *config.Control) {
 			c.Audit = slices.DeleteFunc(c.Audit, func(s string) bool { return s == controlKey(r) })
 		}); err != nil {
 			d.logf("%s: audit: clearing the request: %v", r.Name, err)

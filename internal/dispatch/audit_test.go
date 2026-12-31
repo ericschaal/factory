@@ -9,6 +9,7 @@ import (
 	"strings"
 	"syscall"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/ericschaal/factory/internal/agent"
@@ -17,6 +18,7 @@ import (
 	"github.com/ericschaal/factory/internal/beads/beadtype"
 	"github.com/ericschaal/factory/internal/config"
 	"github.com/ericschaal/factory/internal/events"
+	"github.com/ericschaal/factory/internal/filelock"
 	"github.com/ericschaal/factory/internal/pipeline"
 )
 
@@ -339,6 +341,77 @@ func TestE2EAuditForced(t *testing.T) {
 	}
 	if runs != 2 {
 		t.Errorf("%d audits: the request was used more than once", runs)
+	}
+}
+
+func TestAuditForcedCancelWhileLocked(t *testing.T) {
+	t.Parallel()
+	dir, _, _, _ := repoUpToDateWithMain(t, "demo-1")
+	r := NewRepo(dir, defaultRepo())
+	r.SetFacts(Facts{Branch: "main"})
+	r.BD = emptyRefineStore{}
+	var out strings.Builder
+	backend := planningStartFunc{start: func(context.Context, agent.Spec) (agent.Run, error) {
+		t.Error("audit runner invoked")
+		return nil, context.Canceled
+	}}
+	d := New(&config.Global{Cap: 1, RepoCap: 1}, []*Repo{r}, map[string]agent.Backend{"claude": backend}, nil, &out)
+	d.Control = config.ControlFile(filepath.Join(t.TempDir(), "state.json"))
+	key := controlKey(r)
+	ctrl, err := d.Control.Update(func(c *config.Control) { c.Audit = []string{key} })
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	synctest.Test(t, func(t *testing.T) {
+		lock, err := filelock.Lock(string(d.Control) + ".lock")
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer lock.Close()
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		done := make(chan struct{})
+		go func() {
+			defer close(done)
+			d.maybeAudit(ctx, r, ctrl, true)
+		}()
+		synctest.Wait()
+		select {
+		case <-done:
+			t.Fatalf("audit returned before cancellation: %s", out.String())
+		default:
+		}
+		cancel()
+		select {
+		case <-done:
+		case <-time.After(time.Second):
+			t.Error("audit still waiting for the control lock after cancellation")
+			lock.Close()
+			select {
+			case <-done:
+				synctest.Wait()
+			case <-time.After(time.Second):
+				t.Fatal("audit did not return after unlocking")
+			}
+		}
+	})
+
+	ctrl, err = d.Control.Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(ctrl.Audit, []string{key}) {
+		t.Errorf("requests = %v, want [%s]", ctrl.Audit, key)
+	}
+	evs, err := r.Log.Read()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, ev := range evs {
+		if ev.Event == events.AuditStarted {
+			t.Errorf("unexpected audit start: %+v", ev)
+		}
 	}
 }
 
