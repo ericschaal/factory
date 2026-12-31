@@ -332,3 +332,85 @@ func TestReviewCompletionEvents(t *testing.T) {
 		t.Errorf("wrong review payloads: %+v", evs)
 	}
 }
+
+type cleanupSpyJob struct {
+	job
+	cleaned bool
+}
+
+func (j *cleanupSpyJob) cleanup(*Dispatcher, *Repo) { j.cleaned = true }
+
+func TestClaimLostEventFailureKeepsResult(t *testing.T) {
+	t.Parallel()
+	const runID = "factory-lost"
+
+	t.Run("releaseTo", func(t *testing.T) {
+		t.Parallel()
+		r := NewRepo(filepath.Join(t.TempDir(), "demo"), nil)
+		if err := os.MkdirAll(events.Path(r.Path), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		b := &beads.Bead{ID: "b-1", Status: beads.StatusInProgress, Assignee: runID, Labels: []string{beads.StageImplement, pipeline.Refined}}
+		r.BD = completionStore{bead: b, updateErr: beads.ErrGuard}
+		var out strings.Builder
+		d := &Dispatcher{Out: &out}
+		lr := &liveRun{id: runID, repo: r, bead: b, start: pipeline.Start{Skill: runrec.SkillImplement}}
+		released, err := d.releaseTo(t.Context(), lr, pipeline.State{}, beads.Update{Status: beads.StatusOpen}, &runrec.Write{Run: runID})
+		if released || err != nil {
+			t.Fatalf("releaseTo = (%v, %v), want (false, nil)", released, err)
+		}
+		for _, want := range []string{"demo b-1: run " + runID + ": record " + events.RunEnded + ":", events.Path(r.Path), syscall.EISDIR.Error()} {
+			if !strings.Contains(out.String(), want) {
+				t.Errorf("diagnostic %q missing %q", out.String(), want)
+			}
+		}
+	})
+
+	t.Run("closeAfterImplement", func(t *testing.T) {
+		t.Parallel()
+		r := NewRepo(filepath.Join(t.TempDir(), "demo"), nil)
+		if err := os.MkdirAll(events.Path(r.Path), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		b := &beads.Bead{ID: "b-1", Status: beads.StatusInProgress, Assignee: runID, Labels: []string{beads.StageImplement, pipeline.Refined}}
+		r.BD = completionStore{bead: b, updateErr: beads.ErrGuard}
+		var out strings.Builder
+		d := &Dispatcher{Out: &out}
+		lr := &liveRun{id: runID, repo: r, bead: b, start: pipeline.Start{Skill: runrec.SkillImplement}}
+		if err := d.closeAfterImplement(t.Context(), lr, pipeline.State{}, pipeline.Close{Reason: "already done"}, runrec.Write{Run: runID}); err != nil {
+			t.Fatalf("closeAfterImplement = %v, want nil", err)
+		}
+		for _, want := range []string{"demo b-1: run " + runID + ": record " + events.RunEnded + ":", events.Path(r.Path), syscall.EISDIR.Error()} {
+			if !strings.Contains(out.String(), want) {
+				t.Errorf("diagnostic %q missing %q", out.String(), want)
+			}
+		}
+	})
+
+	t.Run("finish", func(t *testing.T) {
+		t.Parallel()
+		r := NewRepo(filepath.Join(t.TempDir(), "demo"), nil)
+		if err := os.MkdirAll(events.Path(r.Path), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		b := &beads.Bead{ID: "b-1", Status: beads.StatusBlocked, Assignee: "", Labels: []string{beads.StageImplement, beads.NeedsHuman}}
+		r.BD = completionStore{bead: b}
+		n := &fakeNotifier{}
+		var out strings.Builder
+		d := New(&config.Global{}, []*Repo{r}, nil, n, &out)
+		spy := &cleanupSpyJob{}
+		lr := &liveRun{id: runID, repo: r, bead: b, job: spy, start: pipeline.Start{Skill: runrec.SkillImplement}}
+		d.finish(t.Context(), lr, pipeline.Exit{})
+		if !spy.cleaned {
+			t.Error("finish did not clean up the lost-claim run")
+		}
+		if len(n.sent) != 0 {
+			t.Errorf("stale run sent notifications: %s", n.texts())
+		}
+		for _, want := range []string{"demo b-1: run " + runID + ": record " + events.RunEnded + ":", events.Path(r.Path), syscall.EISDIR.Error()} {
+			if !strings.Contains(out.String(), want) {
+				t.Errorf("diagnostic %q missing %q", out.String(), want)
+			}
+		}
+	})
+}

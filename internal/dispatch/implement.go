@@ -167,7 +167,7 @@ func (d *Dispatcher) closeAfterImplement(ctx context.Context, lr *liveRun, s pip
 	u := beads.Update{IfStatus: beads.StatusInProgress, IfAssignee: beads.Ptr(lr.id), Status: beads.StatusInProgress}
 	switch err := d.commit(ctx, r, lr.bead.ID, lr.id, s, &w, u); {
 	case errors.Is(err, beads.ErrGuard):
-		lr.claimLost()
+		d.claimLost(lr)
 		return nil
 	case err != nil:
 		return err

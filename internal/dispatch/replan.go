@@ -116,7 +116,7 @@ func (d *Dispatcher) maybeReplan(ctx context.Context, r *Repo, ctrl *config.Cont
 		return
 	}
 	id := newID(runrec.RunPrefix+"replan-", d.Now())
-	_ = r.Log.Add(events.Event{Bead: b.ID, Title: b.Title, Event: events.ReplanStarted, Run: id, Model: model, Link: logPath(r, id)})
+	d.recordBeadEvent(r, events.Event{Bead: b.ID, Title: b.Title, Event: events.ReplanStarted, Run: id, Model: model, Link: logPath(r, id)})
 	d.startPlanning(ctx, r, func(ctx context.Context) {
 		d.replan(ctx, r, id, ws, b.ID, model)
 	})
@@ -134,7 +134,7 @@ func (d *Dispatcher) replan(ctx context.Context, r *Repo, run, ws, bead, model s
 	if errors.As(res.Err, &limit) {
 		// It stays marked, and starts again once the limit ends.
 		ev.Detail = "usage limit"
-		_ = r.Log.Add(ev)
+		d.recordBeadEvent(r, ev)
 		d.pauseForLimit(model, limit)
 		return
 	}
@@ -146,7 +146,7 @@ func (d *Dispatcher) replan(ctx context.Context, r *Repo, run, ws, bead, model s
 			d.logf("%s %s: replan failed (%s), and recording it failed: %v", r.Name, bead, failure, err)
 		}
 	}
-	_ = r.Log.Add(ev)
+	d.recordBeadEvent(r, ev)
 }
 
 // replanFailed takes the replan mark off the bead and records why, unless
@@ -195,7 +195,7 @@ func (d *Dispatcher) replanRound(ctx context.Context, r *Repo, run, ws, id, mode
 	}
 	var problem string
 	res, end, err := d.planningTurns(ctx, model, spec, func(raw []byte, session string) (bool, error) {
-		reportProblem(r, events.Event{Bead: id, Run: run, Link: logPath(r, run)}, raw, &problem)
+		reportProblem(d.logf, r, events.Event{Bead: id, Run: run, Link: logPath(r, run)}, raw, &problem)
 		p, err := schema.Decode[contract.Plan](raw)
 		if err != nil {
 			return false, err

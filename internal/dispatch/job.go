@@ -155,7 +155,7 @@ func (d *Dispatcher) finishJob(ctx context.Context, lr *liveRun, b *beads.Bead, 
 	r := lr.repo
 	err := cmp.Or(e.Result.Err, pipeline.ErrNoResult)
 	if e.Result.Structured != nil {
-		reportProblem(r, lr.event(), e.Result.Structured, &lr.problem)
+		reportProblem(d.logf, r, lr.event(), e.Result.Structured, &lr.problem)
 		err = lr.job.check(ctx, d, r, e.Result.Structured)
 	}
 	_, readFailed := errors.AsType[reviewTreeErr](err)
@@ -214,7 +214,7 @@ func (d *Dispatcher) finishJob(ctx context.Context, lr *liveRun, b *beads.Bead, 
 // itself (contract.Problem), so the retro sees it whatever became of the
 // result. last is the problem already logged for this run: a repair turn
 // that repeats it logs nothing.
-func reportProblem(r *Repo, ev events.Event, raw []byte, last *string) {
+func reportProblem(logf func(string, ...any), r *Repo, ev events.Event, raw []byte, last *string) {
 	var p contract.Problem
 	if json.Unmarshal(raw, &p) != nil {
 		return
@@ -225,7 +225,7 @@ func reportProblem(r *Repo, ev events.Event, raw []byte, last *string) {
 	}
 	*last = text
 	ev.Event, ev.Detail, ev.Usage = events.RunProblem, text, nil
-	_ = r.Log.Add(ev)
+	recordEvent(logf, r, ev)
 }
 
 // retryApply puts a run whose result could not be applied back, to be
@@ -252,10 +252,10 @@ func (d *Dispatcher) cleanupRun(lr *liveRun) {
 	}
 }
 
-func (lr *liveRun) claimLost() {
+func (d *Dispatcher) claimLost(lr *liveRun) {
 	ev := lr.event()
 	ev.Event, ev.Detail = events.RunEnded, "the run no longer holds the claim"
-	_ = lr.repo.Log.Add(ev)
+	d.recordBeadEvent(lr.repo, ev)
 }
 
 // releaseTo commits the delivery update and record while the run owns the bead.
@@ -264,7 +264,7 @@ func (d *Dispatcher) releaseTo(ctx context.Context, lr *liveRun, s pipeline.Stat
 	u.IfStatus, u.IfAssignee, u.Assignee = beads.StatusInProgress, beads.Ptr(lr.id), beads.Ptr("")
 	err := d.commit(ctx, lr.repo, lr.bead.ID, lr.id, s, w, u)
 	if errors.Is(err, beads.ErrGuard) {
-		lr.claimLost()
+		d.claimLost(lr)
 		return false, nil
 	}
 	return err == nil, err

@@ -103,7 +103,11 @@ func queueAction(v View, p Policy, now time.Time) Action {
 	case !p.AutoMerge:
 		return ReadyToMerge{Head: v.PR.HeadRefOid}
 	}
-	return NextMerge(v, Enqueue{Head: v.PR.HeadRefOid}, now)
+	method := "merge"
+	if len(p.MergeMethods) > 0 {
+		method = p.MergeMethods[0]
+	}
+	return NextMerge(v, Enqueue{Method: method, Head: v.PR.HeadRefOid}, now)
 }
 
 // headAction decides v, whose CI has not failed, at the head of the line.
