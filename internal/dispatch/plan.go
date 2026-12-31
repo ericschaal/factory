@@ -277,8 +277,8 @@ func riskList(labels []string) string {
 	return "-"
 }
 
-// ReadyBeads lists the ready Backlog beads not yet queued, with the risks
-// each names; "" when there are none.
+// ReadyBeads lists the beads ready in the Backlog (pipeline.ReadyInBacklog),
+// with the risks each names; "" when there are none.
 func ReadyBeads(ctx context.Context, r *Repo) (string, error) {
 	bs, err := r.BD.List(ctx, "open,deferred", "")
 	if err != nil {
@@ -287,8 +287,8 @@ func ReadyBeads(ctx context.Context, r *Repo) (string, error) {
 	var b strings.Builder
 	tw := tabwriter.NewWriter(&b, 0, 4, 2, ' ', 0)
 	n := 0
-	for _, c := range bs {
-		if c.Has(beads.Ready) && c.Stage() == "" {
+	for i := range bs {
+		if c := &bs[i]; pipeline.ReadyInBacklog(c) {
 			fmt.Fprintf(tw, "  %s\t%s\t%s\n", c.ID, c.Title, riskList(c.Labels))
 			n++
 		}

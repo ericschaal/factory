@@ -62,10 +62,23 @@ func Unrefined(b *beadtype.Bead) bool {
 	return waitsInBacklog(b) && !b.Has(Refined)
 }
 
-// waitsInBacklog reports whether b is ready and nothing has queued it: open,
-// with no stage, and neither set aside nor waiting on anyone.
+// ReadyInBacklog reports whether b is ready in the Backlog and refinement or
+// the queue can still take it: open, or deferred and unrefined. Once refined,
+// a deferred bead is past refinement and cannot join the queue.
+func ReadyInBacklog(b *beadtype.Bead) bool {
+	return (b.Status == beadtype.StatusOpen || b.Status == beadtype.StatusDeferred && !b.Has(Refined)) && readyUnheld(b)
+}
+
+// waitsInBacklog reports whether b is ready in the Backlog and open, so it
+// can join the queue.
 func waitsInBacklog(b *beadtype.Bead) bool {
-	return b.Status == beadtype.StatusOpen && b.Type != "epic" && b.Stage() == "" && b.Assignee == "" &&
+	return b.Status == beadtype.StatusOpen && readyUnheld(b)
+}
+
+// readyUnheld reports whether b, whatever its status, is ready and nothing
+// has queued it: with no stage, and neither set aside nor waiting on anyone.
+func readyUnheld(b *beadtype.Bead) bool {
+	return b.Type != "epic" && b.Stage() == "" && b.Assignee == "" &&
 		b.Has(beadtype.Ready) && !b.Has(PlanEditPending) &&
 		!b.Has(beadtype.SetAside) && !b.Has(beadtype.NeedsHuman) && !b.Has(beadtype.DropRequested) && !b.Has(beadtype.Replan)
 }

@@ -92,6 +92,9 @@ type statusStore struct {
 	listErr map[string]error // by the status listed
 	kv      map[string]string
 	kvErr   map[string]error
+
+	ready    []beads.Bead
+	readyErr error
 }
 
 func (s statusStore) List(_ context.Context, status, _ string) ([]beads.Bead, error) {
@@ -104,7 +107,9 @@ func (s statusStore) List(_ context.Context, status, _ string) ([]beads.Bead, er
 	return s.beads, nil
 }
 
-func (s statusStore) Ready(context.Context, []string) ([]beads.Bead, error) { return nil, nil }
+func (s statusStore) Ready(context.Context, []string) ([]beads.Bead, error) {
+	return s.ready, s.readyErr
+}
 
 func (s statusStore) KVGet(_ context.Context, key string) (string, bool, error) {
 	v, ok := s.kv[key]
@@ -182,6 +187,42 @@ func TestStatusNeedsYouFailedReads(t *testing.T) {
 				t.Errorf("demo's summary says bd unavailable: %v, want %v:\n%s", got, c.unavailable, st)
 			}
 		})
+	}
+}
+
+// A failed dependency check is reported in its repo's section only, and the
+// repo's rows and counts still follow.
+func TestStatusFailedDependencyCheck(t *testing.T) {
+	working := beads.Bead{ID: "t-1", Title: "Runs", Status: beads.StatusInProgress, Assignee: runrec.RunPrefix + "r1",
+		Labels: []string{beads.StageImplement, "area:ui"}}
+	free := beads.Bead{ID: "t-2", Title: "Free", Status: beads.StatusOpen, Labels: []string{beads.StageImplement}}
+	blocked := beads.Bead{ID: "t-3", Title: "Blocked", Status: beads.StatusOpen, Labels: []string{beads.StageImplement}}
+	held := beads.Bead{ID: "t-4", Title: "Held", Status: beads.StatusOpen, Labels: []string{beads.StageImplement, "area:ui"}}
+	store := statusStore{beads: []beads.Bead{working, free, blocked, held}, ready: []beads.Bead{free, held}}
+	failed := store
+	failed.ready, failed.readyErr = nil, errors.New("database is locked\n(bd: exit status 1)")
+
+	var repos []*Repo
+	for _, r := range []struct {
+		name string
+		bd   statusStore
+	}{{"app", store}, {"demo", failed}} {
+		dir := t.TempDir()
+		repos = append(repos, testRepo(&Repo{Name: r.name, Path: dir, BD: r.bd, Log: events.Open(dir, r.name)}, nil))
+	}
+	ctrl := config.ControlFile(filepath.Join(t.TempDir(), "state.json"))
+	st := Status(t.Context(), &config.Global{}, ctrl, repos, time.Now())
+
+	const row = "  implement working   t-1            \"Runs\"\n"
+	const wait = "  1 bead(s) waiting on area:ui, held by t-1"
+	want := "\napp\n" + row +
+		"  1 more bead(s) waiting for an agent slot\n" +
+		"  1 bead(s) waiting on a dependency\n" + wait + "\n" +
+		"\ndemo\n" +
+		"  could not check dependencies, so counts for agent slots or paths may include beads blocked by dependencies: database is locked (bd: exit status 1)\n" +
+		row + "  2 more bead(s) waiting for an agent slot\n" + wait
+	if !strings.HasSuffix(st, want) {
+		t.Errorf("status:\n%s\nwant it to end with:\n%s", st, want)
 	}
 }
 
