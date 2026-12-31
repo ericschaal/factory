@@ -361,6 +361,16 @@ func (d *Dispatcher) providerBackend(provider string) (agent.Backend, error) {
 	return b, nil
 }
 
+func (d *Dispatcher) recordBeadEvent(r *Repo, ev events.Event) {
+	if err := r.Log.Add(ev); err != nil {
+		run := ""
+		if ev.Run != "" {
+			run = "run " + ev.Run + ": "
+		}
+		d.logf("%s %s: %srecord %s: %v", r.Name, ev.Bead, run, ev.Event, err)
+	}
+}
+
 func (d *Dispatcher) beginHelper(r *Repo, model, event string) events.Event {
 	now := d.Now()
 	e := events.Event{Event: event, Time: now, Run: newID("helper-", now), Model: model}

@@ -52,11 +52,11 @@ func (d *Dispatcher) queuePolicy() pipeline.QueuePolicy {
 // it: first those the lead asked to queue (pipeline.Requested), at once and
 // with no turn taken; then, on a tick that queued none of those, the rest
 // (pipeline.AutoQueue) while it has room, keeping the queue's turns for the
-// next tick. A bead that falls short of the bar is logged once a day and
-// left for refinement or the lead, and takes no turn (each candidate is
-// read in full to check it). A failed join ends this tick's turns, so its
-// level is not charged for it. Without the turns, nothing joins this tick;
-// starts do not need them.
+// next tick. A bead that falls short of the bar is logged once a day (each
+// tick while the event log cannot be written) and left for refinement or the
+// lead, and takes no turn (each candidate is read in full to check it). A
+// failed join ends this tick's turns, so its level is not charged for it.
+// Without the turns, nothing joins this tick; starts do not need them.
 func (d *Dispatcher) autoQueue(ctx context.Context, r *Repo, notClosed []beads.Bead) {
 	var cands []beads.Bead
 	for i := range notClosed {
@@ -71,7 +71,10 @@ func (d *Dispatcher) autoQueue(ctx context.Context, r *Repo, notClosed []beads.B
 		}
 		if err != nil {
 			day := d.Now().Format("2006-01-02")
-			if first, _ := r.Log.Once(events.Event{Bead: b.ID, Event: events.QueueRefused, Detail: err.Error() + " (" + day + ")"}); first {
+			first, logErr := r.Log.Once(events.Event{Bead: b.ID, Event: events.QueueRefused, Detail: err.Error() + " (" + day + ")"})
+			if logErr != nil {
+				d.logf("%s %s: %v; record %s: %v", r.Name, b.ID, err, events.QueueRefused, logErr)
+			} else if first {
 				d.logf("%s %s: %v", r.Name, b.ID, err)
 			}
 			continue
