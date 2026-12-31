@@ -1,6 +1,7 @@
 package pipeline
 
 import (
+	"regexp"
 	"slices"
 	"strings"
 	"testing"
@@ -14,6 +15,14 @@ import (
 
 func retroEv(hoursAgo int, bead, title, name, detail string) events.Event {
 	return events.Event{Time: retroNow.Add(-time.Duration(hoursAgo) * time.Hour), Bead: bead, Title: title, Event: name, Detail: detail}
+}
+
+func noteLines(notes []RetroNote) []string {
+	var lines []string
+	for _, n := range notes {
+		lines = append(lines, n.String())
+	}
+	return lines
 }
 
 func TestRetroItems(t *testing.T) {
@@ -240,21 +249,21 @@ func TestRetroItemRecordFriction(t *testing.T) {
 		},
 		{
 			name:         "changes verdict respects note cap of three",
-			initial:      RetroItem{Notes: []string{"a", "b", "c"}, Versions: []string{"v1"}},
+			initial:      RetroItem{Notes: []RetroNote{{Event: events.ReviewVerdict, Text: "a", New: true}, {Event: events.ReviewVerdict, Text: "b", New: true}, {Event: events.ReviewVerdict, Text: "c", New: true}}, Versions: []string{"v1"}},
 			ev:           events.Event{Time: retroNow.Add(-1 * time.Hour), Event: events.ReviewVerdict, Detail: "changes (round 2): bug — fourth note", Version: "v1"},
 			public:       true,
 			wantRounds:   1,
 			wantNew:      true,
 			wantVersions: []string{"v1"},
-			wantNotes:    []string{"a", "b", "c"},
+			wantNotes:    []string{events.ReviewVerdict + ": a", events.ReviewVerdict + ": b", events.ReviewVerdict + ": c"},
 		},
 		{
 			name: "noted event displaces review.verdict note when full",
 			initial: RetroItem{
-				Notes: []string{
-					events.ReviewVerdict + ": changes (round 1): bug — one",
-					events.ReviewVerdict + ": changes (round 2): tests — two",
-					events.ReviewVerdict + ": changes (round 3): rules — three",
+				Notes: []RetroNote{
+					{Event: events.ReviewVerdict, Text: "changes (round 1): bug — one", New: true},
+					{Event: events.ReviewVerdict, Text: "changes (round 2): tests — two", New: true},
+					{Event: events.ReviewVerdict, Text: "changes (round 3): rules — three", New: true},
 				},
 				Versions: []string{"v1"},
 			},
@@ -279,7 +288,7 @@ func TestRetroItemRecordFriction(t *testing.T) {
 			wantCount:    1,
 			wantNew:      false,
 			wantVersions: []string{"v1", "v2"},
-			wantNotes:    []string{events.Escalated + ": " + strings.Repeat("x", 200) + "…"},
+			wantNotes:    []string{events.Escalated + " (before the last retro): " + strings.Repeat("x", 200) + "…"},
 		},
 		{
 			name:         "private repo drops notes and defaults empty version to unknown",
@@ -292,14 +301,14 @@ func TestRetroItemRecordFriction(t *testing.T) {
 		},
 		{
 			name:         "notes cap at three",
-			initial:      RetroItem{Notes: []string{"a", "b", "c"}, Versions: []string{"v1"}},
+			initial:      RetroItem{Notes: []RetroNote{{Event: events.Escalated, Text: "a", New: true}, {Event: events.RunRetried, Text: "b", New: true}, {Event: events.RunCrashed, Text: "c", New: true}}, Versions: []string{"v1"}},
 			ev:           events.Event{Time: retroNow.Add(-1 * time.Hour), Event: events.RunRetried, Detail: "fourth", Version: "v1"},
 			public:       true,
 			wantCountKey: events.RunRetried,
 			wantCount:    1,
 			wantNew:      true,
 			wantVersions: []string{"v1"},
-			wantNotes:    []string{"a", "b", "c"},
+			wantNotes:    []string{events.Escalated + ": a", events.RunRetried + ": b", events.RunCrashed + ": c"},
 		},
 		{
 			name:         "unnoted friction event does not add note",
@@ -326,8 +335,8 @@ func TestRetroItemRecordFriction(t *testing.T) {
 			if !slices.Equal(it.Versions, tc.wantVersions) {
 				t.Errorf("Versions = %v, want %v", it.Versions, tc.wantVersions)
 			}
-			if !slices.Equal(it.Notes, tc.wantNotes) {
-				t.Errorf("Notes = %v, want %v", it.Notes, tc.wantNotes)
+			if got := noteLines(it.Notes); !slices.Equal(got, tc.wantNotes) {
+				t.Errorf("Notes = %v, want %v", got, tc.wantNotes)
 			}
 		})
 	}
@@ -520,7 +529,7 @@ func TestRetroChangesVerdictSummary(t *testing.T) {
 		if len(items) != 1 || len(items[0].Notes) != 1 {
 			t.Fatalf("items = %+v, want 1 item with 1 note", items)
 		}
-		note := items[0].Notes[0]
+		note := items[0].Notes[0].String()
 		wantNoteRunes := utf8.RuneCountInString(events.ReviewVerdict+": ") + retroNoteLimit + 1
 		if !strings.HasSuffix(note, "…") || utf8.RuneCountInString(note) != wantNoteRunes {
 			t.Fatalf("retro note was not cut to %d runes: len=%d note=%q", wantNoteRunes, utf8.RuneCountInString(note), note)
@@ -610,14 +619,124 @@ func TestRetroNotePriority(t *testing.T) {
 			if len(items[0].Notes) > retroNotes {
 				t.Errorf("got %d notes, want at most %d: %v", len(items[0].Notes), retroNotes, items[0].Notes)
 			}
-			if !slices.Equal(items[0].Notes, tc.wantNotes) {
-				t.Errorf("Notes = %q, want %q", items[0].Notes, tc.wantNotes)
+			if got := noteLines(items[0].Notes); !slices.Equal(got, tc.wantNotes) {
+				t.Errorf("Notes = %q, want %q", got, tc.wantNotes)
 			}
 			summary := RetroSummary(items)
 			for _, want := range tc.wantNotes {
 				if !strings.Contains(summary, "\n    "+want+"\n") {
 					t.Errorf("summary missing indented note %q:\n%s", want, summary)
 				}
+			}
+		})
+	}
+}
+
+func TestRetroNotesAroundLastRetro(t *testing.T) {
+	since, last := retroNow.Add(-RetroWindow), retroNow.Add(-24*time.Hour)
+	const older = " (before the last retro): "
+	ev := func(hoursAgo int, name, detail string) events.Event {
+		return retroEv(hoursAgo, "f-1", "Busy bead", name, detail)
+	}
+
+	for _, tc := range []struct {
+		name string
+		evs  []events.Event
+		want []string
+	}{
+		{
+			name: "newer review reason displaces an older one",
+			evs: []events.Event{
+				ev(60, events.ReviewVerdict, "changes (round 1): bug — one"),
+				ev(50, events.ReviewVerdict, "changes (round 2): tests — two"),
+				ev(40, events.ReviewVerdict, "changes (round 3): rules — three"),
+				ev(2, events.ReviewVerdict, "changes (round 4): scope — four"),
+			},
+			want: []string{
+				events.ReviewVerdict + older + "changes (round 1): bug — one",
+				events.ReviewVerdict + older + "changes (round 2): tests — two",
+				events.ReviewVerdict + ": changes (round 4): scope — four",
+			},
+		},
+		{
+			name: "older operational failure outranks newer review reasons and keeps its place",
+			evs: []events.Event{
+				ev(60, events.ReviewVerdict, "changes (round 1): bug — one"),
+				ev(50, events.Escalated, "asked lead"),
+				ev(5, events.ReviewVerdict, "changes (round 2): tests — two"),
+				ev(4, events.ReviewVerdict, "changes (round 3): rules — three"),
+				ev(3, events.ReviewVerdict, "changes (round 4): scope — four"),
+			},
+			want: []string{
+				events.Escalated + older + "asked lead",
+				events.ReviewVerdict + ": changes (round 2): tests — two",
+				events.ReviewVerdict + ": changes (round 3): rules — three",
+			},
+		},
+		{
+			name: "newer operational failures displace older ones",
+			evs: []events.Event{
+				ev(60, events.Escalated, "first"),
+				ev(50, events.RunRetried, "second"),
+				ev(40, events.RunCrashed, "third"),
+				ev(3, events.MergeRefused, "fourth"),
+				ev(2, events.DropFailed, "fifth"),
+			},
+			want: []string{
+				events.Escalated + older + "first",
+				events.MergeRefused + ": fourth",
+				events.DropFailed + ": fifth",
+			},
+		},
+		{
+			name: "three older operational failures hide a newer review reason",
+			evs: []events.Event{
+				ev(60, events.Escalated, "first"),
+				ev(50, events.RunRetried, "second"),
+				ev(40, events.RunCrashed, "third"),
+				ev(2, events.ReviewVerdict, "changes (round 1): bug — one"),
+			},
+			want: []string{
+				events.Escalated + older + "first",
+				events.RunRetried + older + "second",
+				events.RunCrashed + older + "third",
+			},
+		},
+		{
+			name: "an event exactly at the last retro is older",
+			evs: []events.Event{
+				ev(24, events.Escalated, "at the retro"),
+				ev(23, events.RunCrashed, "after it"),
+			},
+			want: []string{
+				events.Escalated + older + "at the retro",
+				events.RunCrashed + ": after it",
+			},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			summary := func(public bool) string {
+				return RetroSummary(RetroItems([]RetroRepo{{Name: "factory", Public: public, Events: tc.evs}}, since, last))
+			}
+			public := summary(true)
+			for _, re := range []*regexp.Regexp{retroCited, retroMarker, measureMarker} {
+				if m := re.FindString(public); m != "" {
+					t.Errorf("the summary reads as the retro's own trail: %q", m)
+				}
+			}
+			lines := strings.Split(strings.TrimSpace(public), "\n")
+			if !strings.HasSuffix(lines[0], " NEW") {
+				t.Errorf("the bead is not marked NEW: %q", lines[0])
+			}
+			var got []string
+			for _, l := range lines[1:] {
+				got = append(got, strings.TrimPrefix(l, "    "))
+			}
+			if !slices.Equal(got, tc.want) {
+				t.Errorf("notes shown =\n%s\nwant\n%s", strings.Join(got, "\n"), strings.Join(tc.want, "\n"))
+			}
+			if s := summary(false); strings.Count(s, "\n") != 1 || strings.Contains(s, "before the last retro") {
+				t.Errorf("a private repo shows more than its counts:\n%s", s)
 			}
 		})
 	}
