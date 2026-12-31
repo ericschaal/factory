@@ -966,3 +966,59 @@ func TestRefineUpdateGuards(t *testing.T) {
 		t.Errorf("update %+v, want the decision's status and labels alone: %+v", u, w)
 	}
 }
+
+type rejectedClaim struct {
+	beadStore
+	attempted string
+}
+
+func (s *rejectedClaim) Claim(_ context.Context, id, _ string) error {
+	s.attempted = id
+	return beads.ErrGuard
+}
+
+func TestE2ERefineAfterBuildAttempt(t *testing.T) {
+	for _, tc := range []struct {
+		name        string
+		rejectClaim bool
+		model       string
+		wantWait    bool
+	}{
+		{name: "claim failed", rejectClaim: true},
+		{name: "launch failed", model: "missing:model-x"},
+		{name: "slot filled", model: "claude:claude-sonnet-5-5", wantWait: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h := newHarness(t, 1, false)
+			id := h.bead("Build", "a.txt", "a\n")
+			store := &rejectedClaim{beadStore: h.bd}
+			if tc.rejectClaim {
+				h.setBD(store)
+			} else {
+				h.setImplement(config.ModelList{tc.model})
+			}
+			if _, err := RequestRefine(h.d.Control, h.r); err != nil {
+				t.Fatal(err)
+			}
+
+			h.tick()
+			h.waitRefine()
+			if tc.rejectClaim {
+				if store.attempted != id {
+					t.Fatalf("claim attempted for %q, want %q", store.attempted, id)
+				}
+			} else if h.d.lastStarts()[tc.model].IsZero() {
+				t.Errorf("model rotation missed %s", tc.model)
+			}
+			waited := len(h.refineEvents(events.RefineWaited))
+			started := h.refineEvents(events.RefineStarted)
+			if tc.wantWait {
+				if waited != 1 || len(started) != 0 {
+					t.Errorf("filled slot: waited %d, started %v", waited, started)
+				}
+			} else if waited != 0 || len(started) != 1 || started[0].Detail != "" {
+				t.Errorf("free slot: waited %d, started %v, want one uncontested round", waited, started)
+			}
+		})
+	}
+}

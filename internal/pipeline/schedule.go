@@ -83,9 +83,8 @@ type PathOverlap struct {
 	WorkWait
 }
 
-// Starts is what a tick starts: the runs in start order, the overlaps to
-// report, and who took a slot a due refinement round and a new build both
-// wanted, "" when none was contested.
+// Starts holds the proposed runs in start order, overlaps to report and
+// the proposed turn for a contested slot.
 type Starts struct {
 	Picks    []Candidate
 	Overlaps []PathOverlap

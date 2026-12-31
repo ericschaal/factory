@@ -308,6 +308,33 @@ func TestMergeLineNativeQueue(t *testing.T) {
 	}
 }
 
+func TestMergeLineMergeMethod(t *testing.T) {
+	for _, c := range []struct {
+		name    string
+		queue   bool
+		methods []string
+		want    Action
+	}{
+		{"queue picks first configured method", true, []string{"squash", "rebase", "merge"}, Enqueue{Method: "squash", Head: "a1"}},
+		{"queue falls back to merge when methods are nil", true, nil, Enqueue{Method: "merge", Head: "a1"}},
+		{"queue falls back to merge when methods are empty", true, []string{}, Enqueue{Method: "merge", Head: "a1"}},
+		{"direct merge picks first configured method", false, []string{"squash", "rebase", "merge"}, Merge{Method: "squash", Head: "a1"}},
+		{"direct merge waits when methods are nil", false, nil, ReadyToMerge{Head: "a1"}},
+		{"direct merge waits when methods are empty", false, []string{}, ReadyToMerge{Head: "a1"}},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			p := policy()
+			p.AutoMerge = true
+			p.MergeQueue = c.queue
+			p.MergeMethods = c.methods
+			got := MergeLine([]View{line("a", "a1", "a1", t0, true)}, nil, p, t0)["a"]
+			if got != c.want {
+				t.Fatalf("got %#v, want %#v", got, c.want)
+			}
+		})
+	}
+}
+
 func TestStuck(t *testing.T) {
 	v := line("a", "a1", "a1", t0, true)
 	if len(Stuck([]View{v}, policy(), t0.Add(23*time.Hour))) != 0 || len(Stuck([]View{v}, policy(), t0.Add(25*time.Hour))) != 1 {
