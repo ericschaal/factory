@@ -1,6 +1,8 @@
 package pipeline
 
 import (
+	"reflect"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -9,6 +11,57 @@ import (
 	"github.com/ericschaal/factory/internal/contract"
 	"github.com/ericschaal/factory/internal/events"
 )
+
+func TestReplanNowPossible(t *testing.T) {
+	for _, c := range []struct {
+		name string
+		now  ReplanNow
+		want bool
+	}{
+		{"available", ReplanNow{FreeSlot: true}, true},
+		{"paused or limited", ReplanNow{FreeSlot: true, Paused: true}, false},
+		{"no free slot", ReplanNow{}, false},
+		{"already planning", ReplanNow{FreeSlot: true, Planning: true}, false},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			if got := c.now.Possible(); got != c.want {
+				t.Errorf("Possible = %t, want %t", got, c.want)
+			}
+		})
+	}
+}
+
+func TestNextReplan(t *testing.T) {
+	at := func(h int) time.Time { return time.Date(2026, 12, 7, h, 0, 0, 0, time.UTC) }
+	lead := beadtype.Bead{ID: "lead", UpdatedAt: at(3)}
+	older := beadtype.Bead{ID: "older", UpdatedAt: at(2)}
+	sent := beadtype.Bead{ID: "sent", UpdatedAt: at(1), Labels: []string{RefineSent}}
+	pending := beadtype.Bead{ID: "pending", UpdatedAt: at(0), Labels: []string{PlanEditPending}}
+	cases := []struct {
+		name    string
+		waiting []beadtype.Bead
+		want    string
+	}{
+		{"empty", nil, ""},
+		{"only pending edits", []beadtype.Bead{pending}, ""},
+		{"older edit pending", []beadtype.Bead{pending, lead}, "lead"},
+		{"the oldest first", []beadtype.Bead{lead, older}, "older"},
+		{"the lead's before refinement's", []beadtype.Bead{sent, lead}, "lead"},
+		{"refinement's alone", []beadtype.Bead{sent}, "sent"},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			before := slices.Clone(c.waiting)
+			got, ok := NextReplan(c.waiting)
+			if got.ID != c.want || ok != (c.want != "") {
+				t.Errorf("NextReplan = (%q, %t), want (%q, %t)", got.ID, ok, c.want, c.want != "")
+			}
+			if !reflect.DeepEqual(c.waiting, before) {
+				t.Error("NextReplan changed the waiting list")
+			}
+		})
+	}
+}
 
 func TestReplannable(t *testing.T) {
 	for _, tt := range []struct {

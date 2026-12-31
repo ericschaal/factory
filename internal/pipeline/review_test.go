@@ -1,6 +1,7 @@
 package pipeline
 
 import (
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -47,6 +48,34 @@ func TestReviews(t *testing.T) {
 	}
 	if first := Reviews(st(), prURL, 3); first.Round != 1 || first.NextItem != 1 || first.LastReviewed != "" {
 		t.Errorf("first review: %+v", first)
+	}
+}
+
+func TestReviewCheckNames(t *testing.T) {
+	checks := []ghtype.Check{
+		{Name: "test", WorkflowName: "ci"},
+		{Context: "ci/legacy"},
+		{Name: "lint", Context: "ignored"},
+		{Name: "test", WorkflowName: "nightly"},
+		{Context: "ci/legacy"},
+	}
+	for name, c := range map[string]struct {
+		checks   []ghtype.Check
+		required []string
+		want     []string
+	}{
+		"required in their own order":  {checks: checks, required: []string{"lint", "test"}, want: []string{"lint", "test"}},
+		"required missing from the PR": {checks: checks, required: []string{"lint", "absent", "test"}, want: []string{"lint", "absent", "test"}},
+		"required with no PR checks":   {required: []string{"lint"}, want: []string{"lint"}},
+		"labels once each in PR order": {checks: checks, want: []string{"test", "ci/legacy", "lint"}},
+		"empty required list":          {checks: checks, required: []string{}, want: []string{"test", "ci/legacy", "lint"}},
+		"no checks":                    {want: nil},
+	} {
+		t.Run(name, func(t *testing.T) {
+			if got := ReviewCheckNames(c.checks, c.required); !reflect.DeepEqual(got, c.want) {
+				t.Errorf("ReviewCheckNames = %#v, want %#v", got, c.want)
+			}
+		})
 	}
 }
 

@@ -1,8 +1,6 @@
 package pipeline
 
 import (
-	"cmp"
-	"slices"
 	"time"
 
 	"github.com/ericschaal/factory/internal/beads/beadtype"
@@ -61,24 +59,6 @@ func Sendable(b *beadtype.Bead, s State) bool {
 		return !b.Has(beadtype.NeedsHuman) && s.ReplanFailed == "" && len(s.Planning) == 0
 	}
 	return false
-}
-
-// NextReplan is the bead the planner takes next of those waiting (none
-// empty): the lead's sends before refinement's, then the oldest first.
-func NextReplan(waiting []beadtype.Bead) beadtype.Bead {
-	return slices.MinFunc(waiting, func(a, b beadtype.Bead) int {
-		if c := cmp.Compare(btoi(a.Has(RefineSent)), btoi(b.Has(RefineSent))); c != 0 {
-			return c
-		}
-		return a.UpdatedAt.Compare(b.UpdatedAt)
-	})
-}
-
-func btoi(b bool) int {
-	if b {
-		return 1
-	}
-	return 0
 }
 
 // Later is a Backlog bead's state once the lead says Not now: the planner's
