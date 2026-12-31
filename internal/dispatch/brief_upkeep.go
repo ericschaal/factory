@@ -103,7 +103,7 @@ func (d *Dispatcher) uncoverBead(ctx context.Context, r *Repo, id string) ([]str
 	if err != nil {
 		return nil, err
 	}
-	return uncoverHeld(ctx, r, cur, s)
+	return d.uncoverHeld(ctx, r, cur, s)
 }
 
 // uncoverHeld removes from b, read with its state s under the Backlog lock
@@ -111,7 +111,7 @@ func (d *Dispatcher) uncoverBead(ctx context.Context, r *Repo, id string) ([]str
 // backs (pipeline.StaleCovered), guarded on its status, logs the bead as
 // uncovered and returns the marks. The brief is read under the lock too, so
 // a spec written to the words the lead just saved is held against them.
-func uncoverHeld(ctx context.Context, r *Repo, b *beads.Bead, s pipeline.State) ([]string, error) {
+func (d *Dispatcher) uncoverHeld(ctx context.Context, r *Repo, b *beads.Bead, s pipeline.State) ([]string, error) {
 	if s.PlanEdit != nil || b.Has(pipeline.PlanEditPending) || len(beadtype.GoalCovered(b.Labels)) == 0 {
 		return nil, nil
 	}

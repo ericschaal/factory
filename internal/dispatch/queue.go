@@ -83,7 +83,7 @@ func (d *Dispatcher) autoQueue(ctx context.Context, r *Repo, notClosed []beads.B
 	}
 	requested := false
 	for _, id := range pipeline.Requested(cands) {
-		out, err := queueBead(ctx, r, id, d.Now(), "shaped, and the lead had queued it: it joined the queue")
+		out, err := d.queueBead(ctx, r, id, d.Now(), "shaped, and the lead had queued it: it joined the queue")
 		if err != nil {
 			d.logf("%s %s: %v", r.Name, id, err)
 		}
@@ -102,7 +102,7 @@ func (d *Dispatcher) autoQueue(ctx context.Context, r *Repo, notClosed []beads.B
 	}
 	taken := turns
 	for _, t := range pipeline.AutoQueue(cands, d.queuePolicy(), turns) {
-		out, err := queueBead(ctx, r, t.ID, d.Now(), "shaped, with no risk: it joined the queue")
+		out, err := d.queueBead(ctx, r, t.ID, d.Now(), "shaped, with no risk: it joined the queue")
 		if err != nil {
 			d.logf("%s %s: %v", r.Name, t.ID, err)
 		}
@@ -220,7 +220,7 @@ func Approve(ctx context.Context, r *Repo, id, seen string) (string, error) {
 // and the bar QueueStage checks): it takes its stage in
 // the same guarded write Queue makes, with no risk to allow, recorded with
 // handoff.
-func queueBead(ctx context.Context, r *Repo, id string, now time.Time, handoff string) (string, error) {
+func (d *Dispatcher) queueBead(ctx context.Context, r *Repo, id string, now time.Time, handoff string) (string, error) {
 	unlock, err := r.lockBacklog(ctx) // from the read through the guarded write
 	if err != nil {
 		return "", err
@@ -239,7 +239,7 @@ func queueBead(ctx context.Context, r *Repo, id string, now time.Time, handoff s
 	}
 	// Past the stage nothing takes a stale covered mark off, and the tick's
 	// own removal may have failed: the cover is held against the brief here.
-	if lost, err := uncoverHeld(ctx, r, b, s); err != nil {
+	if lost, err := d.uncoverHeld(ctx, r, b, s); err != nil {
 		return "", fmt.Errorf("%s cannot join the queue: its covered risks: %w", id, err)
 	} else if len(lost) > 0 {
 		return "", nil
