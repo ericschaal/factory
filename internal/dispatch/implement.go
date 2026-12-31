@@ -11,7 +11,6 @@ import (
 	"strings"
 
 	"github.com/ericschaal/factory/internal/beads"
-	"github.com/ericschaal/factory/internal/beads/beadtype"
 	"github.com/ericschaal/factory/internal/contract"
 	"github.com/ericschaal/factory/internal/events"
 	"github.com/ericschaal/factory/internal/github"
@@ -285,29 +284,16 @@ func (d *Dispatcher) fileDiscovered(ctx context.Context, r *Repo, from string, s
 	if err != nil {
 		return nil, nil, err
 	}
-	have := map[string]string{}
-	for _, b := range all {
-		have[strings.ToLower(b.Title)] = b.ID
-	}
+	idx := pipeline.NewFiledDiscovered(all, known)
 	ms := d.mergedPRs(r)
 	var ids []string
 	var filed []runrec.Filed
 	for _, s := range specs {
-		key := strings.ToLower(s.Title)
-		if id, ok := known[key]; ok {
+		if id, ok := idx.Lookup(s.Title); ok {
 			ids = append(ids, id)
 			continue
 		}
-		if id, ok := have[key]; ok {
-			ids = append(ids, id)
-			continue
-		}
-		var acc strings.Builder
-		for _, c := range s.Criteria {
-			fmt.Fprintf(&acc, "- [ ] %s\n", c)
-		}
-		sp := beads.Spec{Source: beadtype.FollowUp, Title: s.Title, Type: s.Type, Priority: s.Priority,
-			Description: s.Description, Acceptance: acc.String(), Design: s.Design, Deps: []string{beadtype.DiscoveredFrom(from)}}
+		sp := pipeline.DiscoveredSpec(from, s)
 		escape := pipeline.Trace(&sp, s.Commit, ms)
 		id, err := r.BD.File(ctx, actorDispatcher, sp)
 		if err != nil {
@@ -315,7 +301,7 @@ func (d *Dispatcher) fileDiscovered(ctx context.Context, r *Repo, from string, s
 		}
 		ids = append(ids, id)
 		filed = append(filed, runrec.Filed{Title: s.Title, ID: id})
-		have[key] = id
+		idx.Record(s.Title, id)
 		d.recordBeadEvent(r, eventFiled(id, s.Title, from))
 		if escape != nil {
 			d.recordBeadEvent(r, pipeline.EscapeEvent(id, s.Title, *escape))

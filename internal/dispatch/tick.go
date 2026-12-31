@@ -129,14 +129,11 @@ func (d *Dispatcher) observeAndDecide(ctx context.Context, r *Repo, ctrl *config
 	unobservedBefore := d.unobservedLast[r.Name]
 	for i := range queued {
 		b := &queued[i]
+		observe, needsGitHub := pipeline.ObserveQueued(b, fetched)
+		if !observe {
+			continue
+		}
 		stage := b.Stage()
-		if !pipeline.Dispatchable(b) || b.Has(beads.NeedsHuman) {
-			continue
-		}
-		needsGitHub := stage != beads.StageImplement
-		if needsGitHub && !fetched {
-			continue
-		}
 		v, err := d.observe(ctx, r, b, needsGitHub)
 		if v.Bead != nil { // the state was read; filing needs nothing else
 			v.State, _ = d.fileFound(ctx, r, v)

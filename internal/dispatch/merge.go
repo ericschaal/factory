@@ -8,7 +8,6 @@ import (
 	"os"
 	"path/filepath"
 	"strconv"
-	"strings"
 
 	"github.com/ericschaal/factory/internal/beads"
 	"github.com/ericschaal/factory/internal/events"
@@ -27,7 +26,7 @@ import (
 func (d *Dispatcher) updateBranch(ctx context.Context, r *Repo, v pipeline.View, detail string) bool {
 	b := v.Bead
 	if err := r.GH.UpdateBranch(ctx, v.PR.Number); err != nil {
-		if isConflict(err) {
+		if github.Conflict(err) {
 			d.updateConflicts(ctx, r, v)
 			return true
 		}
@@ -54,11 +53,6 @@ func (d *Dispatcher) mergedPRs(r *Repo) []pipeline.Merged {
 		d.logf("%s: merge records: %v", r.Name, err)
 	}
 	return pipeline.MergedPRs(evs)
-}
-
-func isConflict(err error) bool {
-	s := strings.ToLower(err.Error())
-	return strings.Contains(s, "conflict")
 }
 
 // merge asks GitHub to merge the PR with m, as pipeline.NextMerge decided,

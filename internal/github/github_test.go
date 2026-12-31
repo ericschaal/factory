@@ -336,6 +336,24 @@ func TestLive(t *testing.T) {
 	}
 }
 
+func TestConflict(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		err  error
+		want bool
+	}{
+		{"mixed case", errors.New("HTTP 422: Merge Conflicts detected"), true},
+		{"refusal", errors.New("HTTP 403: Resource not accessible by integration"), false},
+		{"nil", nil, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := Conflict(tc.err); got != tc.want {
+				t.Errorf("Conflict(%v) = %v, want %v", tc.err, got, tc.want)
+			}
+		})
+	}
+}
+
 func TestTransient(t *testing.T) {
 	for _, tc := range []struct {
 		name, stderr string

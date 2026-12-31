@@ -188,7 +188,7 @@ func DigestStuck(b beadtype.Bead, s State, now time.Time) bool {
 	if !hasRecord && !slices.Contains([]string{beadtype.StageCI, beadtype.StageReview, beadtype.StageMerge}, b.Stage()) {
 		return false
 	}
-	return !b.Has(beadtype.NeedsHuman) && Dispatchable(&b) && b.Status == beadtype.StatusOpen && now.Sub(since) > DigestStuckAfter
+	return activeInQueue(&b) && b.Status == beadtype.StatusOpen && now.Sub(since) > DigestStuckAfter
 }
 
 // BuildDigest computes the digest's facts. Waiting and stuck come from the
