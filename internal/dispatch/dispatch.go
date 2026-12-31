@@ -80,6 +80,7 @@ type Dispatcher struct {
 	lastTick time.Time
 	stopping bool                 // the dispatcher is draining bead results
 	digestAt map[string]time.Time // last digest attempt per repo
+	helpers  helperRuns
 	// unobservedLast is, by repo, the stage:merge beads that failed to
 	// observe on its last tick (pipeline.MergeHeldNotice).
 	unobservedLast map[string][]string
@@ -119,6 +120,7 @@ func New(g *config.Global, repos []*Repo, backends map[string]agent.Backend, n n
 	d := &Dispatcher{Repos: repos, Backends: backends, Notifier: n, Out: out,
 		Interval: DefaultInterval, Timeout: DefaultTimeout, Control: config.DefaultControl(), reviewRounds: MaxReviewRounds, factorySlug: sourceSlug(),
 		runs: map[string]*liveRun{}, tickNow: make(chan struct{}, 1), digestAt: map[string]time.Time{},
+		helpers:        helperRuns{},
 		unobservedLast: map[string][]string{},
 		mainRed:        map[string]bool{}, mainFailed: map[string][]string{},
 		planning: map[string]*planningRun{}, refineLast: map[string]pipeline.LastRefine{},

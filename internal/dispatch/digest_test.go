@@ -22,6 +22,7 @@ import (
 	"github.com/ericschaal/factory/internal/config"
 	"github.com/ericschaal/factory/internal/events"
 	"github.com/ericschaal/factory/internal/github"
+	"github.com/ericschaal/factory/internal/notify"
 	"github.com/ericschaal/factory/internal/pipeline"
 )
 
@@ -561,6 +562,73 @@ func TestMaybeDigestScheduling(t *testing.T) {
 		})
 		if !d.digestAt[r.Name].Equal(retryAt) {
 			t.Fatalf("digestAt at retry interval = %v, want %v", d.digestAt[r.Name], retryAt)
+		}
+	})
+}
+
+type heldDigestNotice struct {
+	notify.Noop
+	sending chan struct{}
+	release chan struct{}
+}
+
+func (n *heldDigestNotice) Send(context.Context, notify.Message) error {
+	close(n.sending)
+	<-n.release
+	return nil
+}
+
+func TestDigestBatchWaitsForWorkersAndNotice(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		be := &fakeBackend{}
+		d, _ := helperRig(t, be)
+		release := make(chan struct{})
+		be.ask = func(_ context.Context, q agent.Query) (string, error) {
+			if q.Dir == d.Repos[1].Path {
+				<-release
+			}
+			return "## Shipped\nNone.", nil
+		}
+		n := &heldDigestNotice{sending: make(chan struct{}), release: make(chan struct{})}
+		d.Notifier = n
+		d.maybeDigest(t.Context())
+		runs := d.helperRuns()
+		if len(runs) != 1 {
+			t.Errorf("got %d batches for two repositories, want one", len(runs))
+		}
+		checkRunning := func(stage string) {
+			t.Helper()
+			synctest.Wait()
+			for done := range runs {
+				select {
+				case <-done:
+					t.Errorf("batch finished while %s was blocked", stage)
+				default:
+				}
+			}
+		}
+		checkRunning("second worker")
+		if _, err := os.Stat(DigestPath(d.Repos[0], d.Now().Local())); err != nil {
+			t.Errorf("first worker: %v", err)
+		}
+		select {
+		case <-n.sending:
+			t.Error("notice sent before both workers finished")
+		default:
+		}
+		close(release)
+		<-n.sending
+		checkRunning("notice")
+		if _, err := os.Stat(DigestPath(d.Repos[1], d.Now().Local())); err != nil {
+			t.Errorf("second worker: %v", err)
+		}
+		close(n.release)
+		if err := runs.wait(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+		if len(d.helperRuns()) != 0 {
+			t.Error("finished batch still tracked")
 		}
 	})
 }

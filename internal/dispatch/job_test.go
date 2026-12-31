@@ -1,13 +1,21 @@
 package dispatch
 
 import (
+	"context"
+	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"reflect"
+	"strings"
 	"testing"
 
+	"github.com/ericschaal/factory/internal/agent"
+	"github.com/ericschaal/factory/internal/agentrun"
 	"github.com/ericschaal/factory/internal/beads"
 	"github.com/ericschaal/factory/internal/beads/beadtype"
+	"github.com/ericschaal/factory/internal/config"
+	"github.com/ericschaal/factory/internal/events"
 	"github.com/ericschaal/factory/internal/pipeline"
 	"github.com/ericschaal/factory/internal/runrec"
 )
@@ -111,4 +119,170 @@ func TestWriteRunFiles(t *testing.T) {
 			t.Errorf("%s = %q, want %q", name, got, body)
 		}
 	}
+}
+
+type finishStubJob struct {
+	job
+	skillName string
+	checkErr  error
+	applyErr  error
+	applies   int
+	cleaned   bool
+}
+
+func (j *finishStubJob) skill() string          { return j.skillName }
+func (j *finishStubJob) workdir() string        { return "" }
+func (j *finishStubJob) schema() string         { return "" }
+func (j *finishStubJob) workspace(*Repo) string { return "ws" }
+func (j *finishStubJob) inputs() []string       { return nil }
+func (j *finishStubJob) check(context.Context, *Dispatcher, *Repo, []byte) error {
+	return j.checkErr
+}
+func (j *finishStubJob) apply(context.Context, *Dispatcher, *liveRun, *beads.Bead, pipeline.State) error {
+	j.applies++
+	return j.applyErr
+}
+func (j *finishStubJob) cleanup(*Dispatcher, *Repo) { j.cleaned = true }
+
+type stubRepairBackend struct {
+	agent.Backend
+	gotSpec agent.Spec
+	err     error
+}
+
+func (b *stubRepairBackend) Start(_ context.Context, spec agent.Spec) (agent.Run, error) {
+	b.gotSpec = spec
+	if b.err != nil {
+		return nil, b.err
+	}
+	return completionRun{}, nil
+}
+
+func TestFinishJob(t *testing.T) {
+	t.Parallel()
+
+	newSetup := func(t *testing.T, j *finishStubJob, stopping bool, backend agent.Backend) (*Dispatcher, *Repo, *liveRun, *beads.Bead, *runrec.Doc) {
+		t.Helper()
+		b := &beads.Bead{
+			ID:       "b-1",
+			Status:   beads.StatusInProgress,
+			Assignee: "run-1",
+			Labels:   []string{beads.StageImplement, pipeline.Refined},
+		}
+		r := NewRepo(t.TempDir(), nil)
+		r.BD = completionStore{bead: b}
+		var record runrec.Doc
+		r.onRecord = func(_ string, doc runrec.Doc) { record = doc }
+		var backends map[string]agent.Backend
+		if backend != nil {
+			backends = map[string]agent.Backend{"fake": backend}
+		}
+		d := New(&config.Global{}, []*Repo{r}, backends, nil, nil)
+		d.Workspace = newFakeWorkspace(t.TempDir())
+		d.stopping = stopping
+		lr := &liveRun{
+			id:      b.Assignee,
+			repo:    r,
+			bead:    b,
+			job:     j,
+			run:     completionRun{},
+			session: "sess-1",
+			start:   pipeline.Start{Skill: j.skillName, Model: "fake:model"},
+		}
+		return d, r, lr, b, &record
+	}
+
+	t.Run("retryable read failure during shutdown retries next tick", func(t *testing.T) {
+		t.Parallel()
+		for _, tc := range []struct {
+			name string
+			err  error
+		}{
+			{"review tree", reviewTreeErr{errors.New("git status failed")}},
+			{"retryable harvest", harvestErr{fmt.Errorf("harvest: %w", pipeline.ErrInfra)}},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				t.Parallel()
+				j := &finishStubJob{skillName: runrec.SkillImplement, checkErr: tc.err}
+				d, _, lr, b, record := newSetup(t, j, true, nil)
+				d.finishJob(t.Context(), lr, b, pipeline.State{}, pipeline.Exit{Result: agentrun.Result{Structured: []byte("{}")}})
+				if lr.pending == nil || d.runs[lr.id] != lr {
+					t.Errorf("run was not requeued for next tick: pending=%v, in runs=%v", lr.pending, d.runs[lr.id] == lr)
+				}
+				if j.applies != 0 || j.cleaned || record.Mode != "" {
+					t.Errorf("applies=%d cleaned=%v record=%+v, want none", j.applies, j.cleaned, *record)
+				}
+			})
+		}
+	})
+
+	t.Run("non-retryable harvest error during shutdown is treated as lost", func(t *testing.T) {
+		t.Parallel()
+		j := &finishStubJob{skillName: runrec.SkillImplement, checkErr: harvestErr{errors.New("branch missing")}}
+		d, _, lr, b, record := newSetup(t, j, true, nil)
+		d.finishJob(t.Context(), lr, b, pipeline.State{}, pipeline.Exit{Result: agentrun.Result{Structured: []byte("{}")}})
+		if record.Mode != runrec.ModeInterrupted {
+			t.Errorf("record mode = %q, want %q", record.Mode, runrec.ModeInterrupted)
+		}
+		if !j.cleaned || d.runs[lr.id] != nil {
+			t.Errorf("cleaned=%v in runs=%v, want cleaned and removed", j.cleaned, d.runs[lr.id] != nil)
+		}
+	})
+
+	t.Run("repair resumes session and logs retry event", func(t *testing.T) {
+		t.Parallel()
+		be := &stubRepairBackend{}
+		j := &finishStubJob{skillName: runrec.SkillImplement, checkErr: errors.New("wrong head")}
+		d, r, lr, b, record := newSetup(t, j, false, be)
+		d.finishJob(t.Context(), lr, b, pipeline.State{}, pipeline.Exit{Result: agentrun.Result{Structured: []byte("{}")}})
+		if lr.repairs != 1 {
+			t.Errorf("repairs = %d, want 1", lr.repairs)
+		}
+		if d.runs[lr.id] != lr {
+			t.Errorf("run not registered after repair start")
+		}
+		if !strings.Contains(be.gotSpec.Prompt, "wrong head") || !be.gotSpec.Resume || be.gotSpec.SessionID != "sess-1" {
+			t.Errorf("repair spec = %+v, want resumed session with prompt", be.gotSpec)
+		}
+		if record.Mode != "" || j.cleaned {
+			t.Errorf("unexpected completion record=%+v cleaned=%v", *record, j.cleaned)
+		}
+		if !r.Log.SeenEvent(b.ID, events.RunRetried) {
+			t.Errorf("expected %s event", events.RunRetried)
+		}
+	})
+
+	t.Run("repair start error falls through to failure handling", func(t *testing.T) {
+		t.Parallel()
+		be := &stubRepairBackend{err: errors.New("backend unavailable")}
+		j := &finishStubJob{skillName: runrec.SkillImplement, checkErr: errors.New("wrong head")}
+		d, _, lr, b, record := newSetup(t, j, false, be)
+		d.finishJob(t.Context(), lr, b, pipeline.State{}, pipeline.Exit{Result: agentrun.Result{Structured: []byte("{}")}})
+		if lr.repairs != 1 {
+			t.Errorf("repairs = %d, want 1", lr.repairs)
+		}
+		if record.Mode != runrec.ModeCrash {
+			t.Errorf("record mode = %q, want %q", record.Mode, runrec.ModeCrash)
+		}
+		want := "the implement-bead result was rejected after 1 repair turns: backend unavailable"
+		if !strings.Contains(record.Handoff, want) {
+			t.Errorf("handoff = %q, want substring %q", record.Handoff, want)
+		}
+		if !j.cleaned || d.runs[lr.id] != nil {
+			t.Errorf("cleaned=%v in runs=%v, want cleaned and removed", j.cleaned, d.runs[lr.id] != nil)
+		}
+	})
+
+	t.Run("apply failRun records failure and cleans up", func(t *testing.T) {
+		t.Parallel()
+		j := &finishStubJob{skillName: runrec.SkillImplement, applyErr: failRun{why: "commit rejected"}}
+		d, _, lr, b, record := newSetup(t, j, false, nil)
+		d.finishJob(t.Context(), lr, b, pipeline.State{}, pipeline.Exit{Result: agentrun.Result{Structured: []byte("{}")}})
+		if j.applies != 1 || !j.cleaned {
+			t.Errorf("applies=%d cleaned=%v, want 1 and true", j.applies, j.cleaned)
+		}
+		if record.Mode != runrec.ModeCrash || !strings.Contains(record.Handoff, "commit rejected") {
+			t.Errorf("record = %+v, want crash with commit rejected", *record)
+		}
+	})
 }
