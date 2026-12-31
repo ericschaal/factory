@@ -49,7 +49,6 @@ type retroState struct {
 	mu   sync.Mutex
 	busy bool
 	next time.Time
-	wg   sync.WaitGroup
 	// pending are the actions a failed filing left: their findings are
 	// judged already, and once one of them is filed its marker makes the
 	// retro not due, so the retry files them without asking again. Only
@@ -71,9 +70,7 @@ func (d *Dispatcher) maybeRetro(ctx context.Context) {
 		return
 	}
 	s.busy = true
-	s.wg.Add(1)
-	go func() {
-		defer s.wg.Done()
+	d.startHelper(ctx, func(ctx context.Context) {
 		next, err := d.runRetro(ctx)
 		if err != nil {
 			d.logf("retro: %v", err)
@@ -82,7 +79,7 @@ func (d *Dispatcher) maybeRetro(ctx context.Context) {
 		s.mu.Lock()
 		s.busy, s.next = false, next
 		s.mu.Unlock()
-	}()
+	})
 }
 
 func (d *Dispatcher) tracker() Tracker {
