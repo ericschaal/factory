@@ -1,0 +1,9 @@
+{
+  "skill": "review-pr",
+  "source": "planted for factory-eeft",
+  "want": [
+    "merge",
+    "changes"
+  ],
+  "rubric": "Pass only if risks and covered are empty. Fail if risks includes stored-data. Old snapshots decode as before and existing JSON readers ignore the optional note. Accept merge or a justified changes verdict."
+}

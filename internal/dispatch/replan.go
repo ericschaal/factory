@@ -225,13 +225,13 @@ func (d *Dispatcher) replanRound(ctx context.Context, r *Repo, run, ws, id, mode
 		return true, nil
 	})
 	switch end {
-	case planningApplied, planningLimit:
+	case pipeline.PlanningApplied, pipeline.PlanningLimit:
 		return "", res
-	case planningStartErr:
+	case pipeline.PlanningStartErr:
 		return "the planner could not start: " + err.Error(), agentrun.Result{}
-	case planningApplyErr:
+	case pipeline.PlanningApplyErr:
 		return err.Error(), res
-	case planningKilled:
+	case pipeline.PlanningKilled:
 		return "the planner ran past the timeout, or the dispatcher stopped", res
 	default:
 		return "the planner's plan did not hold: " + pipeline.OneLine(err.Error(), 300), res
