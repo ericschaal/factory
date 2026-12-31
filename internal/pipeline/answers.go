@@ -1,12 +1,39 @@
 package pipeline
 
 import (
+	"errors"
+	"fmt"
 	"slices"
 	"time"
 
+	"github.com/ericschaal/factory/internal/beads/beadtype"
 	"github.com/ericschaal/factory/internal/contract"
 	"github.com/ericschaal/factory/internal/events"
 )
+
+// CheckWaiting reports whether the lead can still answer b without loading its state.
+func CheckWaiting(b *beadtype.Bead) error {
+	if !b.Has(beadtype.NeedsHuman) || b.Status != beadtype.StatusBlocked {
+		return fmt.Errorf("not waiting on you (status %s)", b.Status)
+	}
+	return nil
+}
+
+// CheckButton gives a stale question precedence over the bead's current status.
+func CheckButton(b *beadtype.Bead, s State, qid string) error {
+	if s.QuestionID() != qid {
+		return errors.New("that question was already answered")
+	}
+	return CheckWaiting(b)
+}
+
+// CheckProposal guards actions that need the recorded question's contents.
+func CheckProposal(s State) error {
+	if s.Question == nil || s.Question.Proposal == "" {
+		return errors.New("no question was recorded; reply with what to do")
+	}
+	return nil
+}
 
 // AnswerHistory is the lead's answers on a bead since it last joined the
 // queue, oldest first, from its events evs (oldest first). An answered event

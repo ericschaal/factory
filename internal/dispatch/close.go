@@ -5,6 +5,7 @@ import (
 	"errors"
 
 	"github.com/ericschaal/factory/internal/beads"
+	"github.com/ericschaal/factory/internal/events"
 	"github.com/ericschaal/factory/internal/pipeline"
 )
 
@@ -48,6 +49,60 @@ func (d *Dispatcher) clearClosedLeftovers(ctx context.Context) {
 		}
 		if n > 0 {
 			d.logf("%s: cleared %d closed beads of their pending markers", r.Name, n)
+		}
+	}
+}
+
+// closeDoneEpics closes each epic in open whose children are all closed now
+// (pipeline.EpicDone), merged or dropped, this tick or earlier. It runs after
+// the merges, so an epic closes in the tick its last child merges; one whose
+// close failed is tried again next tick.
+func (d *Dispatcher) closeDoneEpics(ctx context.Context, r *Repo, open []beads.Bead) {
+	for i := range open {
+		e := &open[i]
+		if e.Type != "epic" {
+			continue
+		}
+		kids, err := r.BD.Children(ctx, e.ID)
+		if err != nil {
+			d.logf("%s %s: epic children: %v", r.Name, e.ID, err)
+			continue
+		}
+		if !pipeline.EpicDone(e, kids) {
+			continue
+		}
+		if err := d.closeBead(ctx, r, e.ID, actorDispatcher, pipeline.EpicReason); err != nil {
+			d.logf("%s %s: close epic: %v", r.Name, e.ID, err)
+			continue
+		}
+		d.recordBeadEvent(r, events.Event{Bead: e.ID, Title: e.Title, Event: events.BeadClosed, Detail: "epic complete"})
+	}
+}
+
+// closeOutWaiting closes out a blocked bead, waiting on the lead or held by
+// them after Take it over, whose PR was merged or closed on GitHub meanwhile,
+// as pipeline.WaitingPR decides.
+func (d *Dispatcher) closeOutWaiting(ctx context.Context, r *Repo, blocked []beads.Bead) {
+	for i := range blocked {
+		b := &blocked[i]
+		if !pipeline.WaitingPRStage(b.Stage()) {
+			continue
+		}
+		s, err := r.state(ctx, b)
+		if err != nil {
+			d.logf("%s %s: waiting PR state: %v", r.Name, b.ID, err)
+			continue
+		}
+		if s.PR == "" {
+			continue
+		}
+		pr, err := r.GH.PR(ctx, s.PR)
+		if err != nil {
+			d.logf("%s %s: read waiting PR %s: %v", r.Name, b.ID, s.PR, err)
+			continue
+		}
+		if a := pipeline.WaitingPR(pr); a != nil {
+			d.act(ctx, r, pipeline.View{Bead: b, State: s, PR: pr}, a)
 		}
 	}
 }

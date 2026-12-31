@@ -162,11 +162,19 @@ func (d *Dispatcher) finishJob(ctx context.Context, lr *liveRun, b *beads.Bead, 
 	}
 	_, readFailed := errors.AsType[reviewTreeErr](err)
 	_, harvestFailed := errors.AsType[harvestErr](err)
-	if readFailed || (harvestFailed && pipeline.RetryHarvest(err)) {
+	outcome, prompt := pipeline.AfterJobCheck(pipeline.CheckedJob{
+		Err:        err,
+		ReviewTree: readFailed,
+		Harvest:    harvestFailed,
+		Stopping:   d.stopping,
+		Session:    lr.session,
+		Repairs:    lr.repairs,
+	})
+	switch outcome {
+	case pipeline.JobRetry:
 		d.retryApply(lr, e, err)
 		return
-	}
-	if err == nil {
+	case pipeline.JobApply:
 		err = lr.job.apply(ctx, d, lr, b, s)
 		var fail failRun
 		switch {
@@ -179,17 +187,15 @@ func (d *Dispatcher) finishJob(ctx context.Context, lr *liveRun, b *beads.Bead, 
 			d.retryApply(lr, e, err)
 		}
 		return
-	}
-	if d.stopping {
+	case pipeline.JobLost:
 		e.Lost = true
 		d.finish(ctx, lr, e)
 		return
-	}
-	if repair := pipeline.NextRepair(lr.session, lr.repairs, err); repair.Prompt != "" {
+	case pipeline.JobRepair:
 		lr.repairs++
 		d.logf("%s %s: result rejected, repair turn %d: %v", r.Name, lr.bead.ID, lr.repairs, err)
 		lr.done = make(chan agentrun.Result, 1)
-		spec, serr := d.spec(ctx, lr, repair.Prompt)
+		spec, serr := d.spec(ctx, lr, prompt)
 		if serr == nil {
 			serr = d.startAgent(ctx, lr, spec)
 		}
@@ -203,6 +209,7 @@ func (d *Dispatcher) finishJob(ctx context.Context, lr *liveRun, b *beads.Bead, 
 			return
 		}
 		err = serr
+	case pipeline.JobFail:
 	}
 	why := pipeline.OneLine(err.Error(), 600)
 	if lr.repairs > 0 {
