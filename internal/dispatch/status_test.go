@@ -2,6 +2,7 @@ package dispatch
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"path/filepath"
@@ -121,6 +122,18 @@ func (s statusStore) KVGet(_ context.Context, key string) (string, bool, error) 
 func TestStatusNeedsYouFailedReads(t *testing.T) {
 	const active = "open,in_progress,blocked"
 	asks := []beads.Bead{{ID: "t-1", Title: "Asks", Status: beads.StatusBlocked, Labels: []string{beads.NeedsHuman}}}
+	withState := func(raw string) statusStore {
+		b := asks[0]
+		b.Metadata = map[string]json.RawMessage{beads.MetaKey: json.RawMessage(raw)}
+		return statusStore{beads: []beads.Bead{b}}
+	}
+	bad := withState(`{"v":` + strings.Repeat("9", 200) + `}`)
+	_, _, decodeErr := pipeline.LoadState(&bad.beads[0])
+	if decodeErr == nil || len(decodeErr.Error()) <= 160 {
+		t.Fatalf("want a long decode error, got %v", decodeErr)
+	}
+	const unread = "Needs you\n  answer t-1 \"Asks\": could not read the question: "
+	const hint = ". To start it over: bd update t-1 --unset-metadata " + beads.MetaKey + ", or drop it: factory drop t-1\n"
 	goals := map[string]string{BriefKey: `{"purpose":"p","goals":[{"id":"export","goal":"Export to CSV.","done":"d"}]}`}
 	locked := errors.New("database is locked\n(bd: exit status 1)")
 	long := errors.New("locked " + strings.Repeat("x", 200))
@@ -147,6 +160,12 @@ func TestStatusNeedsYouFailedReads(t *testing.T) {
 		{name: "long cause is cut",
 			demo: statusStore{listErr: map[string]error{active: long}},
 			want: "Needs you\n" + unchecked("beads", pipeline.OneLine(long.Error(), 160)), unavailable: true},
+		{name: "question state does not decode",
+			demo: bad,
+			want: unread + pipeline.OneLine(decodeErr.Error(), 160) + hint},
+		{name: "question state version unsupported",
+			demo: withState(`{"v":-1}`),
+			want: unread + fmt.Sprintf("t-1: metadata %s: unreadable state: version -1, this dispatcher reads %d", beads.MetaKey, pipeline.StateVersion) + hint},
 		{name: "brief unread",
 			demo: statusStore{beads: asks, kvErr: map[string]error{BriefKey: locked}},
 			want: "Needs you\n" + answer + unchecked("goals", "read the product brief: "+oneLine)},

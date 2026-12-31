@@ -19,7 +19,7 @@ import (
 type leadItem struct {
 	Bead, Title string
 	Action      string // what to do or look at; a goal's Bead is the goal's id, a repo's its name
-	Detail      string // the question's first line, for an answer
+	Detail      string
 	Link        string
 }
 
@@ -77,7 +77,9 @@ func (r *Repo) needsYou(ctx context.Context, all []beads.Bead, autoMerge bool, n
 				Detail: "the factory tries again each tick; look at why (factory logs)"})
 		case pipeline.NeedAnswer:
 			it := leadItem{Bead: b.ID, Title: b.Title, Action: "answer"}
-			if s, err := r.state(ctx, b); err == nil {
+			if s, err := r.state(ctx, b); err != nil {
+				it.Detail = "could not read the question: " + pipeline.OneLine(err.Error(), 160) + ". " + stateRecoveryHint(b.ID)
+			} else {
 				it.Link = s.PR
 				if s.Question != nil {
 					it.Detail = pipeline.OneLine(s.Question.Proposal, 160)
