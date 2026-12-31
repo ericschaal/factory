@@ -439,6 +439,7 @@ type fakeBackend struct {
 	specs  []agent.Spec
 	runs   []*fakeRun
 	parsed []string // the logs Parse read
+	ask    func(context.Context, agent.Query) (string, error)
 	probe  func(ctx context.Context, model string) error
 	probes []string // the models Probe was asked about
 	// probeDirs are the probes' workspaces, each as the probe saw it: its
@@ -513,7 +514,10 @@ func (f *fakeBackend) Parse(logPath string, now time.Time) agentrun.Result {
 	return (&agent.Claude{}).Parse(logPath, now)
 }
 
-func (f *fakeBackend) Ask(context.Context, agent.Query) (string, error) {
+func (f *fakeBackend) Ask(ctx context.Context, q agent.Query) (string, error) {
+	if f.ask != nil {
+		return f.ask(ctx, q)
+	}
 	return "## Shipped\nNone.", nil
 }
 
