@@ -58,12 +58,26 @@ func Choose(ctx context.Context, r *Repo, id, qid, choice string) (pipeline.Choi
 		return c.Step, fmt.Sprintf("%s is yours: it stays blocked and nothing runs on it. When you are done, close it, or set it open (bd update %s --status open) for the factory to go on from %s.",
 			notify.Tag(r.Name, id), id, strings.TrimPrefix(b.Stage(), "stage:")), nil
 	case pipeline.ChoiceClose:
-		_ = r.BD.Comment(ctx, id, "", "The lead closed it: "+c.Why)
-		msg, err := Drop(ctx, r, id, "")
+		msg, err := closeChoice(ctx, r, id, c.Why)
 		return c.Step, msg, err
 	}
 	msg, err := answer(ctx, r, id, c.Text, c.Grants, c.To)
 	return c.Step, msg, err
+}
+
+// closeChoice requests the drop of bead id for the lead's close option, whose
+// text is why, and replies as Drop does. The bead's history gets the choice
+// only when this call recorded the request, so a refused or repeated request
+// leaves no comment; a comment that fails leaves the request standing.
+func closeChoice(ctx context.Context, r *Repo, id, why string) (string, error) {
+	msg, recorded, err := dropReply(ctx, r, id, "")
+	if err != nil {
+		return "", err
+	}
+	if recorded {
+		_ = r.BD.Comment(ctx, id, "", "The lead closed it: "+why)
+	}
+	return msg, nil
 }
 
 // Answer gives the bead the lead's answer and reopens it (also `factory

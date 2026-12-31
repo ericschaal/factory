@@ -123,7 +123,11 @@ func (d *Dispatcher) prepareReview(ctx context.Context, lr *liveRun, s pipeline.
 	}
 	sinceDiff := ""
 	in.ChangedSince = changed
-	if rh.LastReviewed != "" && r.Git.Exists(ctx, rh.LastReviewed) {
+	found, err := r.Git.Exists(ctx, rh.LastReviewed)
+	if err != nil {
+		return nil, nil, err
+	}
+	if found {
 		since, err := r.Git.Since(ctx, rh.LastReviewed, head, base)
 		if err != nil {
 			return nil, nil, err

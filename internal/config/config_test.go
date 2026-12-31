@@ -6,6 +6,7 @@ import (
 	"reflect"
 	"strings"
 	"testing"
+	"time"
 )
 
 // readConfig writes body as the config file and reads it.
@@ -61,6 +62,64 @@ func TestCaps(t *testing.T) {
 			}
 			if g.Cap != c.cap || g.RepoCap != c.repoCap {
 				t.Errorf("cap %d, repo_cap %d; want %d, %d", g.Cap, g.RepoCap, c.cap, c.repoCap)
+			}
+		})
+	}
+}
+
+func TestDigestAt(t *testing.T) {
+	loc := time.FixedZone("TEST", 2*3600)
+	day := time.Date(2026, time.May, 4, 12, 34, 56, 0, loc)
+
+	for _, c := range []struct {
+		name     string
+		body     string
+		wantOff  bool
+		wantHour int
+		wantMin  int
+		wantBad  string
+	}{
+		{"missing uses default", "", false, 18, 0, ""},
+		{"empty turns digest off", "digest_at = \"\"\n", true, 0, 0, ""},
+		{"blank turns digest off", "digest_at = \"   \"\n", true, 0, 0, ""},
+		{"valid HH:MM", "digest_at = \"18:00\"\n", false, 18, 0, ""},
+		{"single-digit hour", "digest_at = \"6:00\"\n", false, 6, 0, ""},
+		{"surrounding spaces", "digest_at = \" 18:00 \"\n", false, 18, 0, ""},
+		{"malformed 12-hour", "digest_at = \"6pm\"\n", false, 0, 0, `"6pm"`},
+		{"malformed hour 24", "digest_at = \"24:00\"\n", false, 0, 0, `"24:00"`},
+		{"malformed with seconds", "digest_at = \"18:00:00\"\n", false, 0, 0, `"18:00:00"`},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			p := filepath.Join(t.TempDir(), "config.toml")
+			if err := os.WriteFile(p, []byte(c.body), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			g, err := ReadGlobal(p)
+			if c.wantBad != "" {
+				if err == nil {
+					t.Fatalf("ReadGlobal(%s) = nil, want error naming %s", p, c.wantBad)
+				}
+				msg := err.Error()
+				for _, want := range []string{p, "digest_at", c.wantBad, "HH:MM"} {
+					if !strings.Contains(msg, want) {
+						t.Errorf("err = %q, want it to contain %q", msg, want)
+					}
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("ReadGlobal(%s) unexpected error: %v", p, err)
+			}
+			got, ok := g.DigestTime(day)
+			if c.wantOff {
+				if ok || !got.IsZero() {
+					t.Errorf("DigestTime(%v) = (%v, %v), want (zero, false)", day, got, ok)
+				}
+				return
+			}
+			want := time.Date(day.Year(), day.Month(), day.Day(), c.wantHour, c.wantMin, 0, 0, loc)
+			if !ok || !got.Equal(want) || got.Location() != loc {
+				t.Errorf("DigestTime(%v) = (%v, %v), want (%v, true)", day, got, ok, want)
 			}
 		})
 	}
