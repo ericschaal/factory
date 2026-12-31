@@ -48,7 +48,7 @@ func (d *Dispatcher) maybeAudit(ctx context.Context, r *Repo, ctrl *config.Contr
 		return
 	}
 	n.Last = pipeline.ReadLastAudit(evs)
-	if !n.Possible() || !n.Forced && len(n.Last.Merged) < pipeline.AuditMerges {
+	if !n.ShouldList() {
 		return
 	}
 	own, err := listSource(ctx, r.BD, beadtype.Audit, pipeline.AuditLabel)
