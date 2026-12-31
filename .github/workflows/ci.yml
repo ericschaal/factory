@@ -50,12 +50,14 @@ jobs:
       # The end-to-end tests in internal/dispatch skip without bd. They run it
       # with --proxied-server, which spawns dolt from PATH, and their git
       # commits need an identity.
-      - name: install bd and dolt
+      - name: install bd, dolt and gotestsum
         env:
           BD_VERSION: 1.4.0
           BD_SHA256: aa15ed0645ad56ccccfb152d636c88877a3b8715c5c0c4a517da72dab0b81c5d
           DOLT_VERSION: 2.7.8
           DOLT_SHA256: 65d157750ba0d44e88baa16c675d34cdc8489cba2e17d656fb1a671d8213469d
+          GOTESTSUM_VERSION: 1.13.0
+          GOTESTSUM_SHA256: 11ccddeaf708ef228889f9fe2f68291a75b27013ddfc3b18156e094f5f40e8ee
         run: |
           set -euo pipefail
           bin="$RUNNER_TEMP/bin"
@@ -67,10 +69,13 @@ jobs:
           curl -fsSLo dolt.tar.gz "https://github.com/dolthub/dolt/releases/download/v${DOLT_VERSION}/dolt-linux-amd64.tar.gz"
           echo "$DOLT_SHA256  dolt.tar.gz" | sha256sum -c -
           tar -xzf dolt.tar.gz --strip-components=2 -C "$bin" dolt-linux-amd64/bin/dolt
+          curl -fsSLo gotestsum.tar.gz "https://github.com/gotestyourself/gotestsum/releases/download/v${GOTESTSUM_VERSION}/gotestsum_${GOTESTSUM_VERSION}_linux_amd64.tar.gz"
+          echo "$GOTESTSUM_SHA256  gotestsum.tar.gz" | sha256sum -c -
+          tar -xzf gotestsum.tar.gz -C "$bin" gotestsum
           echo "$bin" >> "$GITHUB_PATH"
           git config --global user.name ci
           git config --global user.email ci@example.com
-      - run: bd version && dolt version
+      - run: bd version && dolt version && gotestsum --version
       # Keep evidence that the end-to-end tests ran.
       - name: go test
         env:
@@ -94,11 +99,16 @@ jobs:
 
           status=0
           # Give the race-enabled dispatch suites room for shared runner contention.
-          go test -race -count=1 -timeout=25m -v "${args[@]}" | tee "$RUNNER_TEMP/test.log" || status=$?
+          gotestsum --format standard-verbose --hide-summary=skipped \
+            --jsonfile-timing-events "$RUNNER_TEMP/timing.json" -- \
+            -race -count=1 -timeout=25m "${args[@]}" | tee "$RUNNER_TEMP/test.log" || status=$?
           if [ "$status" -ne 0 ]; then
-            # Diagnostics must never replace the test exit status.
-            go tool test2json < "$RUNNER_TEMP/test.log" |
-              python3 .github/go-test-summary.py "$RUNNER_TEMP/test.log" || true
+            echo
+            echo '=== failures ==='
+            grep -E -- '^\s*--- FAIL:|^panic:|WARNING: DATA RACE|^FAIL\s' "$RUNNER_TEMP/test.log" || echo 'no failure markers in the log'
+            echo
+            echo '=== slowest tests ==='
+            gotestsum tool slowest --num 15 --jsonfile "$RUNNER_TEMP/timing.json" || true
             exit "$status"
           fi
           ! grep -- 'bd not installed' "$RUNNER_TEMP/test.log"
