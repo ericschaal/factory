@@ -145,7 +145,11 @@ func (r *Repo) tryMergeDrop(id string) (*os.File, error) {
 // the next tick carries out the drop.
 func (d *Dispatcher) dropRequestedNow(ctx context.Context, r *Repo, id string) bool {
 	b, err := r.BD.Show(ctx, id)
-	return err != nil || b.Has(beads.DropRequested)
+	if err != nil {
+		d.logf("%s %s: skipping its merge or run start, cannot read the bead: %v", r.Name, id, err)
+		return true
+	}
+	return b.Has(beads.DropRequested)
 }
 
 // postMerge closes out a merged bead: files the beads its state holds to
