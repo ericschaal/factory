@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -20,6 +21,13 @@ import (
 type Repo struct {
 	Dir string
 	env []string // more KEY=value for git
+}
+
+// stableLocale keeps Git's diagnostics predictable when they need parsing.
+func (r *Repo) stableLocale() *Repo {
+	stable := *r
+	stable.env = append(slices.Clone(r.env), "LC_ALL=C")
+	return &stable
 }
 
 func (r *Repo) git(ctx context.Context, args ...string) (string, error) {

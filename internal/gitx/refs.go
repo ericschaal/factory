@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"slices"
 	"strings"
 )
 
@@ -30,11 +29,7 @@ var ErrNonFastForward = errors.New("non-fast-forward push")
 
 // PushRef pushes rev to origin's branch without forcing the update.
 func (r *Repo) PushRef(ctx context.Context, rev, branch string) error {
-	// Git's porcelain flags and separators are stable, but the reason text
-	// can be translated.
-	stable := *r
-	stable.env = append(slices.Clone(r.env), "LC_ALL=C")
-	out, err := stable.gitRaw(ctx, "push", "--porcelain", "origin", rev+":refs/heads/"+branch)
+	out, err := r.stableLocale().gitRaw(ctx, "push", "--porcelain", "origin", rev+":refs/heads/"+branch)
 	if err != nil {
 		for line := range strings.Lines(out) {
 			status, ok := strings.CutPrefix(strings.TrimSpace(line), "!\t")
