@@ -27,6 +27,21 @@ func InForce(limits map[string]config.Limit, now time.Time) map[string]config.Li
 	return out
 }
 
+// ConfirmedLimit returns the limit to record for a scope. Even when the
+// held limit wins, a fresh confirmation invalidates probes already running.
+func ConfirmedLimit(held, incoming config.Limit, confirmation string) config.Limit {
+	if held.Until.Before(incoming.Until) {
+		held = incoming
+	}
+	held.Confirmation = confirmation
+	return held
+}
+
+// ProbeCanLift reports whether a successful probe still applies to the held limit.
+func ProbeCanLift(held, probed config.Limit) bool {
+	return held.Until.Equal(probed.Until) && held.Confirmation == probed.Confirmation
+}
+
 // ExpiredLimits lists, sorted, the scopes in limits whose usage limit no
 // longer holds at now.
 func ExpiredLimits(limits map[string]config.Limit, now time.Time) []string {
