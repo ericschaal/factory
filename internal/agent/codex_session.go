@@ -40,9 +40,8 @@ func (c *Codex) InteractiveArgs(s Spec) ([]string, error) {
 	if err != nil {
 		return nil, err
 	}
-	args := []string{"codex", "-m", s.Model, "--dangerously-bypass-approvals-and-sandbox", "--no-daemon", "-C", container.RepoDir,
-		"--disable", "plugins", "--disable", "apps", "--disable", "hooks"}
-	args = append(append(args, codexShell...), codexEffort(s)...)
+	args := []string{"codex", "-m", s.Model, "--dangerously-bypass-approvals-and-sandbox", "--no-daemon", "-C", container.RepoDir}
+	args = slices.Concat(args, codexNoAccountTools, []string{"--disable", "hooks"}, codexShell, codexEffort(s))
 	set := func(key string, value any) error {
 		// JSON's strings, numbers and arrays of them are TOML's too.
 		b, err := json.Marshal(value)
