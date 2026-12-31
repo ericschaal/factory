@@ -143,7 +143,7 @@ answers, on Telegram or with `factory answer`: nothing proceeds on silence.
   board, and the dispatcher's planner replans that bead alone, with nobody
   to talk to; Send to planner sends a bead with nothing to answer
   ([`dispatch.RequestReplan`](../internal/dispatch/replan.go),
-  [`contract.Plan.ReplanScope`](../internal/contract/plan.go)). An answer
+  [`contract.Plan.ReplanScope`](../internal/contract/plan_check.go)). An answer
   that sets the bead for later or closes it does so on the board, and the rounds of
   questions are capped ([`pipeline.PlanSend`](../internal/pipeline/replan.go)).
   It keeps the backlog in shape

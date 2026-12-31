@@ -3,9 +3,39 @@ package gitx
 import (
 	"context"
 	"errors"
+	"os"
 	"path/filepath"
 	"testing"
+
+	"github.com/ericschaal/factory/internal/sh"
 )
+
+func TestDeleteRefLookupFailure(t *testing.T) {
+	needGit(t)
+	t.Setenv("GIT_DEFAULT_REF_FORMAT", "files")
+	r := &Repo{Dir: newRepo(t)}
+	const ref = "refs/heads/broken"
+	if err := os.WriteFile(filepath.Join(r.Dir, ".git", ref), []byte("broken\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	check := func(t *testing.T, want int) {
+		t.Helper()
+		if err := r.DeleteRef(t.Context(), ref); sh.Code(err) != want {
+			t.Errorf("DeleteRef = %v, want ref lookup failure with exit %d", err, want)
+		}
+	}
+	t.Run("installed Git", func(t *testing.T) {
+		want := 1
+		if _, err := r.git(t.Context(), "show-ref", "--exists", "--", ref); sh.Code(err) == 129 {
+			want = 128
+		}
+		check(t, want)
+	})
+	t.Run("Git without show-ref --exists", func(t *testing.T) {
+		withoutShowRefExists(t)
+		check(t, 128)
+	})
+}
 
 func TestPushRef(t *testing.T) {
 	needGit(t)

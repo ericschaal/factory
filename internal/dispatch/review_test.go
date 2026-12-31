@@ -1,15 +1,58 @@
 package dispatch
 
 import (
+	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
 	"github.com/ericschaal/factory/internal/agent"
 	"github.com/ericschaal/factory/internal/beads"
 	"github.com/ericschaal/factory/internal/contract"
+	"github.com/ericschaal/factory/internal/events"
+	"github.com/ericschaal/factory/internal/gitx"
 	"github.com/ericschaal/factory/internal/pipeline"
 	"github.com/ericschaal/factory/internal/runrec"
+	"github.com/ericschaal/factory/internal/sh"
 )
+
+func TestPrepareReviewLastReviewed(t *testing.T) {
+	dir, _, head, gh := repoUpToDateWithMain(t, "t-1")
+	b := &beads.Bead{ID: "t-1"}
+	r := testRepo(&Repo{
+		Name: "demo", Path: dir, GH: gh, Git: &gitx.Repo{Dir: dir},
+		BD:  completionStore{beadStore: &briefKVStore{}, bead: b},
+		Log: events.Open(dir, "demo"), Mirror: filepath.Join(t.TempDir(), "mirror"),
+	}, defaultRepo())
+	d := &Dispatcher{Workspace: newFakeWorkspace(t.TempDir())}
+	lr := &liveRun{repo: r, bead: b}
+	base, err := r.Git.Head(t.Context(), "origin/main")
+	if err != nil {
+		t.Fatal(err)
+	}
+	reviewed := strings.Repeat("1", len(head))
+	s := pipeline.State{PR: gh.url(1), Review: pipeline.Review{PR: gh.url(1), Head: reviewed}}
+
+	job, files, err := d.prepareReview(t.Context(), lr, s)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if job.In.LastReviewed != "" || job.In.From != base {
+		t.Errorf("missing review: last %q, from %q", job.In.LastReviewed, job.In.From)
+	}
+	if !slices.Equal(job.In.ChangedSince, []string{"work.txt"}) {
+		t.Errorf("changed since missing review = %v, want [work.txt]", job.In.ChangedSince)
+	}
+	if _, ok := files["since.diff"]; ok || !strings.Contains(files["pr.diff"], "+work") {
+		t.Errorf("want only the full PR diff, got %v", files)
+	}
+
+	corruptCommit(t, dir, reviewed)
+	_, _, err = d.prepareReview(t.Context(), lr, s)
+	if sh.Code(err) != 128 || !strings.Contains(err.Error(), reviewed) {
+		t.Errorf("prepareReview = %v, want Git failure looking up %s", err, reviewed)
+	}
+}
 
 // A review that finds a risk the bead was not allowed asks the lead before
 // merge; Approve allows it and sends the reviewed head to the merge line

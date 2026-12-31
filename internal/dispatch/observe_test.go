@@ -2,6 +2,10 @@ package dispatch
 
 import (
 	"context"
+	"encoding/json"
+	"errors"
+	"path/filepath"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -10,6 +14,8 @@ import (
 	"github.com/ericschaal/factory/internal/events"
 	"github.com/ericschaal/factory/internal/github"
 	"github.com/ericschaal/factory/internal/gitx"
+	"github.com/ericschaal/factory/internal/pipeline"
+	"github.com/ericschaal/factory/internal/sh"
 )
 
 // headGitHub serves a fixed commit at main's head.
@@ -57,6 +63,64 @@ func TestMainChecksAgeFromFirstSeen(t *testing.T) {
 	gh.mu.Unlock()
 	if a := age(now.Add(time.Hour)); a != 0 {
 		t.Errorf("new head: age %v, want 0", a)
+	}
+}
+
+func corruptCommit(t *testing.T, dir, sha string) {
+	t.Helper()
+	writeFile(t, filepath.Join(dir, ".git", "objects", sha[:2], sha[2:]), "corrupt")
+}
+
+func TestObserveCommitLookups(t *testing.T) {
+	dir, _, head, gh := repoUpToDateWithMain(t, "t-1")
+	missing := strings.Repeat("1", len(head))
+	broken := strings.Repeat("2", len(head))
+	corruptCommit(t, dir, broken)
+	url := gh.url(1)
+	for _, tc := range []struct {
+		name, head, reviewed        string
+		notFetched, gitError, valid bool
+	}{
+		{name: "approved", head: head, reviewed: head, valid: true},
+		{name: "missing head", head: missing, reviewed: head, notFetched: true},
+		{name: "corrupt head", head: broken, reviewed: head, gitError: true},
+		{name: "missing review", head: head, reviewed: missing},
+		{name: "corrupt review", head: head, reviewed: broken, gitError: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			pr := &github.PR{URL: url, State: github.PROpen, HeadRefOid: tc.head}
+			r := testRepo(&Repo{
+				Git: &gitx.Repo{Dir: dir},
+				GH:  &digestPRGitHub{prs: map[string]*github.PR{url: pr}},
+			}, defaultRepo())
+			raw, err := json.Marshal(pipeline.State{
+				V: pipeline.StateVersion, PR: url,
+				Review: pipeline.Review{PR: url, Verdict: "merge", Head: tc.reviewed},
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			b := &beads.Bead{
+				ID:       "t-1",
+				Labels:   []string{beads.StageMerge},
+				Metadata: map[string]json.RawMessage{beads.MetaKey: raw},
+			}
+			v, err := r.observe(t.Context(), b, true)
+			switch {
+			case tc.notFetched:
+				if !errors.Is(err, pipeline.ErrHeadNotFetched) {
+					t.Errorf("observe = %v, want ErrHeadNotFetched", err)
+				}
+			case tc.gitError:
+				if sh.Code(err) != 128 || errors.Is(err, pipeline.ErrHeadNotFetched) {
+					t.Errorf("observe = %v, want Git failure", err)
+				}
+			case err != nil:
+				t.Fatal(err)
+			case v.Approval.Reviewed != tc.reviewed || v.Approval.Valid != tc.valid:
+				t.Errorf("approval = %+v, want valid %v for the reviewed head", v.Approval, tc.valid)
+			}
+		})
 	}
 }
 
