@@ -153,7 +153,7 @@ func Queue(ctx context.Context, r *Repo, id, seen string) (string, error) {
 	}
 	w := runrec.Write{Run: newID(runrec.RunPrefix+"select-", time.Now()), Skill: runrec.SkillPlan, Mode: "select", Model: "none",
 		Started: time.Now(), Ended: time.Now(), Outcome: m.Stage, Handoff: "the lead queued it"}
-	return giveStage(ctx, r, b, s, pipeline.MoveLeadQueue, m.Stage, w, events.BeadSelected)
+	return giveStage(ctx, r, b, s, pipeline.MoveLeadQueue, m.Stage, w, events.BeadSelected, r.leadEvent)
 }
 
 // requestQueue is the lead's Queue it on bead b, with state s, that
@@ -171,7 +171,7 @@ func requestQueue(ctx context.Context, r *Repo, b *beads.Bead, s pipeline.State)
 	} else if err != nil {
 		return "", err
 	}
-	_ = r.Log.Add(events.Event{Bead: b.ID, Title: b.Title, Event: events.QueueAsked})
+	r.leadEvent(events.Event{Bead: b.ID, Title: b.Title, Event: events.QueueAsked})
 	return fmt.Sprintf("%s goes to be shaped: %s.\nIt joins the queue once refinement has shaped it; a risk it names waits for your Approve.", b.ID, b.Title), nil
 }
 
@@ -212,7 +212,7 @@ func Approve(ctx context.Context, r *Repo, id, seen string) (string, error) {
 		return "", err
 	}
 	words := beadtype.RiskWords(b.Labels)
-	_ = r.Log.Add(events.Event{Bead: id, Title: b.Title, Event: events.BeadApproved, Detail: strings.Join(risks, ", ")})
+	r.leadEvent(events.Event{Bead: id, Title: b.Title, Event: events.BeadApproved, Detail: strings.Join(risks, ", ")})
 	return fmt.Sprintf("%s approved: %s.\nAllowed: it %s.\nIt joins the queue on its turn.", id, b.Title, strings.Join(words, "; it ")), nil
 }
 
@@ -251,14 +251,16 @@ func (d *Dispatcher) queueBead(ctx context.Context, r *Repo, id string, now time
 	}
 	w := runrec.Write{Run: newID(runrec.RunPrefix+"queue-", now), Skill: runrec.SkillDispatch, Mode: "queue", Model: "none",
 		Started: now, Ended: now, Outcome: stage, Handoff: handoff}
-	return giveStage(ctx, r, b, s, pipeline.MoveQueue, stage, w, events.BeadQueued)
+	return giveStage(ctx, r, b, s, pipeline.MoveQueue, stage, w, events.BeadQueued, func(ev events.Event) {
+		d.recordBeadEvent(r, ev)
+	})
 }
 
 // giveStage gives Backlog bead b, with state s, its stage by move kind
 // (pipeline.MoveLeadQueue or pipeline.MoveQueue) in one write guarded on its
 // status and on nobody holding it, recorded as w and logged as ev; a bead
 // that adopts a branch has the branch's PR found or opened first.
-func giveStage(ctx context.Context, r *Repo, b *beads.Bead, s pipeline.State, kind pipeline.MoveKind, stage string, w runrec.Write, ev string) (string, error) {
+func giveStage(ctx context.Context, r *Repo, b *beads.Bead, s pipeline.State, kind pipeline.MoveKind, stage string, w runrec.Write, ev string, record func(events.Event)) (string, error) {
 	id := b.ID
 	u, s, err := lifecycleMove(b, s, pipeline.LifecycleAction{Kind: kind})
 	if err != nil {
@@ -285,7 +287,7 @@ func giveStage(ctx context.Context, r *Repo, b *beads.Bead, s pipeline.State, ki
 	} else if err != nil {
 		return "", err
 	}
-	_ = r.Log.Add(events.Event{Bead: id, Title: b.Title, Event: ev, Detail: stage})
+	record(events.Event{Bead: id, Title: b.Title, Event: ev, Detail: stage})
 	out := fmt.Sprintf("%s queued: %s, at %s.", id, b.Title, stage)
 	if risks := beadtype.RiskWords(b.Labels); len(risks) > 0 {
 		out += "\nAllowed: it " + strings.Join(risks, "; it ") + "."

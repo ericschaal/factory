@@ -213,7 +213,7 @@ func (a *planApply) write(ctx context.Context, pb contract.PlannedBead, spec bea
 	edit := pipeline.NewPlanEdit(cur, spec, w)
 	var warnings []string
 	warn := func(err error) {
-		warnings = append(warnings, fmt.Sprintf("%s: record comment: %v", id, err))
+		warnings = append(warnings, fmt.Sprintf("%s: %v", id, err))
 	}
 	if len(edit.Targets) > 0 {
 		s.V, s.PlanEdit = pipeline.StateVersion, &edit
@@ -225,13 +225,11 @@ func (a *planApply) write(ctx context.Context, pb contract.PlannedBead, spec bea
 		}
 		return id, warnings, nil
 	}
-	switch _, err = r.commit(ctx, id, actorDispatcher, next, &w, u, now, warn); {
+	switch err := commitPlanEdit(ctx, r, id, next, &w, u, respec, now, warn); {
 	case errors.Is(err, beads.ErrGuard):
 		warnings = append(warnings, id+": the bead changed, so the plan change was skipped")
 	case err != nil:
 		return "", nil, err
-	default:
-		logRespec(r, id, spec.Title, respec)
 	}
 	return id, warnings, nil
 }
