@@ -85,7 +85,7 @@ func Status(all []beadtype.Bead, prs map[string]string, ready map[string]bool, h
 		if Shaped(x) && len(beadtype.Unapproved(x.Labels)) > 0 {
 			out.ToApprove++
 		}
-		if !x.Has(beadtype.DropRequested) && (!Dispatchable(x) || x.Has(beadtype.NeedsHuman)) {
+		if !x.Has(beadtype.DropRequested) && !activeInQueue(x) {
 			continue // a bead waiting on the lead is in the section above
 		}
 		word := statusWord(x)
