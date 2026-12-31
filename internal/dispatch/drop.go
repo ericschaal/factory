@@ -18,7 +18,7 @@ import (
 // the drop, which the tick carries out.
 func (d *Dispatcher) drop(ctx context.Context, r *Repo, id string) string {
 	tag := notify.Tag(r.Name, id)
-	b, step, err := requestDrop(ctx, r, id, "", func(b *beads.Bead) bool { return d.runOf(r, b) != nil })
+	b, step, _, err := requestDrop(ctx, r, id, "", func(b *beads.Bead) bool { return d.runOf(r, b) != nil })
 	if err != nil {
 		return tag + ": " + err.Error()
 	}
@@ -40,60 +40,68 @@ func (d *Dispatcher) drop(ctx context.Context, r *Repo, id string) string {
 // no error: the message says why it cannot be dropped. A non-empty seen
 // refuses a bead that changed since (see requestDrop).
 func Drop(ctx context.Context, r *Repo, id, seen string) (string, error) {
+	msg, _, err := dropReply(ctx, r, id, seen)
+	return msg, err
+}
+
+// dropReply is Drop, also reporting whether this call recorded the request:
+// false for a closed bead and for one whose drop was already requested.
+func dropReply(ctx context.Context, r *Repo, id, seen string) (msg string, recorded bool, err error) {
 	tag := notify.Tag(r.Name, id)
 	// Only the dispatcher knows its live runs; here only DropClosed matters.
-	b, step, err := requestDrop(ctx, r, id, seen, func(*beads.Bead) bool { return false })
+	b, step, recorded, err := requestDrop(ctx, r, id, seen, func(*beads.Bead) bool { return false })
 	if err != nil {
-		return "", err
+		return "", false, err
 	}
 	if step == pipeline.DropClosed {
-		return tooLateToDrop(tag, b), nil
+		return tooLateToDrop(tag, b), false, nil
 	}
 	when := "on its next tick"
 	if !Running() {
 		when = "when factory run starts"
 	}
-	return tag + ": drop requested; the dispatcher checks its PR and processes the request " + when + ".", nil
+	return tag + ": drop requested; the dispatcher checks its PR and processes the request " + when + ".", recorded, nil
 }
 
 // requestDrop reads bead id and, unless it is closed, writes the lead's drop
 // request on it in one update and logs drop.requested when it was not already
 // requested. The display hash catches changes before the read and the
 // revision guard catches concurrent edits before the write. live reports
-// whether the caller is running the bead's claim.
-func requestDrop(ctx context.Context, r *Repo, id, seen string, live func(*beads.Bead) bool) (*beads.Bead, pipeline.DropStep, error) {
+// whether the caller is running the bead's claim. recorded reports whether
+// this call's write put the request on a bead that had none.
+func requestDrop(ctx context.Context, r *Repo, id, seen string, live func(*beads.Bead) bool) (_ *beads.Bead, _ pipeline.DropStep, recorded bool, _ error) {
 	b, err := r.BD.Show(ctx, id)
 	if err != nil {
-		return nil, 0, err
+		return nil, 0, false, err
 	}
 	// The lookup may accept a shorthand. Both paths must lock the same ID.
 	id = b.ID
 	lock, err := r.tryMergeDrop(id)
 	if errors.Is(err, filelock.ErrLocked) {
-		return nil, 0, errors.New("a merge or another drop is in progress; try Drop again after it finishes")
+		return nil, 0, false, errors.New("a merge or another drop is in progress; try Drop again after it finishes")
 	}
 	if err != nil {
-		return nil, 0, fmt.Errorf("lock the bead to request Drop: %w", err)
+		return nil, 0, false, fmt.Errorf("lock the bead to request Drop: %w", err)
 	}
 	defer lock.Close()
 	b, err = r.BD.Show(ctx, id)
 	if err != nil {
-		return nil, 0, err
+		return nil, 0, false, err
 	}
 	if seen != "" && pipeline.Hash(b) != seen {
-		return b, 0, fmt.Errorf("%s: %w; nothing was dropped, look again", id, pipeline.ErrStale)
+		return b, 0, false, fmt.Errorf("%s: %w; nothing was dropped, look again", id, pipeline.ErrStale)
 	}
 	step := pipeline.DropRequest(b, live(b))
 	if step == pipeline.DropClosed {
-		return b, step, nil
+		return b, step, false, nil
 	}
 	s, _, _ := pipeline.LoadState(b) // a bead whose state cannot be read is dropped all the same
 	u, _, err := lifecycleMove(b, s, pipeline.LifecycleAction{Kind: pipeline.MoveDropRequest})
 	if err != nil {
-		return b, 0, fmt.Errorf("%s: %w", id, err)
+		return b, 0, false, fmt.Errorf("%s: %w", id, err)
 	}
 	if seen == "" && len(u.Add) == 0 {
-		return b, step, nil
+		return b, step, false, nil
 	}
 	guarded := seen != "" || b.Revision != ""
 	if guarded {
@@ -104,14 +112,15 @@ func requestDrop(ctx context.Context, r *Repo, id, seen string, live func(*beads
 	}
 	if err := r.BD.Update(ctx, id, "", u); err != nil {
 		if guarded && errors.Is(err, beads.ErrGuard) {
-			return b, 0, fmt.Errorf("%s: %w; nothing was dropped, look again", id, pipeline.ErrStale)
+			return b, 0, false, fmt.Errorf("%s: %w; nothing was dropped, look again", id, pipeline.ErrStale)
 		}
-		return nil, 0, err
+		return nil, 0, false, err
 	}
-	if !b.Has(beads.DropRequested) {
+	recorded = !b.Has(beads.DropRequested)
+	if recorded {
 		_ = r.Log.Add(events.Event{Bead: id, Title: b.Title, Event: events.DropRequested, Detail: b.Stage()})
 	}
-	return b, step, nil
+	return b, step, recorded, nil
 }
 
 // tooLateToDrop says why closed bead b, tagged tag, cannot be dropped.
