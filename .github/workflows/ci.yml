@@ -97,26 +97,8 @@ jobs:
           go test -race -count=1 -timeout=25m -v "${args[@]}" | tee "$RUNNER_TEMP/test.log" || status=$?
           if [ "$status" -ne 0 ]; then
             # Diagnostics must never replace the test exit status.
-            set +e
-            echo
-            echo '=== failures ==='
-            {
-              grep -E -- '^\s*--- FAIL:|^panic:|WARNING: DATA RACE|^FAIL\s' "$RUNNER_TEMP/test.log" ||
-                echo 'no failure markers in the log'
-            } | head -n 25 | head -c 2500
-            echo
-            echo '=== slowest tests ==='
-            awk '/^[[:space:]]*--- (PASS|FAIL): .* \([0-9]+(\.[0-9]+)?s\)$/ {
-              duration = $NF
-              sub(/^\(/, "", duration)
-              print duration + 0 "\t" $0
-            }' "$RUNNER_TEMP/test.log" | sort -nr -k1,1 | sed -n '1,15p' | cut -f2- | head -c 2500
-
-            # Repeat the name so a truncated job tail still identifies each message.
-            echo
-            echo '=== failed test output ==='
             go tool test2json < "$RUNNER_TEMP/test.log" |
-              python3 .github/go-test-summary.py | tail -n 100 | tail -c 10240
+              python3 .github/go-test-summary.py "$RUNNER_TEMP/test.log" || true
             exit "$status"
           fi
           ! grep -- 'bd not installed' "$RUNNER_TEMP/test.log"
