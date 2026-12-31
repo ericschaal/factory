@@ -224,3 +224,69 @@ func TestNoteRefineWaitingForTheJournalLeavesRunsReadable(t *testing.T) {
 		t.Error("noteRefine did not record the event once the journal was free")
 	}
 }
+
+// refineDue and maybeRefine both hand planningCount and hasFreeSlot to
+// RefineNow.Possible; a build's TurnBuild still records RefineWaited before
+// maybeRefine's second check.
+func TestRefineWaitsForPlanningAndFreeSlot(t *testing.T) {
+	setup := func(t *testing.T, slots int) (*Dispatcher, *Repo, *dueRound) {
+		t.Helper()
+		r := NewRepo(t.TempDir(), &config.Repo{})
+		r.BD = emptyRefineStore{}
+		d := New(&config.Global{Cap: slots, RepoCap: slots}, []*Repo{r}, nil, nil, nil)
+		due := d.refineDue(t.Context(), r, &config.Control{Refine: []string{controlKey(r)}}, true)
+		if due == nil {
+			t.Fatal("refineDue = nil, want a due forced round")
+		}
+		return d, r, due
+	}
+
+	t.Run("refineDue waits while a planning round holds the repo", func(t *testing.T) {
+		r := NewRepo(t.TempDir(), &config.Repo{})
+		r.BD = emptyRefineStore{}
+		d := New(&config.Global{Cap: 2, RepoCap: 2}, []*Repo{r}, nil, nil, nil)
+		d.planning[r.Name] = &planningRun{}
+		if due := d.refineDue(t.Context(), r, &config.Control{Refine: []string{controlKey(r)}}, true); due != nil {
+			t.Errorf("refineDue = %+v while a planning round holds the repo, want nil", due)
+		}
+	})
+
+	t.Run("maybeRefine waits when a planning round started since refineDue", func(t *testing.T) {
+		d, r, due := setup(t, 2)
+		d.planning[r.Name] = &planningRun{}
+		d.maybeRefine(t.Context(), r, due, "")
+		evs, err := r.Log.Read()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(evs) != 0 {
+			t.Errorf("events = %+v, want no round started", evs)
+		}
+	})
+
+	t.Run("maybeRefine waits when the last slot filled since refineDue", func(t *testing.T) {
+		d, r, due := setup(t, 1)
+		d.runs["r-1"] = &liveRun{repo: r}
+		d.maybeRefine(t.Context(), r, due, "")
+		evs, err := r.Log.Read()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(evs) != 0 {
+			t.Errorf("events = %+v, want no round started", evs)
+		}
+	})
+
+	t.Run("TurnBuild records RefineWaited even when the slot is full", func(t *testing.T) {
+		d, r, due := setup(t, 1)
+		d.runs["r-1"] = &liveRun{repo: r}
+		d.maybeRefine(t.Context(), r, due, pipeline.TurnBuild)
+		evs, err := r.Log.Read()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(evs) != 1 || evs[0].Event != events.RefineWaited {
+			t.Errorf("events = %+v, want one %s", evs, events.RefineWaited)
+		}
+	})
+}

@@ -65,6 +65,41 @@ func mergeEscalation(m Merges, now time.Time) Escalate {
 			Pick:    "A", Why: "the change was reviewed and is green."}}
 }
 
+// MergeOutcome is what follows a request to GitHub to merge a PR.
+type MergeOutcome int
+
+const (
+	MergeNoAnswer    MergeOutcome = iota // no answer from GitHub: record nothing, ask again next tick
+	MergeRefused                         // record the refusal, read the branch rules again
+	MergeLanded                          // close the bead out
+	MergePending                         // accepted, not merged yet: record the attempt and wait
+	MergeUnconfirmed                     // accepted, PR not read back: record the attempt and wait
+)
+
+// AfterMergeRequest decides what follows a request to merge a PR at head that
+// ended in mergeErr, where noAnswer is whether that error is no answer from
+// GitHub; pr and readErr are the PR read back after GitHub accepted the merge.
+// For an outcome that is recorded it also gives the record's text: GitHub's
+// refusal ("" when it accepted the merge) and the handoff.
+func AfterMergeRequest(head string, mergeErr error, noAnswer bool, pr *ghtype.PR, readErr error) (outcome MergeOutcome, refused, handoff string) {
+	switch {
+	case mergeErr != nil && noAnswer:
+		return MergeNoAnswer, "", ""
+	case mergeErr != nil:
+		refused = OneLine(mergeErr.Error(), 300)
+		return MergeRefused, refused, "GitHub refused the merge at " + head + ": " + refused
+	case readErr == nil && pr.State == ghtype.PRMerged:
+		return MergeLanded, "", ""
+	}
+	// Accepted but not seen merged: closing out now would delete the head
+	// branch, which closes the PR. A later tick sees the merge and closes the
+	// bead out then.
+	if readErr != nil {
+		return MergeUnconfirmed, "", "GitHub accepted the merge at " + head + "; could not confirm whether the PR merged: " + OneLine(readErr.Error(), 300)
+	}
+	return MergePending, "", "GitHub accepted the merge at " + head + "; the PR is not merged yet"
+}
+
 // MergeHeldNotice is whether the lead hears that a stage:merge bead could not
 // be observed (err), given whether it also failed to observe on the previous
 // tick. A network error or an unfetched head usually clears by the next tick,
