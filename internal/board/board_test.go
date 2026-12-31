@@ -721,7 +721,7 @@ func TestBoardNeedsYouFields(t *testing.T) {
 	}
 	var bs []pipeline.BoardBead
 	for i := range all {
-		bs = append(bs, pipeline.Board(&all[i], pipeline.Column(&all[i], pipeline.State{}, false, time.Time{}), time.Time{}))
+		bs = append(bs, pipeline.Board(&all[i], pipeline.Column(&all[i], pipeline.State{}, false, time.Time{}), false, time.Time{}))
 	}
 	s := newServer(t, &fakeRepo{beads: pipeline.BoardPlaces(bs, all)})
 	var v struct {

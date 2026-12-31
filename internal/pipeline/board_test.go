@@ -69,7 +69,7 @@ func TestBoard(t *testing.T) {
 	now := time.Date(2026, 12, 8, 12, 0, 0, 0, time.UTC)
 	ready := beadtype.Bead{ID: "b-1", Title: "T", Status: "open", AcceptanceCriteria: "- [ ] a test", Design: "x.go. Out of scope: y.",
 		Labels: []string{beadtype.Ready, "size:s", beadtype.AllowWorkflows}}
-	v := Board(&ready, ColShaping, now)
+	v := Board(&ready, ColShaping, false, now)
 	if !v.MeetsBar || v.Seen != Hash(&ready) || v.Size != "s" || len(v.Risks) != 1 || v.NotWhy != "" {
 		t.Errorf("ready bead: %+v", v)
 	}
@@ -78,46 +78,46 @@ func TestBoard(t *testing.T) {
 	}
 	shaped := ready
 	shaped.Labels = []string{beadtype.Ready, "size:s", Refined}
-	if v := Board(&shaped, ColLater, now); !v.CanQueue || !v.CanLater {
+	if v := Board(&shaped, ColLater, false, now); !v.CanQueue || !v.CanLater {
 		t.Errorf("a shaped bead waiting for room: queue %v, not now %v; want both", v.CanQueue, v.CanLater)
 	}
 	risky := ready
 	risky.Labels = append(slices.Clone(shaped.Labels), "risk:security")
-	if v := Board(&risky, ColNeedsYou, now); v.CanQueue || len(v.ToApprove) != 1 || !v.CanLater {
+	if v := Board(&risky, ColNeedsYou, false, now); v.CanQueue || len(v.ToApprove) != 1 || !v.CanLater {
 		t.Errorf("a shaped bead with a risk: %+v; want approve, not queue", v)
 	}
 	// Not now on it: in Later, Queue it allows the risk; no Approve first.
 	later := risky
 	later.Status, later.Labels = "deferred", append(slices.Clone(risky.Labels), beadtype.SetAside)
-	if v := Board(&later, ColLater, now); !v.CanQueue || v.CanLater {
+	if v := Board(&later, ColLater, false, now); !v.CanQueue || v.CanLater {
 		t.Errorf("a risky bead set aside: queue %v, not now %v; want only queue", v.CanQueue, v.CanLater)
 	}
 	edited := ready
 	edited.Design = "x.go"
-	if v := Board(&edited, ColShaping, now); v.MeetsBar || !v.ShapeFirst || !strings.Contains(v.NotWhy, "out of scope") {
+	if v := Board(&edited, ColShaping, false, now); v.MeetsBar || !v.ShapeFirst || !strings.Contains(v.NotWhy, "out of scope") {
 		t.Errorf("a ready bead edited below the bar: %+v", v)
 	}
 	filed := beadtype.Bead{ID: "b-2", Status: "open"}
-	if v := Board(&filed, ColShaping, now); v.MeetsBar || v.NotWhy != "" {
+	if v := Board(&filed, ColShaping, false, now); v.MeetsBar || v.NotWhy != "" {
 		t.Errorf("a bead filed for more planning: %+v", v)
 	}
 	staged := ready
 	staged.Labels = append(slices.Clone(ready.Labels), beadtype.StageImplement)
-	if v := Board(&staged, ColQueued, now); v.MeetsBar {
+	if v := Board(&staged, ColQueued, false, now); v.MeetsBar {
 		t.Errorf("a queued bead meets the bar: %+v", v)
 	}
 	stale := beadtype.Bead{ID: "b-3", Title: "Old follow-up", Status: "deferred", Description: "details", UpdatedAt: now.Add(-StaleLaterFor)}
-	if v := Board(&stale, ColLater, now); !v.StaleLater || v.Seen != Hash(&stale) || v.Owner != OwnerLater || v.Needs {
+	if v := Board(&stale, ColLater, false, now); !v.StaleLater || v.Seen != Hash(&stale) || v.Owner != OwnerLater || v.Needs {
 		t.Errorf("stale bead in Later: %+v", v)
 	}
 	fresh := stale
 	fresh.UpdatedAt = now.Add(-StaleLaterFor + time.Second)
-	if v := Board(&fresh, ColLater, now); v.StaleLater || v.Seen != Hash(&fresh) || !v.CanQueue {
+	if v := Board(&fresh, ColLater, false, now); v.StaleLater || v.Seen != Hash(&fresh) || !v.CanQueue {
 		t.Errorf("fresh bead in Later: %+v; want Queue it, not stale", v)
 	}
 	unreadable := stale
 	unreadable.Metadata = map[string]json.RawMessage{beadtype.MetaKey: json.RawMessage(`{"v":99}`)}
-	if v := Board(&unreadable, ColLater, now); v.StaleLater || v.Seen != "" {
+	if v := Board(&unreadable, ColLater, false, now); v.StaleLater || v.Seen != "" {
 		t.Errorf("stale bead in Later with unreadable state: %+v", v)
 	}
 }
@@ -134,7 +134,7 @@ func TestClosedQuestionsAreNotActionable(t *testing.T) {
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			b := beadtype.Bead{Status: beadtype.StatusClosed, ClosedAt: now, Labels: tt.labels}
-			d := Detail(&b, Column(&b, tt.state, false, now), tt.state, now, nil)
+			d := Detail(&b, Column(&b, tt.state, false, now), tt.state, false, now, nil)
 			if d.Column != ColNeedsYou || d.Illegal == "" || d.Tone != ToneAlarm {
 				t.Errorf("missing lifecycle warning: %+v", d.BoardBead)
 			}
@@ -177,7 +177,7 @@ func TestBoardPlanQuestion(t *testing.T) {
 			}
 			b.Metadata = map[string]json.RawMessage{beadtype.MetaKey: raw}
 			col := Column(&b, s, false, now)
-			entry := Board(&b, col, now)
+			entry := Board(&b, col, false, now)
 			raw, err = json.Marshal(entry)
 			if err != nil {
 				t.Fatal(err)
@@ -245,7 +245,7 @@ func TestBoardCanQueue(t *testing.T) {
 		{"not shaped, with the planner", with(raw, "deferred", beadtype.SetAside, beadtype.Replan), ColLater, false, true, false, false},
 	} {
 		t.Run(c.name, func(t *testing.T) {
-			v := Board(&c.b, c.col, now)
+			v := Board(&c.b, c.col, false, now)
 			if v.CanQueue != c.want {
 				t.Errorf("CanQueue = %v, want %v", v.CanQueue, c.want)
 			}
@@ -326,7 +326,7 @@ func TestSignal(t *testing.T) {
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			s, _, _ := LoadState(&tt.b)
-			v := Board(&tt.b, Column(&tt.b, s, false, now), now)
+			v := Board(&tt.b, Column(&tt.b, s, false, now), false, now)
 			if v.Signal != tt.signal || v.Tone != tt.tone || v.Needs != tt.needs {
 				t.Errorf("signal %q %q %v, want %q %q %v", v.Signal, v.Tone, v.Needs, tt.signal, tt.tone, tt.needs)
 			}
@@ -359,7 +359,7 @@ func TestBoardIllegalLifecycle(t *testing.T) {
 				t.Fatalf("Lifecycle accepts %+v", tt.b)
 			}
 			col := Column(&tt.b, State{}, false, now)
-			v := Board(&tt.b, col, now)
+			v := Board(&tt.b, col, false, now)
 			if col != tt.col || v.Signal != tt.signal {
 				t.Errorf("column %q, signal %q; want %q, %q", col, v.Signal, tt.col, tt.signal)
 			}
@@ -387,26 +387,74 @@ func TestBoardMergedIsDone(t *testing.T) {
 	}
 }
 
-// A failed drop of a bead in an illegal state says both.
-func TestSignalDropFailedIllegal(t *testing.T) {
+// Pending and failed drops compute DropFailed, Signal, Tone and Needs inside
+// the shared card builder for full cards, brief cards and details.
+func TestBoardDropFailed(t *testing.T) {
 	now := time.Date(2026, 12, 8, 12, 0, 0, 0, time.UTC)
-	b := beadtype.Bead{Status: "open", Labels: []string{beadtype.SetAside, beadtype.DropRequested}}
-	col := Column(&b, State{}, true, now)
-	v := Board(&b, col, now)
-	v.DropFailed = true
-	s, tone, needs := Signal(&b, v)
-	if col != ColNeedsYou || s != "Drop failed · illegal lifecycle: set-aside requires deferred status" || tone != ToneAlarm || !needs {
-		t.Errorf("column %q, signal %q %q %v", col, s, tone, needs)
-	}
-}
-
-// A drop that failed is the lead's to look at, not a quiet Dropping.
-func TestSignalDropFailed(t *testing.T) {
-	b := beadtype.Bead{Status: "open", Labels: []string{beadtype.DropRequested}}
-	v := Board(&b, ColNeedsYou, time.Now())
-	v.DropFailed = true
-	if s, tone, needs := Signal(&b, v); s != "Drop failed" || tone != ToneAlarm || !needs {
-		t.Errorf("signal %q %q %v, want Drop failed, alarm, needs", s, tone, needs)
+	for _, tt := range []struct {
+		name       string
+		b          beadtype.Bead
+		dropFailed bool
+		wantCol    string
+		signal     string
+		tone       string
+		needs      bool
+	}{
+		{
+			name:    "pending drop",
+			b:       beadtype.Bead{ID: "b-1", Status: beadtype.StatusOpen, Labels: []string{beadtype.DropRequested}},
+			wantCol: ColShaping,
+			signal:  "Dropping",
+			tone:    ToneQuiet,
+		},
+		{
+			name:       "failed drop",
+			b:          beadtype.Bead{ID: "b-1", Status: beadtype.StatusOpen, Labels: []string{beadtype.DropRequested}},
+			dropFailed: true,
+			wantCol:    ColNeedsYou,
+			signal:     "Drop failed",
+			tone:       ToneAlarm,
+			needs:      true,
+		},
+		{
+			name:       "failed drop with illegal state",
+			b:          beadtype.Bead{ID: "b-1", Status: beadtype.StatusOpen, Labels: []string{beadtype.SetAside, beadtype.DropRequested}},
+			dropFailed: true,
+			wantCol:    ColNeedsYou,
+			signal:     "Drop failed · illegal lifecycle: set-aside requires deferred status",
+			tone:       ToneAlarm,
+			needs:      true,
+		},
+		{
+			name:    "ordinary card",
+			b:       beadtype.Bead{ID: "b-1", Status: beadtype.StatusOpen, Labels: []string{beadtype.StageCI}},
+			wantCol: ColBuilding,
+			signal:  "In CI",
+			tone:    ToneQuiet,
+		},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			col := Column(&tt.b, State{}, tt.dropFailed, now)
+			if col != tt.wantCol {
+				t.Fatalf("Column = %q, want %q", col, tt.wantCol)
+			}
+			for _, builder := range []struct {
+				name string
+				card BoardBead
+			}{
+				{"Board", Board(&tt.b, col, tt.dropFailed, now)},
+				{"BoardFromBrief", BoardFromBrief(&tt.b, col, tt.dropFailed, now)},
+				{"Detail", Detail(&tt.b, col, State{}, tt.dropFailed, now, func(string) string { return "" }).BoardBead},
+			} {
+				t.Run(builder.name, func(t *testing.T) {
+					v := builder.card
+					if v.DropFailed != tt.dropFailed || v.Signal != tt.signal || v.Tone != tt.tone || v.Needs != tt.needs {
+						t.Errorf("got DropFailed=%v Signal=%q Tone=%q Needs=%v; want DropFailed=%v Signal=%q Tone=%q Needs=%v",
+							v.DropFailed, v.Signal, v.Tone, v.Needs, tt.dropFailed, tt.signal, tt.tone, tt.needs)
+					}
+				})
+			}
+		})
 	}
 }
 
@@ -422,7 +470,7 @@ func TestBoardGoal(t *testing.T) {
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			b := beadtype.Bead{ID: "b-1", Status: "open", Labels: tt.labels}
-			if got := Board(&b, ColShaping, time.Time{}).Goal; got != tt.want {
+			if got := Board(&b, ColShaping, false, time.Time{}).Goal; got != tt.want {
 				t.Errorf("Goal = %q, want %q", got, tt.want)
 			}
 		})
@@ -441,7 +489,7 @@ func TestBoardUrgent(t *testing.T) {
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			b := beadtype.Bead{ID: "b-1", Status: "open", Labels: tt.labels}
-			if got := Board(&b, ColShaping, time.Time{}).Urgent; got != tt.want {
+			if got := Board(&b, ColShaping, false, time.Time{}).Urgent; got != tt.want {
 				t.Errorf("Urgent = %v, want %v", got, tt.want)
 			}
 		})
@@ -466,7 +514,7 @@ func TestBuildStage(t *testing.T) {
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			col := Column(&tt.b, State{}, false, time.Time{})
-			if v := Board(&tt.b, col, time.Time{}); (col == ColBuilding) != (v.Stage != "") || v.Stage != "" && v.Stage != tt.want {
+			if v := Board(&tt.b, col, false, time.Time{}); (col == ColBuilding) != (v.Stage != "") || v.Stage != "" && v.Stage != tt.want {
 				t.Errorf("in %s, Stage = %q, want %q only when building", col, v.Stage, tt.want)
 			}
 		})
@@ -506,7 +554,7 @@ func TestBoardBuildTracker(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			b := beadtype.Bead{Status: beadtype.StatusInProgress, Labels: []string{tt.current}, Assignee: "run-1"}
 			s := State{PR: pr, Review: tt.review, Changes: tt.reason}
-			v := boardWith(&b, ColBuilding, s, true, time.Time{})
+			v := boardWith(&b, ColBuilding, s, true, false, time.Time{})
 			if v.Stage != tt.stage || v.Rework != tt.rework || v.Rounds != tt.rounds || v.Items != tt.items {
 				t.Errorf("tracker = (%q, %q, %d, %d), want (%q, %q, %d, %d)",
 					v.Stage, v.Rework, v.Rounds, v.Items, tt.stage, tt.rework, tt.rounds, tt.items)
@@ -521,7 +569,7 @@ func TestBoardBuildTracker(t *testing.T) {
 	}
 	t.Run("unreadable state", func(t *testing.T) {
 		b := beadtype.Bead{Labels: []string{beadtype.StageChanges}}
-		v := boardWith(&b, ColBuilding, State{PR: pr, Review: changes, Changes: ChangesReview}, false, time.Time{})
+		v := boardWith(&b, ColBuilding, State{PR: pr, Review: changes, Changes: ChangesReview}, false, false, time.Time{})
 		if v.Stage != BuildBuild || v.Rework != "" || v.Rounds != 0 || v.Items != 0 {
 			t.Errorf("tracker = (%q, %q, %d, %d), want Build alone", v.Stage, v.Rework, v.Rounds, v.Items)
 		}
@@ -539,7 +587,7 @@ func TestBoardNeedsYou(t *testing.T) {
 	}
 	meta := map[string]json.RawMessage{beadtype.MetaKey: raw}
 	waiting := beadtype.Bead{ID: "b-1", Status: "blocked", Labels: []string{beadtype.StageCI, beadtype.NeedsHuman}, Metadata: meta}
-	v := Board(&waiting, Column(&waiting, State{}, false, time.Time{}), time.Time{})
+	v := Board(&waiting, Column(&waiting, State{}, false, time.Time{}), false, time.Time{})
 	if v.Column != ColNeedsYou || v.Seen != Hash(&waiting) {
 		t.Errorf("waiting bead: column %q, seen %q; want %q, %q", v.Column, v.Seen, ColNeedsYou, Hash(&waiting))
 	}
@@ -549,7 +597,7 @@ func TestBoardNeedsYou(t *testing.T) {
 		t.Errorf("question = %+v, want %+v", v.Question, want)
 	}
 	queued := beadtype.Bead{ID: "b-2", Status: "open", Labels: []string{beadtype.StageImplement}, Metadata: meta}
-	if v := Board(&queued, ColQueued, time.Time{}); v.Seen != "" || v.Question != nil {
+	if v := Board(&queued, ColQueued, false, time.Time{}); v.Seen != "" || v.Question != nil {
 		t.Errorf("queued bead: seen %q, question %+v; want neither", v.Seen, v.Question)
 	}
 }
@@ -567,7 +615,7 @@ func TestBoardPR(t *testing.T) {
 		{"outside building", ColDone, pr, true, false},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
-			data, err := json.Marshal(boardWith(&b, tt.column, State{PR: tt.pr}, tt.readable, time.Time{}))
+			data, err := json.Marshal(boardWith(&b, tt.column, State{PR: tt.pr}, tt.readable, false, time.Time{}))
 			if err != nil {
 				t.Fatal(err)
 			}

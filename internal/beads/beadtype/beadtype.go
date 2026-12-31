@@ -82,7 +82,7 @@ func DiscoveredFrom(id string) string { return "discovered-from:" + id }
 var Risks = []struct{ Name, Words, Means string }{
 	{"factory-rules", "changes agent instructions, the environment agents run in, or the rules for approval and merge", "changes the instructions agents read (plugin/, AGENTS.md, CLAUDE.md, .claude/, .factory/), the text of the briefs or contracts agents receive, sandbox or container settings, or code that decides which risks need the lead’s approval, handles those approvals, or gates merges"},
 	{"ci-workflows", "changes CI workflows, which run with the repository's secrets", "edits .github/"},
-	{"stored-data", "changes or migrates stored data", "changes or migrates stored data or a stored format"},
+	{"stored-data", "changes or migrates stored data", "migrates, rewrites or bulk-edits existing data, removes, renames or repurposes a stored field, or changes a format in a way that breaks existing data or its readers. A new optional field or extra text in new records is not stored-data if existing data still reads the same and existing readers still work"},
 	{"dependency", "adds or upgrades a dependency", "adds or upgrades one"},
 	{"security", "touches security: auth, secrets or permissions", "auth, secrets, permissions"},
 	{"deletes-data", "deletes data", "removes something that cannot come back"},

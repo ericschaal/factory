@@ -316,7 +316,7 @@ func TestE2EUncover(t *testing.T) {
 	kept := covered("Split the board", "sound-code", "design", "fights its model")
 	toApprove := func(id string) []string {
 		t.Helper()
-		v := pipeline.Board(h.show(id), pipeline.ColShaping, h.d.Now())
+		v := pipeline.Board(h.show(id), pipeline.ColShaping, false, h.d.Now())
 		if len(v.ToApprove) > 0 && len(v.Covered) > 0 {
 			t.Errorf("%s: both to approve %v and covered %+v", id, v.ToApprove, v.Covered)
 		}
