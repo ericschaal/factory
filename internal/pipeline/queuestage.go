@@ -13,6 +13,26 @@ func Dispatchable(b *beadtype.Bead) bool {
 	return beadtype.InPipeline(b.Stage()) && !b.Has(PlanEditPending)
 }
 
+func activeInQueue(b *beadtype.Bead) bool {
+	return Dispatchable(b) && !b.Has(beadtype.NeedsHuman)
+}
+
+// ObserveQueued reports whether to observe b this tick and whether to use GitHub for it.
+func ObserveQueued(b *beadtype.Bead, fetched bool) (observe, useGitHub bool) {
+	if !activeInQueue(b) {
+		return false, false
+	}
+	if b.Stage() == beadtype.StageImplement {
+		return true, false
+	}
+	return fetched, fetched
+}
+
+// WaitingPRStage reports whether to check a blocked bead for a PR.
+func WaitingPRStage(stage string) bool {
+	return stage != "" && stage != beadtype.StageImplement
+}
+
 // QueueStage is the stage queueing the Backlog bead b gives it
 // (stage:implement, or stage:ci when it adopts a branch), or why it cannot
 // be queued. The planner marks a bead ready when it meets the bar; the
