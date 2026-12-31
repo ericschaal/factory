@@ -16,6 +16,59 @@ import (
 	"github.com/ericschaal/factory/internal/runrec"
 )
 
+func TestRecoveryExit(t *testing.T) {
+	partial := agentrun.Result{SessionID: "s"}
+	complete := agentrun.Result{SessionID: "s", Structured: []byte("{}")}
+	killedPartial, killedComplete := partial, complete
+	killedPartial.Killed, killedComplete.Killed = true, true
+
+	for _, tc := range []struct {
+		name     string
+		result   agentrun.Result
+		stopped  bool
+		wantLost bool
+	}{
+		{"unavailable", agentrun.Result{}, false, true},
+		{"partial", partial, false, true},
+		{"complete", complete, false, false},
+		{"killed partial", killedPartial, false, true},
+		{"killed complete", killedComplete, false, true},
+		{"stopped partial", partial, true, true},
+		{"stopped complete", complete, true, true},
+		{"stopped and killed partial", killedPartial, true, true},
+		{"stopped and killed complete", killedComplete, true, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			want := Exit{Result: tc.result, Lost: tc.wantLost}
+			if got := RecoveryExit(tc.result, tc.stopped); !reflect.DeepEqual(got, want) {
+				t.Errorf("RecoveryExit = %+v, want %+v", got, want)
+			}
+		})
+	}
+}
+
+func TestShutdownExit(t *testing.T) {
+	finished := agentrun.Result{SessionID: "s", Structured: []byte("{}")}
+	killed := agentrun.Result{SessionID: "s", Killed: true}
+	for _, tc := range []struct {
+		name     string
+		result   agentrun.Result
+		timedOut bool
+		want     Exit
+	}{
+		{"finished", finished, false, Exit{Result: finished}},
+		{"finished despite timeout", finished, true, Exit{Result: finished}},
+		{"killed at shutdown", killed, false, Exit{Result: killed, Lost: true}},
+		{"killed at timeout", killed, true, Exit{Result: killed, TimedOut: true}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := ShutdownExit(tc.result, tc.timedOut); !reflect.DeepEqual(got, tc.want) {
+				t.Errorf("ShutdownExit = %+v, want %+v", got, tc.want)
+			}
+		})
+	}
+}
+
 func TestLaunchFailure(t *testing.T) {
 	for _, c := range []struct {
 		name string
