@@ -9,7 +9,47 @@ import (
 	"github.com/ericschaal/factory/internal/beads"
 	"github.com/ericschaal/factory/internal/beads/beadtype"
 	"github.com/ericschaal/factory/internal/pipeline"
+	"github.com/ericschaal/factory/internal/runrec"
 )
+
+func TestLoadJob(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name, body         string
+		directory, wantErr bool
+		skill, model       string
+	}{
+		{name: "missing"},
+		{name: "unreadable", directory: true, wantErr: true},
+		{name: "invalid JSON", body: `{`, wantErr: true},
+		{name: "no job", body: `{"model":"other:x"}`, wantErr: true},
+		{name: "implement", body: `{"model":"other:x","implement":{"input":{"worktree":"tree"}}}`, skill: runrec.SkillImplement, model: "other:x"},
+		{name: "review", body: `{"model":"other:y","review":{"input":{"worktree":"tree"}}}`, skill: runrec.SkillReview, model: "other:y"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r := NewRepo(t.TempDir(), nil)
+			path := jobPath(r, "run")
+			if tc.directory {
+				if err := os.MkdirAll(path, 0o700); err != nil {
+					t.Fatal(err)
+				}
+			} else if tc.body != "" {
+				writeFile(t, path, tc.body)
+			}
+			j, model, err := loadJob(r, "run")
+			if (err != nil) != tc.wantErr || model != tc.model {
+				t.Errorf("model %q, error %v, want model %q, wantErr %v", model, err, tc.model, tc.wantErr)
+			}
+			if tc.skill == "" {
+				if j != nil {
+					t.Errorf("unexpected job: %+v", j)
+				}
+			} else if j == nil || j.skill() != tc.skill || j.workdir() != "tree" {
+				t.Errorf("got %+v, want %s job in tree", j, tc.skill)
+			}
+		})
+	}
+}
 
 func TestActionUpdate(t *testing.T) {
 	cases := []struct {
