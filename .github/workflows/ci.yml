@@ -105,15 +105,15 @@ jobs:
           if [ "$status" -ne 0 ]; then
             echo
             echo '=== failures ==='
-            grep -E -- '^\s*--- FAIL:|^panic:|WARNING: DATA RACE|^FAIL\s' "$RUNNER_TEMP/test.log" || echo 'no failure markers in the log'
+            grep -aE -- '^\s*--- FAIL:|^panic:|WARNING: DATA RACE|^FAIL\s' "$RUNNER_TEMP/test.log" || echo 'no failure markers in the log'
             echo
             echo '=== slowest tests ==='
             gotestsum tool slowest --num 15 --jsonfile "$events" || true
             # Keep grouped failures in the job tail the dispatcher receives.
             gotestsum --format none --hide-summary=skipped --raw-command -- cat "$events" || true
-            grep -E '^[[:space:]]*--- FAIL: [^/]+/' "$RUNNER_TEMP/test.log" | tail -n 10 || true
-            grep -E '^[[:space:]]*--- FAIL: [^/]+ \(' "$RUNNER_TEMP/test.log" | tail -n 20 || true
-            grep -E '^(panic|fatal error):' "$RUNNER_TEMP/test.log" | tail -n 20 || true
+            grep -aE '^[[:space:]]*--- FAIL: [^/]+/' "$RUNNER_TEMP/test.log" | tail -n 30 | cut -b1-200 || true
+            grep -aE '^[[:space:]]*--- FAIL: [^/]+ \(' "$RUNNER_TEMP/test.log" | tail -n 20 | cut -b1-200 || true
+            grep -aE '^(panic|fatal error):' "$RUNNER_TEMP/test.log" | tail -n 20 | cut -b1-200 || true
             exit "$status"
           fi
           ! grep -- 'bd not installed' "$RUNNER_TEMP/test.log"
