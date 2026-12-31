@@ -1455,7 +1455,7 @@ func TestRequestDropUnguardedWritesNoStatus(t *testing.T) {
 			if tc.seen {
 				seen = pipeline.Hash(&b)
 			}
-			if _, _, err := requestDrop(t.Context(), r, b.ID, seen, func(*beads.Bead) bool { return false }); err != nil {
+			if _, _, _, err := requestDrop(t.Context(), r, b.ID, seen, func(*beads.Bead) bool { return false }); err != nil {
 				t.Fatal(err)
 			}
 			var flags []string

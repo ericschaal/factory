@@ -176,6 +176,42 @@ func TestE2EChooseCloseOption(t *testing.T) {
 		t.Fatal(err)
 	}
 
+	const wantComment = "The lead closed it: Close the bead; nothing to build"
+	closeComments := func() int {
+		t.Helper()
+		comments, err := h.bd.Comments(h.ctx, id)
+		if err != nil {
+			t.Fatal(err)
+		}
+		n := 0
+		for _, c := range comments {
+			if c.Text == wantComment {
+				n++
+			}
+		}
+		return n
+	}
+
+	// While a merge or another drop holds the bead, the choice is refused
+	// and leaves no trace.
+	lock, err := h.r.tryMergeDrop(id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, _, err = Choose(h.ctx, h.r, id, rec.Question.ID, "B")
+	if closeErr := lock.Close(); closeErr != nil {
+		t.Fatal(closeErr)
+	}
+	if err == nil || !strings.Contains(err.Error(), "a merge or another drop is in progress") {
+		t.Fatalf("Choose under the merge/drop lock: err %v, want the lock error", err)
+	}
+	if b := h.show(id); b.Status != beads.StatusBlocked || !b.Has(beads.NeedsHuman) || b.Has(beads.DropRequested) {
+		t.Fatalf("after the refused Choose: status %s, labels %v; want still waiting with no %s", b.Status, b.Labels, beads.DropRequested)
+	}
+	if n := closeComments(); n != 0 {
+		t.Fatalf("after the refused Choose: %d close comment(s), want 0", n)
+	}
+
 	step, msg, err := Choose(h.ctx, h.r, id, rec.Question.ID, "B")
 	if err != nil {
 		t.Fatal(err)
@@ -190,20 +226,20 @@ func TestE2EChooseCloseOption(t *testing.T) {
 	if st, _, err := pipeline.LoadState(b); err != nil || st.Answer != "" {
 		t.Errorf("state after Choose B: answer %q (err %v), want empty", st.Answer, err)
 	}
-	comments, err := h.bd.Comments(h.ctx, id)
+	if n := closeComments(); n != 1 {
+		t.Errorf("after Choose B: %d close comment(s), want 1", n)
+	}
+
+	// A second press before the dispatcher drops the bead records nothing new.
+	step, msg, err = Choose(h.ctx, h.r, id, rec.Question.ID, "B")
 	if err != nil {
 		t.Fatal(err)
 	}
-	const wantComment = "The lead closed it: Close the bead; nothing to build"
-	found := false
-	for _, c := range comments {
-		if c.Text == wantComment {
-			found = true
-			break
-		}
+	if step != pipeline.ChoiceClose || !strings.Contains(msg, "drop requested") {
+		t.Errorf("second Choose = (%v, %q), want ChoiceClose with drop requested", step, msg)
 	}
-	if !found {
-		t.Errorf("comments = %+v, want %q", comments, wantComment)
+	if n := closeComments(); n != 1 {
+		t.Errorf("after the second Choose B: %d close comment(s), want 1", n)
 	}
 
 	// On the next tick, the dispatcher drops the bead and starts no implement run.
@@ -213,6 +249,18 @@ func TestE2EChooseCloseOption(t *testing.T) {
 	}
 	if n := len(h.be.specs); n != 0 {
 		t.Errorf("%d agent run(s) started, want 0", n)
+	}
+
+	// A close choice that finds the bead closed replies as Drop does.
+	msg, err = closeChoice(h.ctx, h.r, id, "Close the bead; nothing to build")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := notify.Tag(h.r.Name, id) + " is already dropped."; msg != want {
+		t.Errorf("closeChoice on the dropped bead = %q, want %q", msg, want)
+	}
+	if n := closeComments(); n != 1 {
+		t.Errorf("after closeChoice on the dropped bead: %d close comment(s), want 1", n)
 	}
 }
 
