@@ -66,7 +66,10 @@ func (d *Dispatcher) finish(ctx context.Context, lr *liveRun, e pipeline.Exit) {
 		// still holding the claim.
 		// Keep the failed attempt's log apart, so the fresh run's log is
 		// judged on its own.
-		_ = os.Rename(logPath(r, lr.id), strings.TrimSuffix(logPath(r, lr.id), ".log")+".resume-failed.log")
+		err := os.Rename(logPath(r, lr.id), strings.TrimSuffix(logPath(r, lr.id), ".log")+".resume-failed.log")
+		if err != nil && !errors.Is(err, os.ErrNotExist) {
+			d.logf("%s %s: cannot set aside the failed resume's log of run %s: %v", r.Name, lr.bead.ID, lr.id, err)
+		}
 		lr.start.Session, lr.session = "", ""
 		lr.done = make(chan agentrun.Result, 1)
 		lr.started, lr.active, lr.timedOut = d.Now(), 0, false
