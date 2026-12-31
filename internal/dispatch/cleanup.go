@@ -42,7 +42,7 @@ func (d *Dispatcher) closeDoneEpics(ctx context.Context, r *Repo, open []beads.B
 func (d *Dispatcher) closeOutWaiting(ctx context.Context, r *Repo, blocked []beads.Bead) {
 	for i := range blocked {
 		b := &blocked[i]
-		if s := b.Stage(); s == "" || s == beads.StageImplement {
+		if !pipeline.WaitingPRStage(b.Stage()) {
 			continue
 		}
 		s, err := r.state(ctx, b)
