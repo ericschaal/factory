@@ -84,7 +84,8 @@ Events (JSON lines):
 %s`
 
 // digestBeads reads every open bead's current state, for the digest's
-// waiting and stuck lists. A bead whose records cannot be read is skipped.
+// waiting and stuck lists. A bead whose state cannot be read is kept with
+// StateErr set and no PR lookup.
 func (d *Dispatcher) digestBeads(ctx context.Context, r *Repo, now time.Time) ([]pipeline.DigestBead, error) {
 	bs, err := r.BD.List(ctx, "", "")
 	if err != nil {
@@ -95,12 +96,15 @@ func (d *Dispatcher) digestBeads(ctx context.Context, r *Repo, now time.Time) ([
 		if b.Status == beads.StatusClosed {
 			continue
 		}
+		db := pipeline.DigestBead{Bead: b, Required: r.RequiredChecks()}
 		s, err := r.state(ctx, &b)
 		if err != nil {
 			d.logf("%s digest: %s: %v", r.Name, b.ID, err)
+			db.StateErr = err.Error()
+			out = append(out, db)
 			continue
 		}
-		db := pipeline.DigestBead{Bead: b, State: s, Required: r.RequiredChecks()}
+		db.State = s
 		if b.Stage() == beads.StageCI && pipeline.DigestStuck(b, s, now) {
 			if db.PR, err = r.findPR(ctx, &b, db.State.PR); err != nil {
 				d.logf("%s digest: %s: PR: %v", r.Name, b.ID, err)
