@@ -110,7 +110,7 @@ jobs:
             echo '=== slowest tests ==='
             gotestsum tool slowest --num 15 --jsonfile "$events" || true
             # Keep grouped failures in the job tail the dispatcher receives.
-            gotestsum --format dots --hide-summary=skipped --raw-command -- cat "$events" || true
+            gotestsum --format none --hide-summary=skipped --raw-command -- cat "$events" || true
             exit "$status"
           fi
           ! grep -- 'bd not installed' "$RUNNER_TEMP/test.log"
