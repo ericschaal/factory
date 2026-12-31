@@ -1002,7 +1002,7 @@ esac
 			}
 			s, _, _ := pipeline.LoadState(shown)
 			col := pipeline.Column(shown, s, false, checkNow)
-			want := pipeline.Board(shown, col, checkNow)
+			want := pipeline.Board(shown, col, false, checkNow)
 			b, ok := byID[id]
 			if !ok {
 				t.Fatalf("%s missing from board", id)
@@ -1564,5 +1564,96 @@ func TestBoardBeadsKeepsIllegalClosed(t *testing.T) {
 	got := b.boardBeads(t.Context(), all, now)
 	if len(got) != 1 || got[0].ID != "a-1" || got[0].Column != pipeline.ColNeedsYou || !strings.Contains(got[0].Signal, "set-aside") {
 		t.Errorf("board = %+v, want only a-1 in Needs you with why", got)
+	}
+}
+
+func TestBoardAndDetailDropFailedWithFakeBD(t *testing.T) {
+	requireBoardShell(t)
+	dir := t.TempDir()
+	bin := filepath.Join(dir, "bd")
+	script := `#!/bin/sh
+call=$1
+case " $* " in *" --parent "*) call=children ;; esac
+case "$call" in
+  list)
+    case " $* " in
+      *" --status closed "*) echo '[]' ;;
+      *)
+        cat <<'JSON'
+[
+  {"id":"b-failed","title":"Failed drop","issue_type":"task","status":"open","priority":2,"labels":["stage:ci","drop-requested"],"created_at":"2026-12-08T08:00:00Z","updated_at":"2026-12-08T08:00:00Z"},
+  {"id":"b-pending","title":"Pending drop","issue_type":"task","status":"open","priority":2,"labels":["stage:ci","drop-requested"],"created_at":"2026-12-08T08:00:00Z","updated_at":"2026-12-08T08:00:00Z"}
+]
+JSON
+        ;;
+    esac
+    ;;
+  show)
+    case "$2" in
+      b-failed) echo '[{"id":"b-failed","title":"Failed drop","issue_type":"task","status":"open","priority":2,"labels":["stage:ci","drop-requested"],"created_at":"2026-12-08T08:00:00Z","updated_at":"2026-12-08T08:00:00Z"}]' ;;
+      b-pending) echo '[{"id":"b-pending","title":"Pending drop","issue_type":"task","status":"open","priority":2,"labels":["stage:ci","drop-requested"],"created_at":"2026-12-08T08:00:00Z","updated_at":"2026-12-08T08:00:00Z"}]' ;;
+      *) exit 1 ;;
+    esac
+    ;;
+  children)
+    echo '[]'
+    ;;
+  *)
+    exit 1
+    ;;
+esac
+`
+	if err := os.WriteFile(bin, []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	log := events.Open(dir, "app")
+	if err := log.Add(events.Event{Bead: "b-failed", Event: events.DropFailed, Detail: "gh failed"}); err != nil {
+		t.Fatal(err)
+	}
+	board := BoardRepo(&Repo{Name: "app", Path: dir, BD: &beads.Client{Dir: dir, Bin: bin}, Log: log})
+
+	cards, err := readBeads(t.Context(), board)
+	if err != nil {
+		t.Fatal(err)
+	}
+	byID := make(map[string]pipeline.BoardBead, len(cards))
+	for _, c := range cards {
+		byID[c.ID] = c
+	}
+
+	for _, tc := range []struct {
+		id         string
+		col        string
+		dropFailed bool
+		signal     string
+		tone       string
+		needs      bool
+	}{
+		{"b-failed", pipeline.ColNeedsYou, true, "Drop failed", pipeline.ToneAlarm, true},
+		{"b-pending", pipeline.ColBuilding, false, "Dropping", pipeline.ToneQuiet, false},
+	} {
+		t.Run(tc.id, func(t *testing.T) {
+			card, ok := byID[tc.id]
+			if !ok {
+				t.Fatalf("%s missing from board list", tc.id)
+			}
+			detail, err := board.Bead(t.Context(), tc.id, &card)
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, got := range []struct {
+				where string
+				v     pipeline.BoardBead
+			}{
+				{"board", card},
+				{"detail", detail.BoardBead},
+			} {
+				if got.v.Column != tc.col || got.v.DropFailed != tc.dropFailed || got.v.Signal != tc.signal || got.v.Tone != tc.tone || got.v.Needs != tc.needs {
+					t.Errorf("%s: got Column=%q DropFailed=%v Signal=%q Tone=%q Needs=%v; want Column=%q DropFailed=%v Signal=%q Tone=%q Needs=%v",
+						got.where, got.v.Column, got.v.DropFailed, got.v.Signal, got.v.Tone, got.v.Needs,
+						tc.col, tc.dropFailed, tc.signal, tc.tone, tc.needs)
+				}
+			}
+		})
 	}
 }

@@ -122,6 +122,15 @@ func startImplement(v View, p Policy, mode string) Action {
 	return start
 }
 
+// StoppedModel returns the model to name in the implementation brief when
+// a session takes over work left by a stopped run.
+func StoppedModel(newWorkspace bool, stopped *Stopped, session string) string {
+	if newWorkspace || stopped == nil || (stopped.Session != "" && stopped.Session == session) {
+		return ""
+	}
+	return strings.TrimSpace(stopped.Model)
+}
+
 // The lead's current pin or advanced tier takes precedence over session reuse.
 func canResume(v View, p Policy, model string) bool {
 	if modelProblem(model, p.Backends) != "" || PausedBy(v.Paused, model) != "" {

@@ -38,7 +38,7 @@ func TestBoardDepsLinks(t *testing.T) {
 		if col == "" {
 			continue
 		}
-		board = append(board, Board(&all[i], col, t0))
+		board = append(board, Board(&all[i], col, false, t0))
 	}
 	got := BoardDeps(board, all, nil)
 	byID := map[string]BoardBead{}
@@ -103,7 +103,7 @@ func TestBoardPlaces(t *testing.T) {
 		t.Run(c.name, func(t *testing.T) {
 			var board []BoardBead
 			for i := range c.all {
-				v := Board(&c.all[i], Column(&c.all[i], State{}, false, time.Time{}), time.Time{})
+				v := Board(&c.all[i], Column(&c.all[i], State{}, false, time.Time{}), false, time.Time{})
 				v.WaitsOn = c.waitsOn[v.ID]
 				board = append(board, v)
 			}
@@ -139,7 +139,7 @@ func TestBoardOriginPRResolution(t *testing.T) {
 			if tc.brief {
 				build = BoardFromBrief
 			}
-			got := BoardDeps([]BoardBead{build(b, ColDone, time.Time{})}, tc.origin, nil)[0]
+			got := BoardDeps([]BoardBead{build(b, ColDone, false, time.Time{})}, tc.origin, nil)[0]
 			if got.FromPR != "" || got.FromOriginRead != tc.originRead || got.FromDescriptionUnread != tc.brief {
 				t.Errorf("origin PR = %q, origin read = %v, description unread = %v; want empty PR, origin read = %v, description unread = %v",
 					got.FromPR, got.FromOriginRead, got.FromDescriptionUnread, tc.originRead, tc.brief)
@@ -170,7 +170,7 @@ func TestBoardDepsPrefersLaterOriginRead(t *testing.T) {
 		{"no later result", withPR, nil, url},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			card := Board(b, ColDone, time.Time{})
+			card := Board(b, ColDone, false, time.Time{})
 			got := BoardDeps([]BoardBead{card}, []beadtype.Bead{tc.listed}, tc.later)[0]
 			if got.FromPR != tc.want || got.FromPRNumber != "#349" || !got.FromOriginRead {
 				t.Errorf("origin PR = %q, number = %q, read = %v; want %q, #349, true",
