@@ -2559,6 +2559,19 @@ func TestE2ETypedReviewRoundTrip(t *testing.T) {
 	if _, err := os.Stat(h.ws.dir(reviewWS(h.r, id))); !os.IsNotExist(err) {
 		t.Errorf("review checkout left behind")
 	}
+	evs, err := h.r.Log.Read()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var verdicts []string
+	for _, ev := range evs {
+		if ev.Bead == id && ev.Event == events.ReviewVerdict {
+			verdicts = append(verdicts, ev.Detail)
+		}
+	}
+	if want := []string{"changes (round 1): tests — no test", "merge (round 2)"}; !slices.Equal(verdicts, want) {
+		t.Errorf("review.verdict details = %q, want %q", verdicts, want)
+	}
 }
 
 // A review that never returns a valid result counts as a failed run after
