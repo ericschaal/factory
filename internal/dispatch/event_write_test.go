@@ -25,13 +25,15 @@ import (
 	"github.com/ericschaal/factory/internal/github"
 	"github.com/ericschaal/factory/internal/gitx"
 	"github.com/ericschaal/factory/internal/pipeline"
+	"github.com/ericschaal/factory/internal/runrec"
 )
 
 type memBeadStore struct {
 	beadStore
-	mu    sync.Mutex
-	next  int
-	beads map[string]*beads.Bead
+	mu       sync.Mutex
+	next     int
+	beads    map[string]*beads.Bead
+	children map[string][]string
 }
 
 func newMemBeadStore(initial ...beads.Bead) *memBeadStore {
@@ -149,6 +151,10 @@ func (s *memBeadStore) File(_ context.Context, _ string, spec beads.Spec) (strin
 	defer s.mu.Unlock()
 	s.next++
 	id := fmt.Sprintf("demo-%d", s.next)
+	status := spec.Status
+	if status == "" {
+		status = beads.StatusOpen
+	}
 	b := &beads.Bead{
 		ID:                 id,
 		Title:              spec.Title,
@@ -157,7 +163,7 @@ func (s *memBeadStore) File(_ context.Context, _ string, spec beads.Spec) (strin
 		Design:             spec.Design,
 		AcceptanceCriteria: spec.Acceptance,
 		Priority:           spec.Priority,
-		Status:             spec.Status,
+		Status:             status,
 		Labels:             slices.Clone(spec.Labels),
 		Metadata:           spec.Metadata,
 	}
@@ -165,6 +171,32 @@ func (s *memBeadStore) File(_ context.Context, _ string, spec beads.Spec) (strin
 	return id, nil
 }
 
+func (s *memBeadStore) CloseWithResult(_ context.Context, id, _, reason string) (*beads.Bead, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	b, ok := s.beads[id]
+	if !ok {
+		return nil, beads.ErrNotFound
+	}
+	b.Status = beads.StatusClosed
+	b.CloseReason = reason
+	return s.clone(b), nil
+}
+
+func (s *memBeadStore) Children(_ context.Context, id string) ([]beads.Bead, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	var out []beads.Bead
+	for _, cid := range s.children[id] {
+		if b, ok := s.beads[cid]; ok {
+			out = append(out, *s.clone(b))
+		}
+	}
+	return out, nil
+}
+
+func (*memBeadStore) Blocks(context.Context, string) ([]beads.Bead, error)  { return nil, nil }
+func (*memBeadStore) Deps(context.Context, string) ([]beads.Dep, error)     { return nil, nil }
 func (*memBeadStore) Comment(context.Context, string, string, string) error { return nil }
 func (*memBeadStore) KVGet(context.Context, string) (string, bool, error)   { return "", false, nil }
 func (*memBeadStore) Lint(context.Context, string) string                   { return "" }
@@ -507,5 +539,197 @@ func TestQueueUncoverEventWriteFailure(t *testing.T) {
 	}
 	if !strings.Contains(out.String(), "demo demo-1: record "+events.BeadUncovered+":") {
 		t.Errorf("missing uncover diagnostic in %q", out.String())
+	}
+}
+
+func TestDropBeadEventWrite(t *testing.T) {
+	t.Parallel()
+	if _, err := exec.LookPath("git"); err != nil {
+		t.Skip("git not on PATH")
+	}
+	repoDir := filepath.Join(t.TempDir(), "demo")
+	if err := os.MkdirAll(repoDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	run(t, repoDir, "git", "init", "-q")
+
+	b1 := beads.Bead{ID: "demo-1", Title: "Drop stale job", Type: "task", Status: beads.StatusOpen, Labels: []string{beads.DropRequested}}
+	b2 := beads.Bead{ID: "demo-2", Title: "Drop another job", Type: "task", Status: beads.StatusOpen, Labels: []string{beads.DropRequested}}
+	store := newMemBeadStore(b1, b2)
+
+	r := NewRepo(repoDir, nil)
+	r.BD = store
+	r.Git = &gitx.Repo{Dir: repoDir}
+	path := events.Path(r.Path)
+	if err := os.MkdirAll(path, 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	var out strings.Builder
+	d := New(&config.Global{}, []*Repo{r}, nil, nil, &out)
+	d.Workspace = newFakeWorkspace(t.TempDir())
+
+	pr1 := &github.PR{Number: 7, State: github.PRClosed, URL: "https://example.org/pull/7", HeadRefName: "bead/demo-1"}
+	dropped, _, err := d.dropBead(t.Context(), r, pipeline.View{Bead: &b1, PR: pr1}, nil, pipeline.LeadDrop)
+	if err != nil || !dropped {
+		t.Fatalf("dropBead = %v, %v; want dropped with no error", dropped, err)
+	}
+	got, err := store.Show(t.Context(), b1.ID)
+	if err != nil || got.Status != beads.StatusClosed || got.CloseReason != pipeline.DroppedReason(pipeline.LeadDrop) {
+		t.Fatalf("bead after drop = %+v, %v; want closed with dropped reason", got, err)
+	}
+	wantDiag := "demo demo-1: record " + events.BeadClosed + ": open " + path + ": " + syscall.EISDIR.Error()
+	if !strings.Contains(out.String(), wantDiag) {
+		t.Errorf("missing %q in %q", wantDiag, out.String())
+	}
+
+	if err := os.Remove(path); err != nil {
+		t.Fatal(err)
+	}
+	out.Reset()
+	pr2 := &github.PR{Number: 8, State: github.PRClosed, URL: "https://example.org/pull/8", HeadRefName: "bead/demo-2"}
+	dropped, _, err = d.dropBead(t.Context(), r, pipeline.View{Bead: &b2, PR: pr2}, nil, pipeline.LeadDrop)
+	if err != nil || !dropped {
+		t.Fatalf("writable dropBead = %v, %v; want dropped with no error", dropped, err)
+	}
+	if out.Len() != 0 {
+		t.Errorf("writable dropBead logged %q", out.String())
+	}
+	evs, err := r.Log.Read()
+	if err != nil || len(evs) != 1 {
+		t.Fatalf("events after writable drop = %+v, %v", evs, err)
+	}
+	wantEv := events.Event{Bead: b2.ID, Title: b2.Title, Event: events.BeadClosed, Detail: "dropped", Link: pr2.URL}
+	if evs[0].Bead != wantEv.Bead || evs[0].Title != wantEv.Title || evs[0].Event != wantEv.Event ||
+		evs[0].Detail != wantEv.Detail || evs[0].Link != wantEv.Link {
+		t.Errorf("event = %+v, want %+v", evs[0], wantEv)
+	}
+}
+
+func TestCloseDoneEpicsEventWrite(t *testing.T) {
+	t.Parallel()
+	epic1 := beads.Bead{ID: "demo-1", Title: "Export pipeline", Type: "epic", Status: beads.StatusOpen}
+	kid1 := beads.Bead{ID: "demo-2", Title: "Export CSV", Type: "task", Status: beads.StatusClosed}
+	epic2 := beads.Bead{ID: "demo-3", Title: "Import pipeline", Type: "epic", Status: beads.StatusOpen}
+	kid2 := beads.Bead{ID: "demo-4", Title: "Import CSV", Type: "task", Status: beads.StatusClosed}
+	store := newMemBeadStore(epic1, kid1, epic2, kid2)
+	store.children = map[string][]string{
+		epic1.ID: {kid1.ID},
+		epic2.ID: {kid2.ID},
+	}
+
+	r := NewRepo(filepath.Join(t.TempDir(), "demo"), nil)
+	r.BD = store
+	path := events.Path(r.Path)
+	if err := os.MkdirAll(path, 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	var out strings.Builder
+	d := New(&config.Global{}, []*Repo{r}, nil, nil, &out)
+	d.closeDoneEpics(t.Context(), r, []beads.Bead{epic1})
+
+	got, err := store.Show(t.Context(), epic1.ID)
+	if err != nil || got.Status != beads.StatusClosed || got.CloseReason != pipeline.EpicReason {
+		t.Fatalf("epic after closeDoneEpics = %+v, %v; want closed with epic reason", got, err)
+	}
+	wantDiag := "demo demo-1: record " + events.BeadClosed + ": open " + path + ": " + syscall.EISDIR.Error()
+	if !strings.Contains(out.String(), wantDiag) {
+		t.Errorf("missing %q in %q", wantDiag, out.String())
+	}
+
+	if err := os.Remove(path); err != nil {
+		t.Fatal(err)
+	}
+	out.Reset()
+	d.closeDoneEpics(t.Context(), r, []beads.Bead{epic2})
+	if out.Len() != 0 {
+		t.Errorf("writable closeDoneEpics logged %q", out.String())
+	}
+	evs, err := r.Log.Read()
+	if err != nil || len(evs) != 1 {
+		t.Fatalf("events after writable closeDoneEpics = %+v, %v", evs, err)
+	}
+	wantEv := events.Event{Bead: epic2.ID, Title: epic2.Title, Event: events.BeadClosed, Detail: "epic complete"}
+	if evs[0].Bead != wantEv.Bead || evs[0].Title != wantEv.Title || evs[0].Event != wantEv.Event ||
+		evs[0].Detail != wantEv.Detail || evs[0].Link != wantEv.Link {
+		t.Errorf("event = %+v, want %+v", evs[0], wantEv)
+	}
+}
+
+func TestFileFoundEventWrite(t *testing.T) {
+	t.Parallel()
+	src := beads.Bead{ID: "demo-1", Title: "Source task", Type: "task", Status: beads.StatusOpen}
+	store := newMemBeadStore(src)
+
+	r := NewRepo(filepath.Join(t.TempDir(), "demo"), nil)
+	r.BD = store
+	path := events.Path(r.Path)
+	if err := os.MkdirAll(path, 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	var out strings.Builder
+	d := New(&config.Global{}, []*Repo{r}, nil, nil, &out)
+
+	nb1 := runrec.Bead{Title: "Follow-up one", Type: "task", Priority: 2, Description: "Found during work", DiscoveredFrom: src.ID}
+	state1 := pipeline.State{V: pipeline.StateVersion, Found: []runrec.Bead{nb1}}
+	if err := store.Update(t.Context(), src.ID, actorDispatcher, beads.Update{State: state1}); err != nil {
+		t.Fatal(err)
+	}
+
+	s, done := d.fileFound(t.Context(), r, pipeline.View{Bead: &src, State: state1})
+	if !done || len(s.Found) != 0 {
+		t.Fatalf("fileFound = %+v, %v; want done with no pending follow-ups", s.Found, done)
+	}
+	all, err := store.List(t.Context(), beads.StatusAll, "")
+	if err != nil || len(all) != 2 {
+		t.Fatalf("beads after fileFound = %+v, %v; want source plus 1 follow-up", all, err)
+	}
+	filed, err := store.Show(t.Context(), "demo-2")
+	if err != nil || filed.Title != nb1.Title {
+		t.Fatalf("filed follow-up = %+v, %v; want %q", filed, err, nb1.Title)
+	}
+	gotSrc, err := store.Show(t.Context(), src.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	loaded, _, err := pipeline.LoadState(gotSrc)
+	if err != nil || len(loaded.Found) != 0 {
+		t.Fatalf("source state after fileFound = %+v, %v; want follow-up recorded as delivered", loaded.Found, err)
+	}
+	// A retry with the stale view must not file a second copy.
+	if _, retryDone := d.fileFound(t.Context(), r, pipeline.View{Bead: &src, State: state1}); !retryDone {
+		t.Fatalf("retry fileFound = false, want true")
+	}
+	if all, err := store.List(t.Context(), beads.StatusAll, ""); err != nil || len(all) != 2 {
+		t.Fatalf("beads after retry = %+v, %v; want follow-up filed once", all, err)
+	}
+	wantDiag := "demo demo-2: record " + events.BeadFiled + ": open " + path + ": " + syscall.EISDIR.Error()
+	if !strings.Contains(out.String(), wantDiag) {
+		t.Errorf("missing %q in %q", wantDiag, out.String())
+	}
+
+	if err := os.Remove(path); err != nil {
+		t.Fatal(err)
+	}
+	out.Reset()
+	nb2 := runrec.Bead{Title: "Follow-up two", Type: "task", Priority: 2, Description: "Second follow-up", DiscoveredFrom: src.ID}
+	state2 := pipeline.State{V: pipeline.StateVersion, Found: []runrec.Bead{nb2}}
+	s2, done2 := d.fileFound(t.Context(), r, pipeline.View{Bead: &src, State: state2})
+	if !done2 || len(s2.Found) != 0 {
+		t.Fatalf("writable fileFound = %+v, %v; want done with no pending follow-ups", s2.Found, done2)
+	}
+	if out.Len() != 0 {
+		t.Errorf("writable fileFound logged %q", out.String())
+	}
+	evs, err := r.Log.Read()
+	if err != nil || len(evs) != 1 {
+		t.Fatalf("events after writable fileFound = %+v, %v", evs, err)
+	}
+	wantEv := events.Event{Bead: "demo-3", Title: nb2.Title, Event: events.BeadFiled, Detail: "follow-up of " + src.ID}
+	if evs[0].Bead != wantEv.Bead || evs[0].Title != wantEv.Title || evs[0].Event != wantEv.Event ||
+		evs[0].Detail != wantEv.Detail || evs[0].Link != wantEv.Link {
+		t.Errorf("event = %+v, want %+v", evs[0], wantEv)
 	}
 }
