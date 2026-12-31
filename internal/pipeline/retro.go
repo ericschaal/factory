@@ -21,10 +21,25 @@ const (
 	RetroEvery = 24 * time.Hour
 	// RetroWindow is how far back the retro reads: enough to see a pattern.
 	RetroWindow = 7 * 24 * time.Hour
+
+	// A failed retro waits retroRetry, so a usage limit or a bad answer does
+	// not spend a model call every tick. Findings judged but not filed wait
+	// only retroRefile: filing them asks no model, and they live in memory alone.
+	retroRetry  = time.Hour
+	retroRefile = 5 * time.Minute
 )
 
 // RetroDue reports whether a retro should run: none ran within RetroEvery.
 func RetroDue(last, now time.Time) bool { return now.Sub(last) >= RetroEvery }
+
+// RetroRetryAt returns when to retry a failed retro: sooner when judged
+// findings are pending to file, later after any other failure.
+func RetroRetryAt(now time.Time, pending bool) time.Time {
+	if pending {
+		return now.Add(retroRefile)
+	}
+	return now.Add(retroRetry)
+}
 
 // RetroFinding is one pattern as the model reports it (plugin/skills/retro). An
 // empty Bead files a new bead from the rest; otherwise the finding adds its

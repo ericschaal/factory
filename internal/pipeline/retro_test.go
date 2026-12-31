@@ -11,6 +11,23 @@ import (
 
 var retroNow = time.Date(2026, 12, 4, 18, 0, 0, 0, time.UTC)
 
+func TestRetroRetryAt(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		pending bool
+		want    time.Time
+	}{
+		{"no pending findings", false, retroNow.Add(time.Hour)},
+		{"pending findings", true, retroNow.Add(5 * time.Minute)},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := RetroRetryAt(retroNow, tc.pending); !got.Equal(tc.want) {
+				t.Errorf("RetroRetryAt(%v, %v) = %v, want %v", retroNow, tc.pending, got, tc.want)
+			}
+		})
+	}
+}
+
 func TestRetroActionSpec(t *testing.T) {
 	for _, tc := range []struct {
 		name     string
