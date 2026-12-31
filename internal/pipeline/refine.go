@@ -300,6 +300,7 @@ type RefineNow struct {
 	Fetched     bool // this tick's git fetch worked
 	Paused      bool // paused or at a usage limit
 	FreeSlot    bool // a run slot is free before this tick's starts (TakeTurns shares it)
+	Planning    bool // a planning round (refinement, replan, audit) holds the repo
 	Forced      bool // `factory refine` asked for a round
 	Fingerprint string
 	Last        LastRefine
@@ -310,7 +311,7 @@ type RefineNow struct {
 // Possible is RefineDue before the backlog is read: false means no round
 // starts whatever the backlog holds, so the dispatcher need not read it.
 func (r RefineNow) Possible() bool {
-	return r.Fetched && !r.Paused && r.FreeSlot && !r.Last.Live(r.Now, r.Timeout)
+	return r.Fetched && !r.Paused && r.FreeSlot && !r.Planning && !r.Last.Live(r.Now, r.Timeout)
 }
 
 // RefineDue reports whether a refinement round should start now: when the
