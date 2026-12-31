@@ -80,7 +80,7 @@ func (d *Dispatcher) finish(ctx context.Context, lr *liveRun, e pipeline.Exit) {
 		ev := lr.event()
 		ev.Title = after.Title
 		ev.Event, ev.Detail, ev.Usage = events.RunRetried, "author session not found, fresh session", nil
-		d.recordRunEvent(r, ev)
+		d.recordBeadEvent(r, ev)
 		return // the new process owns the pid file
 	case pipeline.Interrupted:
 		// The record's session is what the next run resumes: only an
@@ -124,7 +124,7 @@ func (d *Dispatcher) finishDropped(ctx context.Context, lr *liveRun) {
 	}
 	ev := lr.event()
 	ev.Event, ev.Detail = events.RunEnded, "stopped: the lead asked to drop it"
-	d.recordRunEvent(r, ev)
+	d.recordBeadEvent(r, ev)
 }
 
 // unclaim puts the bead back to open without a record, guarded on the run
@@ -166,7 +166,7 @@ func (d *Dispatcher) launchFailed(ctx context.Context, lr *liveRun, s pipeline.S
 	}
 	ev := lr.event()
 	ev.Event, ev.Detail = events.RunEnded, "not started: "+pipeline.OneLine(err.Error(), 160)+"; not counted as a failure"
-	d.recordRunEvent(r, ev)
+	d.recordBeadEvent(r, ev)
 }
 
 // finishInterrupted records an interruption against the state the run holds.
@@ -213,7 +213,7 @@ func (d *Dispatcher) releaseRun(ctx context.Context, lr *liveRun, s pipeline.Sta
 	}
 	ev := lr.event()
 	ev.Event, ev.Detail = event, detail
-	d.recordRunEvent(r, ev)
+	d.recordBeadEvent(r, ev)
 	if w.Question != nil {
 		d.escalated(ctx, r, lr.bead, notify.Failed, w.Question, s.PR)
 	}
