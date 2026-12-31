@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -199,6 +200,103 @@ func TestRestartChecksEmptyCommitErrors(t *testing.T) {
 			}
 			if tc.wantRecs == 1 && (recs[0].Mode != runrec.ModeStalled || recs[0].Head != prHead) {
 				t.Errorf("record = %+v, want ModeStalled at %s", recs[0], prHead)
+			}
+		})
+	}
+}
+
+// After a branch update to restart CI succeeds, reading the PR gives the new
+// head to record; if that read fails, the error is logged with the fallback
+// head and the restart event and record still land at the old head.
+func TestRestartChecksUpdateFollowUpPRRead(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		prErrText string
+	}{
+		{"PR read fails uses old head and logs error", "HTTP 502: bad gateway"},
+		{"PR read succeeds records new head", ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			id := "t-upd"
+			dir, remote, prHead, gh := repoUpToDateWithMain(t, id)
+			run(t, dir, "git", "checkout", "-q", "main")
+			writeFile(t, filepath.Join(dir, "main.txt"), "ahead\n")
+			run(t, dir, "git", "add", "main.txt")
+			run(t, dir, "git", "commit", "-qm", "main moves")
+			run(t, dir, "git", "push", "-q", "origin", "main")
+
+			pr, err := gh.FindPR(context.Background(), "bead/"+id)
+			if err != nil || pr == nil {
+				t.Fatalf("FindPR: %v, %v", pr, err)
+			}
+			if tc.prErrText != "" {
+				gh.prErr, gh.prErrText = pr.URL, tc.prErrText
+			}
+
+			bin := filepath.Join(dir, "bd")
+			if err := os.WriteFile(bin, []byte("#!/bin/sh\nexit 0\n"), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			var recs []runrec.Doc
+			var out bytes.Buffer
+			r := testRepo(&Repo{
+				Name: "demo", Path: dir,
+				BD: &beads.Client{Dir: dir, Bin: bin}, GH: gh, Git: &gitx.Repo{Dir: dir},
+				Log:      events.Open(dir, "demo"),
+				onRecord: func(_ string, d runrec.Doc) { recs = append(recs, d) },
+			}, defaultRepo())
+			d := New(&config.Global{}, []*Repo{r}, nil, &fakeNotifier{}, &out)
+			d.SetNow(func() time.Time { return time.Date(2026, 12, 8, 12, 0, 0, 0, time.UTC) })
+			v := pipeline.View{
+				Bead: &beads.Bead{ID: id, Title: "Update", Status: beads.StatusOpen, Labels: []string{beads.StageMerge}},
+				PR:   pr,
+			}
+
+			d.restartChecks(context.Background(), r, v, pipeline.RestartChecks{Head: prHead, Method: pipeline.RestartUpdate})
+
+			gh.mu.Lock()
+			updates := gh.updates
+			gh.mu.Unlock()
+			if updates != 1 {
+				t.Fatalf("updates = %d, want 1", updates)
+			}
+			newHead := run(t, remote, "git", "rev-parse", "refs/heads/bead/"+id)
+			if newHead == prHead {
+				t.Fatalf("branch head did not advance past %s", prHead)
+			}
+
+			wantHead := newHead
+			if tc.prErrText != "" {
+				wantHead = prHead
+				log := out.String()
+				if !strings.Contains(log, tc.prErrText) {
+					t.Errorf("log lacks read error %q:\n%s", tc.prErrText, log)
+				}
+				if !strings.Contains(log, "old head "+prHead) {
+					t.Errorf("log does not say old head %s is used:\n%s", prHead, log)
+				}
+			} else if out.Len() != 0 {
+				t.Errorf("unexpected log output on successful PR read:\n%s", out.String())
+			}
+
+			evs, err := events.Read(events.Path(dir))
+			if err != nil {
+				t.Fatal(err)
+			}
+			var restarted bool
+			for _, e := range evs {
+				if e.Bead == id && e.Event == events.CIRestart {
+					restarted = true
+					if e.Detail != "update at "+prHead || e.Link != pr.URL {
+						t.Errorf("ci.restart = %+v, want detail %q and link %q", e, "update at "+prHead, pr.URL)
+					}
+				}
+			}
+			if !restarted {
+				t.Errorf("no %s event logged; events = %+v", events.CIRestart, evs)
+			}
+			if len(recs) != 1 || recs[0].Mode != runrec.ModeStalled || recs[0].Head != wantHead {
+				t.Errorf("records = %+v, want one ModeStalled record at %s", recs, wantHead)
 			}
 		})
 	}

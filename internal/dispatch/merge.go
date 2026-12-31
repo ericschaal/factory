@@ -62,11 +62,11 @@ func isConflict(err error) bool {
 }
 
 // merge asks GitHub to merge the PR with m, as pipeline.NextMerge decided,
-// and records on the bead a merge that left the PR open, for NextMerge to
+// and records on the bead a merge that was not seen merged, for NextMerge to
 // decide the next one from; pending is the event logged when GitHub accepts
-// it without merging. A transient failure is no answer from GitHub, so it is
-// not recorded. A refusal reads the branch rules again, so a refused method
-// is replaced.
+// it without a confirmed merge. A transient failure is no answer from GitHub,
+// so it is not recorded. A refusal reads the branch rules again, so a refused
+// method is replaced.
 func (d *Dispatcher) merge(ctx context.Context, r *Repo, v pipeline.View, m pipeline.Merge, pending string) {
 	b := v.Bead
 	lock, err := r.tryMergeDrop(b.ID)
@@ -86,13 +86,15 @@ func (d *Dispatcher) merge(ctx context.Context, r *Repo, v pipeline.View, m pipe
 		d.logf("%s %s: merge: no answer from GitHub, trying again next tick: %v", r.Name, b.ID, err)
 		return
 	case err != nil:
+		refused := pipeline.OneLine(err.Error(), 300)
 		d.logf("%s %s: GitHub refused the merge (%s); reading the branch rules again: %v", r.Name, b.ID, m.Method, err)
-		d.recordMerge(ctx, r, v, m, pipeline.OneLine(err.Error(), 300))
+		d.recordMerge(ctx, r, v, m, refused, "GitHub refused the merge at "+m.Head+": "+refused)
 		_ = r.Log.Add(events.Event{Bead: b.ID, Title: b.Title, Event: events.MergeRefused, Detail: m.Head, Link: v.PR.URL})
 		d.loadRules(ctx, r)
 		return
 	}
-	if pr, err := r.GH.PR(ctx, strconv.Itoa(v.PR.Number)); err == nil && pr.State == github.PRMerged {
+	pr, err := r.GH.PR(ctx, strconv.Itoa(v.PR.Number))
+	if err == nil && pr.State == github.PRMerged {
 		v.PR = pr
 		d.postMerge(ctx, r, v)
 		return
@@ -100,18 +102,20 @@ func (d *Dispatcher) merge(ctx context.Context, r *Repo, v pipeline.View, m pipe
 	// Accepted but not seen merged: closing out now would delete the head
 	// branch, which closes the PR. A later tick sees the merge and closes the
 	// bead out then.
-	d.logf("%s %s: GitHub accepted the merge but the PR is not merged yet; waiting for it", r.Name, b.ID)
-	d.recordMerge(ctx, r, v, m, "")
+	handoff := "GitHub accepted the merge at " + m.Head + "; the PR is not merged yet"
+	if err != nil {
+		d.logf("%s %s: GitHub accepted the merge, but could not confirm whether the PR merged; waiting for it: %v", r.Name, b.ID, err)
+		handoff = "GitHub accepted the merge at " + m.Head + "; could not confirm whether the PR merged: " + pipeline.OneLine(err.Error(), 300)
+	} else {
+		d.logf("%s %s: GitHub accepted the merge but the PR is not merged yet; waiting for it", r.Name, b.ID)
+	}
+	d.recordMerge(ctx, r, v, m, "", handoff)
 	_ = r.Log.Add(events.Event{Bead: b.ID, Title: b.Title, Event: pending, Detail: m.Head, Link: v.PR.URL})
 }
 
-// recordMerge records on the bead a merge of m that left the PR open, with
-// GitHub's refusal ("" when it accepted the merge).
-func (d *Dispatcher) recordMerge(ctx context.Context, r *Repo, v pipeline.View, m pipeline.Merge, refused string) {
-	handoff := "GitHub accepted the merge at " + m.Head + "; the PR is not merged yet"
-	if refused != "" {
-		handoff = "GitHub refused the merge at " + m.Head + ": " + refused
-	}
+// recordMerge records on the bead a merge of m that was not seen merged, with
+// GitHub's refusal ("" when it accepted the merge) and the handoff text.
+func (d *Dispatcher) recordMerge(ctx context.Context, r *Repo, v pipeline.View, m pipeline.Merge, refused, handoff string) {
 	w := d.ownRecord(runrec.ModeMergeTry, v.Bead.Stage())
 	w.PR, w.Head, w.Handoff = v.PR.URL, m.Head, handoff
 	w.MergeTry = &runrec.MergeTry{Method: m.Method, Refused: refused}
