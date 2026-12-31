@@ -24,7 +24,7 @@ const LimitCheck = 5 * time.Minute
 // the probe). Runs on other scopes go on starting.
 func (d *Dispatcher) pauseForLimit(model string, limit *agentrun.LimitError) {
 	set := pipeline.ScopeLimits(model, limit, pipeline.LimitEnd(limit, d.Now()))
-	if err := recordLimits(d.Control, set, d.Repos); err != nil {
+	if err := recordLimits(d.logf, d.Control, set, d.Repos); err != nil {
 		d.logf("control state: %v", err)
 		return
 	}
@@ -38,7 +38,7 @@ func (d *Dispatcher) pauseForLimit(model string, limit *agentrun.LimitError) {
 // recordLimits keeps set, limits by scope, in control, where a later limit
 // already on a scope stands, now confirmed, and says so in each repo's
 // journal. A probe already going lifts none of them.
-func recordLimits(control config.ControlFile, set map[string]config.Limit, repos []*Repo) error {
+func recordLimits(logf func(string, ...any), control config.ControlFile, set map[string]config.Limit, repos []*Repo) error {
 	c, err := control.Update(func(c *config.Control) {
 		if c.Limits == nil {
 			c.Limits = map[string]config.Limit{}
@@ -52,7 +52,7 @@ func recordLimits(control config.ControlFile, set map[string]config.Limit, repos
 	}
 	for _, s := range slices.Sorted(maps.Keys(set)) {
 		for _, r := range repos {
-			_ = r.Log.Add(events.Event{Event: events.FactoryPaused, Detail: s + " usage limit until " + c.Limits[s].Until.Local().Format("15:04")})
+			recordEvent(logf, r, events.Event{Event: events.FactoryPaused, Detail: s + " usage limit until " + c.Limits[s].Until.Local().Format("15:04")})
 		}
 	}
 	return nil
@@ -70,7 +70,7 @@ func RecordSessionLimit(control config.ControlFile, r *Repo, model string, res a
 	if len(set) == 0 {
 		return nil
 	}
-	return recordLimits(control, set, []*Repo{r})
+	return recordLimits(nil, control, set, []*Repo{r})
 }
 
 // resumeAfterLimit clears each scope's usage limit once it has reset. The
@@ -94,7 +94,7 @@ func (d *Dispatcher) resumeAfterLimit(ctx context.Context, c *config.Control) {
 	for _, s := range reset {
 		delete(c.Limits, s)
 		for _, r := range d.Repos {
-			_ = r.Log.Add(events.Event{Event: events.FactoryResumed, Detail: s + " usage limit reset"})
+			d.recordBeadEvent(r, events.Event{Event: events.FactoryResumed, Detail: s + " usage limit reset"})
 		}
 	}
 }
@@ -190,7 +190,7 @@ func (d *Dispatcher) probeLimit(ctx context.Context, scope, model string, probed
 		return
 	}
 	for _, r := range d.Repos {
-		_ = r.Log.Add(events.Event{Event: events.FactoryResumed, Detail: scope + " usage limit lifted early"})
+		d.recordBeadEvent(r, events.Event{Event: events.FactoryResumed, Detail: scope + " usage limit lifted early"})
 	}
 	d.wake()
 }
