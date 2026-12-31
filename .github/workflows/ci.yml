@@ -115,18 +115,8 @@ jobs:
             # Repeat the name so a truncated job tail still identifies each message.
             echo
             echo '=== failed test output ==='
-            go tool test2json < "$RUNNER_TEMP/test.log" | jq -nr '
-              foreach (inputs | select(.Test)) as $e ({};
-                if $e.Action == "run" then .[$e.Test] = []
-                elif $e.Action == "output" and $e.OutputType != "frame" then
-                  .[$e.Test] = ((.[$e.Test] + [$e.Output])[-40:])
-                elif $e.Action == "pass" or $e.Action == "skip" then del(.[$e.Test])
-                else . end;
-                select($e.Action == "fail") |
-                .[$e.Test] | join("") | rtrimstr("\n") |
-                if . == "" then $e.Test else split("\n")[] | "\($e.Test): \(.)" end
-              )
-            ' | tail -n 100 | tail -c 10240
+            go tool test2json < "$RUNNER_TEMP/test.log" |
+              python3 .github/go-test-summary.py | tail -n 100 | tail -c 10240
             exit "$status"
           fi
           ! grep -- 'bd not installed' "$RUNNER_TEMP/test.log"

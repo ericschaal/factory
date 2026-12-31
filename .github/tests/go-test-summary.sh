@@ -6,6 +6,8 @@ RUNNER_TEMP=$(mktemp -d)
 trap 'rm -rf "$RUNNER_TEMP"' EXIT
 sed -n '/^      - name: go test$/,/^          ! grep/p' .github/workflows/ci.yml |
   sed '1,/run: |/d;s/^          //' > "$RUNNER_TEMP/step"
+mkdir "$RUNNER_TEMP/.github"
+cp .github/go-test-summary.py "$RUNNER_TEMP/.github/"
 cd "$RUNNER_TEMP"
 export SUITE=packages
 go mod init sample
@@ -58,8 +60,8 @@ sed -i '/for i :=/d' sample_test.go
 check_failure
 grep -qx TestLong messages
 (
-  jq() { cat > /dev/null; return 73; }
-  export -f jq
+  python3() { cat > /dev/null; return 73; }
+  export -f python3
   check_failure
 )
 
