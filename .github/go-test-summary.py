@@ -90,7 +90,13 @@ def collect_output(lines, output):
     running = []
     listing = False
     for line in lines:
-        if not candidate and not line.startswith(CRASH):
+        if line.startswith(CRASH):
+            output.extend(pending)
+            pending.clear()
+            candidate.clear()
+            running.clear()
+            listing = False
+        elif not candidate:
             output.append(line)
             continue
 

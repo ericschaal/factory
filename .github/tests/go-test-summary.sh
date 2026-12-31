@@ -281,3 +281,30 @@ sed '/^=== slowest tests ===/,$d' summary > markers
 grep -q '^fatal error: .*unlock of unlocked mutex' markers
 grep -q '^fatal error: .*unlock of unlocked mutex' messages
 grep -q '^sample.TestFatal' messages
+
+cat > sample_test.go <<'GO'
+package sample
+import (
+    "fmt"
+    "sync"
+    "testing"
+)
+func TestAfterChild(t *testing.T) {
+    fmt.Println("panic: child panicked")
+    for range 20 { fmt.Println("child noise") }
+    t.Log("before crash")
+    var mu sync.Mutex
+    mu.Unlock()
+}
+GO
+check_failure
+grep -q '^fatal error: .*unlock of unlocked mutex' messages
+grep -q '^sample.TestAfterChild' messages
+if grep -q '^child noise' messages; then exit 1; fi
+
+sed -i '/"sync"/d; /var mu sync.Mutex/d; s/mu.Unlock()/select {}/' sample_test.go
+sed -i 's/-timeout=25m/-timeout=500ms/' step
+check_failure
+grep -q '^panic: test timed out' messages
+grep -q '^TestAfterChild: panic: child panicked' messages
+grep -q '^TestAfterChild: .*before crash' messages
