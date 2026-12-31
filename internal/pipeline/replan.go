@@ -127,16 +127,19 @@ type Send struct {
 	// at once, with no planner round.
 	Then   string
 	Answer string
+	// Retry reuses the kept answer. Sending it as new text would count another round.
+	Retry bool
 	// Why is the option that sets it for later or closes it, in the lead's
 	// words.
 	Why string
 }
 
-// PlanSend decides what the lead's answers as to the planner's questions qs
-// and their note do, after rounds sends with answers. An option that closes
-// the bead wins over one that sets it for later, and either over the
-// rest; the planner asks at most contract.MaxPlanRounds times.
-func PlanSend(qs []contract.Question, as []LeadAnswer, note string, rounds int) (Send, error) {
+// PlanSend decides how to handle the lead's answers and note for a Backlog bead.
+func PlanSend(s State, as []LeadAnswer, note string) (Send, error) {
+	if len(as) == 0 && strings.TrimSpace(note) == "" && s.ReplanFailed != "" && s.Answer != "" {
+		return Send{Retry: true}, nil
+	}
+	qs := s.Planning
 	var send Send
 	for i, a := range as {
 		if i >= len(qs) {
@@ -159,8 +162,8 @@ func PlanSend(qs []contract.Question, as []LeadAnswer, note string, rounds int) 
 	if err != nil {
 		return Send{}, err
 	}
-	if text != "" && rounds >= contract.MaxPlanRounds {
-		return Send{}, fmt.Errorf("the planner has asked %d times already; say not now, drop it, or plan it with the planner in your terminal", rounds)
+	if text != "" && s.PlanRounds >= contract.MaxPlanRounds {
+		return Send{}, fmt.Errorf("the planner has asked %d times already; say not now, drop it, or plan it with the planner in your terminal", s.PlanRounds)
 	}
 	return Send{Answer: text}, nil
 }
