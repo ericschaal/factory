@@ -63,9 +63,15 @@ func (r *Repo) Exists(ctx context.Context, sha string) (bool, error) {
 	if sha == "" {
 		return false, nil
 	}
-	_, err := r.git(ctx, "rev-parse", "--verify", "--quiet", "--end-of-options", sha+"^{commit}")
-	if sh.Code(err) == 1 {
-		return false, nil
+	rev := sha + "^{commit}"
+	_, err := r.stableLocale().git(ctx, "rev-parse", "--verify", "--quiet", "--end-of-options", rev)
+	if e, ok := errors.AsType[*sh.Error](err); ok && e.Code == 1 {
+		// An unreadable object can also exit 1, but carries a diagnostic.
+		wrongType := "error: " + rev + ": expected commit type, but the object dereferences to "
+		switch strings.TrimSpace(e.Stderr) {
+		case "", wrongType + "tree type", wrongType + "blob type":
+			return false, nil
+		}
 	}
 	return err == nil, err
 }
@@ -185,11 +191,38 @@ func (r *Repo) CommitTime(ctx context.Context, sha string) (time.Time, error) {
 }
 
 func (r *Repo) hasRef(ctx context.Context, ref string) (bool, error) {
-	_, err := r.git(ctx, "show-ref", "--exists", "--", ref)
-	if sh.Code(err) == 2 {
+	_, err := r.stableLocale().git(ctx, "show-ref", "--exists", "--", ref)
+	e, ok := errors.AsType[*sh.Error](err)
+	if !ok {
+		return err == nil, err
+	}
+	switch e.Code {
+	case 1:
+		// A loose ref at a parent name rules out a child ref.
+		if strings.HasSuffix(strings.TrimSpace(e.Stderr), ": Not a directory") {
+			return false, nil
+		}
+	case 2:
+		return false, nil
+	case 129:
+		return r.verifyRef(ctx, ref)
+	}
+	return false, err
+}
+
+// verifyRef supports Git versions before show-ref --exists.
+func (r *Repo) verifyRef(ctx context.Context, ref string) (bool, error) {
+	_, err := r.git(ctx, "show-ref", "--verify", "--quiet", "--", ref)
+	if sh.Code(err) != 1 {
+		return err == nil, err
+	}
+	// --verify hides broken refs as well as missing ones. Listing exposes
+	// broken refs, but a suffix match alone cannot establish presence.
+	_, err = r.git(ctx, "show-ref", "--quiet", "--", ref)
+	if sh.Code(err) == 1 {
 		return false, nil
 	}
-	return err == nil, err
+	return false, err
 }
 
 // worktreeFor returns the path of the linked worktree that has branch
