@@ -25,22 +25,23 @@ func DigestPath(r *Repo, day time.Time) string {
 	return filepath.Join(r.Path, ".factory", "digests", day.Format("2006-01-02")+".md")
 }
 
-// maybeDigest writes today's digest for each repo once the digest time has
-// passed and the file does not exist yet, then sends the lead one notice for
-// all the repos written. The file is the only marker, so a restart neither
-// skips nor repeats a digest. A failed attempt waits an hour.
+// maybeDigest writes today's digest for each repo when pipeline.DigestDue
+// allows it, then sends the lead one notice for all the repos written. The
+// file is the only marker, so a restart neither skips nor repeats a digest.
 func (d *Dispatcher) maybeDigest(ctx context.Context) {
 	now := d.Now()
-	at, ok := d.Global().DigestTime(now.Local())
-	if !ok || now.Before(at) {
+	at, enabled := d.Global().DigestTime(now.Local())
+	base := pipeline.DigestNow{Enabled: enabled, At: at, Now: now}
+	if !base.Scheduled() {
 		return
 	}
 	var due []*Repo
 	for _, r := range d.Repos {
-		if _, err := os.Stat(DigestPath(r, now.Local())); err == nil {
-			continue
-		}
-		if last := d.digestAt[r.Name]; !last.IsZero() && now.Sub(last) < time.Hour {
+		_, err := os.Stat(DigestPath(r, now.Local()))
+		check := base
+		check.Exists = err == nil
+		check.Last = d.digestAt[r.Name]
+		if !pipeline.DigestDue(check) {
 			continue
 		}
 		d.digestAt[r.Name] = now

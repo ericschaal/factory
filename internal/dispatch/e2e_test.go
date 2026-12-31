@@ -1581,6 +1581,103 @@ func TestE2EAutoMergeOffNewPushAndHandMerge(t *testing.T) {
 	}
 }
 
+// With auto-merge off, status names each PR whose merge readiness it could not
+// check, with the error, and lists none to merge past it.
+func TestE2EStatusUncheckedMerge(t *testing.T) {
+	h := newHarness(t, 2, false)
+	a := h.bead("Add a", "a.txt", "a\n")
+	b := h.bead("Add b", "b.txt", "b\n")
+	ready := func(id string) bool { return h.r.Log.Seen(id, events.ReadyToMerge, h.headOf(id)) }
+	h.until("both in the merge line, one at its head", 40, func() bool {
+		return h.show(a).Stage() == beads.StageMerge && h.show(b).Stage() == beads.StageMerge && (ready(a) || ready(b))
+	})
+	head, second := a, b
+	if ready(b) {
+		head, second = b, a
+	}
+	url := func(id string) string {
+		s, _, err := pipeline.LoadState(h.show(id))
+		if err != nil || s.PR == "" {
+			t.Fatalf("no PR recorded on %s: %v", id, err)
+		}
+		return s.PR
+	}
+	headPR, secondPR := url(head), url(second)
+	unchecked := func(id, pr, cause string) string {
+		return fmt.Sprintf("  not checked %s %q: could not check whether it is ready to merge: %s  %s\n", id, h.show(id).Title, cause, pr)
+	}
+	broken := func(pr string) string { return "read " + pr + ": broken" }
+	const mainErr = "HTTP 502: bad gateway"
+	const mainCause = "checks on main: " + mainErr
+	merge := fmt.Sprintf("  merge #%s %s %q  %s\n", headPR[strings.LastIndex(headPR, "/")+1:], head, h.show(head).Title, headPR)
+
+	cases := []struct {
+		name      string
+		autoMerge bool
+		prErr     string
+		mainErr   string
+		want      []string // the lines of Needs you, in any order; none: nothing needs the lead
+	}{
+		{name: "all read", want: []string{merge}},
+		{name: "head of the line unread", prErr: headPR, want: []string{unchecked(head, headPR, broken(headPR))}},
+		{name: "second in line unread holds the head", prErr: secondPR, want: []string{unchecked(second, secondPR, broken(secondPR))}},
+		{name: "main unread", mainErr: mainErr,
+			want: []string{unchecked(head, headPR, mainCause), unchecked(second, secondPR, mainCause)}},
+		{name: "a PR and main unread", prErr: headPR, mainErr: mainErr,
+			want: []string{unchecked(head, headPR, broken(headPR)), unchecked(second, secondPR, mainCause)}},
+		{name: "auto-merge", autoMerge: true, prErr: headPR, mainErr: mainErr},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			h.gh.mu.Lock()
+			h.gh.prErr, h.gh.mainErr = c.prErr, c.mainErr
+			h.gh.mu.Unlock()
+			g := *h.global
+			g.AutoMerge = c.autoMerge
+			st := Status(h.ctx, &g, h.d.Control, h.d.Repos, h.d.Now())
+			_, rest, _ := strings.Cut(st, "\n\n")
+			section, _, ok := strings.Cut(rest, "\n"+h.r.Name+"\n")
+			if !ok {
+				t.Fatalf("no %s section in status:\n%s", h.r.Name, st)
+			}
+			if len(c.want) == 0 {
+				if section != "Nothing needs you\n" {
+					t.Errorf("status lists something:\n%s", st)
+				}
+				return
+			}
+			got := strings.SplitAfter(strings.TrimPrefix(section, "Needs you\n"), "\n")
+			got = got[:len(got)-1] // empty, after the last newline
+			slices.Sort(got)
+			slices.Sort(c.want)
+			if !slices.Equal(got, c.want) {
+				t.Errorf("Needs you lists %q, want %q in:\n%s", got, c.want, st)
+			}
+		})
+	}
+}
+
+// A stage:merge bead with no PR has nothing to merge, so status lists it only
+// when looking for its PR failed.
+func TestE2EStatusMergeWithoutPR(t *testing.T) {
+	h := newHarness(t, 1, false)
+	id := h.bead("No PR", "n.txt", "n\n")
+	if err := h.bd.Update(h.ctx, id, "eric", beads.Update{Remove: []string{beads.StageImplement}, Add: []string{beads.StageMerge}}); err != nil {
+		t.Fatal(err)
+	}
+	if st := Status(h.ctx, h.global, h.d.Control, h.d.Repos, h.d.Now()); !strings.Contains(st, "Nothing needs you") {
+		t.Errorf("status lists a bead with no PR:\n%s", st)
+	}
+	h.gh.mu.Lock()
+	h.gh.findErr = "HTTP 502: bad gateway"
+	h.gh.mu.Unlock()
+	want := "Needs you\n  not checked " + id + ` "No PR": could not check whether it is ready to merge: `
+	st := Status(h.ctx, h.global, h.d.Control, h.d.Repos, h.d.Now())
+	if !strings.Contains(st, want) || !strings.Contains(st, "HTTP 502: bad gateway\n") {
+		t.Errorf("status does not show the failed PR lookup:\n%s", st)
+	}
+}
+
 // GitHub refuses the configured method: the rules are read again and the
 // merge retried with what they allow.
 func TestE2EMergeMethodRefusedRereadsRules(t *testing.T) {
