@@ -173,3 +173,7 @@ func (r *Repo) policy(autoMerge bool) pipeline.Policy {
 	}
 	return p
 }
+
+// controlKey identifies a checkout in the control file by its path, cleaned
+// so two spellings of one checkout are one request.
+func controlKey(r *Repo) string { return filepath.Clean(r.Path) }
