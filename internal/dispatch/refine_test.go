@@ -1022,3 +1022,158 @@ func TestE2ERefineAfterBuildAttempt(t *testing.T) {
 		})
 	}
 }
+
+// A manual request the dispatcher cannot clear waits: no round starts from
+// it, so it cannot spend a run every tick. Once the control file can be
+// written again it starts one round, and only one.
+func TestE2ERefineWaitsToClearItsRequest(t *testing.T) {
+	h := newHarness(t, 2, false)
+	rounds := 0
+	h.be.refine = func(context.Context, agent.Spec, <-chan struct{}) agentrun.Result {
+		rounds++
+		return refineResult(contract.Refine{})
+	}
+	h.tick()
+	h.waitRefine()
+	if rounds != 1 {
+		t.Fatalf("%d automatic rounds, want 1", rounds)
+	}
+	if _, err := RequestRefine(h.d.Control, h.r); err != nil {
+		t.Fatal(err)
+	}
+	tmp := string(h.d.Control) + ".tmp"
+	if err := os.Mkdir(tmp, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	for range 3 {
+		h.tick()
+		h.waitRefine()
+	}
+	if n := len(h.refineEvents(events.RefineStarted)); n != 1 || rounds != 1 {
+		t.Fatalf("%d starts and %d runs with the request not cleared, want 1 and 1", n, rounds)
+	}
+	if c, _ := h.d.Control.Load(); !slices.Equal(c.Refine, []string{controlKey(h.r)}) {
+		t.Errorf("requests = %v, want the one still pending", c.Refine)
+	}
+	if log := h.out.String(); !strings.Contains(log, "clear the forced refinement request: ") || !strings.Contains(log, tmp) {
+		t.Errorf("the write error is not logged:\n%s", log)
+	}
+	if h.ws.exists(planningWS(h.r)) {
+		t.Error("the workspace of the round that did not start is left")
+	}
+
+	if err := os.Remove(tmp); err != nil {
+		t.Fatal(err)
+	}
+	h.until("the waiting round", 5, func() bool { h.waitRefine(); return rounds == 2 })
+	if c, _ := h.d.Control.Load(); len(c.Refine) != 0 {
+		t.Errorf("request not cleared: %v", c.Refine)
+	}
+	for range 3 {
+		h.tick()
+		h.waitRefine()
+	}
+	if n := len(h.refineEvents(events.RefineStarted)); n != 2 || rounds != 2 {
+		t.Errorf("%d starts and %d runs, want 2 and 2: the request was used more than once", n, rounds)
+	}
+}
+
+// A round whose start cannot be recorded does not run, and puts its cleared
+// request back for a later tick, next to what else the control file holds.
+func TestE2ERefineRestoresItsRequestWhenTheStartIsNotRecorded(t *testing.T) {
+	h := newHarness(t, 2, false)
+	rounds := 0
+	h.be.refine = func(context.Context, agent.Spec, <-chan struct{}) agentrun.Result {
+		rounds++
+		return refineResult(contract.Refine{})
+	}
+	h.tick()
+	h.waitRefine()
+	if rounds != 1 {
+		t.Fatalf("%d automatic rounds, want 1", rounds)
+	}
+	const elsewhere = "/elsewhere"
+	own := controlKey(h.r)
+	tmp := string(h.d.Control) + ".tmp"
+	for _, tc := range []struct {
+		name string
+		// cleared runs between the clear and the start's write.
+		cleared     func(t *testing.T)
+		wantRefine  []string
+		wantRestore bool // the restoration fails, and says so
+	}{
+		{name: "restored", cleared: func(*testing.T) {}, wantRefine: []string{elsewhere, own}},
+		{name: "a fresh request is kept once", cleared: func(t *testing.T) {
+			if _, err := h.d.Control.Update(func(c *config.Control) { addRefineRequest(c, h.r) }); err != nil {
+				t.Error(err)
+			}
+		}, wantRefine: []string{elsewhere, own}},
+		{name: "the restoration fails", cleared: func(t *testing.T) {
+			if err := os.Mkdir(tmp, 0o755); err != nil {
+				t.Error(err)
+			}
+		}, wantRefine: []string{elsewhere}, wantRestore: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctrl, err := h.d.Control.Update(func(c *config.Control) {
+				c.Refine = []string{elsewhere, own}
+				c.Audit = []string{elsewhere}
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			due := h.d.refineDue(h.ctx, h.r, ctrl, true)
+			if due == nil || !due.forced {
+				t.Fatalf("the request made no forced round due: %+v", due)
+			}
+			restore := blockJournal(t, h.r)
+			fired := false
+			h.d.SetNow(func() time.Time {
+				if c, err := h.d.Control.Load(); err == nil && !fired && !slices.Contains(c.Refine, own) {
+					fired = true
+					tc.cleared(t)
+				}
+				return time.Now()
+			})
+			logged := len(h.out.String())
+			h.d.maybeRefine(h.ctx, h.r, due, "")
+			h.d.SetNow(nil)
+			restore()
+			if tc.wantRestore {
+				if err := os.Remove(tmp); err != nil {
+					t.Fatal(err)
+				}
+			}
+			log := h.out.String()[logged:]
+
+			if !fired {
+				t.Fatal("the request was not cleared before the start was recorded")
+			}
+			if n := len(h.d.planningRuns()); n != 0 || rounds != 1 {
+				t.Errorf("%d planning runs and %d agent runs with the start not recorded, want 0 and 1", n, rounds)
+			}
+			if n := len(h.refineEvents(events.RefineStarted)); n != 1 {
+				t.Errorf("%d starts in the journal, want 1", n)
+			}
+			if h.ws.exists(planningWS(h.r)) {
+				t.Error("the workspace of the round that did not start is left")
+			}
+			if !strings.Contains(log, "record "+events.RefineStarted) {
+				t.Errorf("the failed start is not logged:\n%s", log)
+			}
+			if got := strings.Contains(log, "restore the forced refinement request: "); got != tc.wantRestore {
+				t.Errorf("restoration failure logged = %t, want %t:\n%s", got, tc.wantRestore, log)
+			}
+			c, err := h.d.Control.Load()
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !slices.Equal(c.Refine, tc.wantRefine) {
+				t.Errorf("requests = %v, want %v", c.Refine, tc.wantRefine)
+			}
+			if !slices.Equal(c.Audit, []string{elsewhere}) {
+				t.Errorf("audit requests = %v, want [%s]", c.Audit, elsewhere)
+			}
+		})
+	}
+}

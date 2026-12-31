@@ -175,28 +175,54 @@ func (d *Dispatcher) maybeRefine(ctx context.Context, r *Repo, due *dueRound, to
 		d.logf("%s: refinement: %v", r.Name, err)
 		return
 	}
+	// The request is used once, and the round does not start until it is
+	// cleared, so a control file the dispatcher cannot write does not spend
+	// a run every tick.
+	if due.forced {
+		if _, err := d.Control.UpdateContext(ctx, func(c *config.Control) {
+			c.Refine = slices.DeleteFunc(c.Refine, func(s string) bool { return s == controlKey(r) })
+		}); err != nil {
+			d.logf("%s: refinement waits: clear the forced refinement request: %v", r.Name, err)
+			d.removePlanningWS(ctx, r, ws)
+			return
+		}
+	}
 	id := newID(runrec.RunPrefix+"refine-", d.Now())
 	ev := events.Event{Event: events.RefineStarted, Run: id, Link: logPath(r, id), Model: due.model}
 	if took == pipeline.TurnRefine {
 		ev.Detail = pipeline.RefineTurn
 	}
 	if !d.noteRefine(r, ev) {
-		if err := d.Workspace.Remove(ctx, ws); err != nil {
-			d.logf("%s: removing the refinement's workspace: %v", r.Name, err)
+		if due.forced {
+			d.restoreRefineRequest(ctx, r)
 		}
+		d.removePlanningWS(ctx, r, ws)
 		return
-	}
-	if due.forced {
-		if _, err := d.Control.UpdateContext(ctx, func(c *config.Control) {
-			c.Refine = slices.DeleteFunc(c.Refine, func(s string) bool { return s == controlKey(r) })
-		}); err != nil {
-			d.logf("%s: clear the forced refinement request: %v", r.Name, err)
-		}
 	}
 	clock := d.Now
 	d.startPlanning(ctx, r, func(ctx context.Context) {
 		d.refine(ctx, r, clock, id, ws, due.model, due.brief, due.all, due.queue)
 	})
+}
+
+// restoreRefineRequest puts back the request a round cleared and then could
+// not record its start for, so the lead's request is tried again instead of
+// lost. It outlives ctx: a dispatcher that is stopping still keeps the
+// request.
+func (d *Dispatcher) restoreRefineRequest(ctx context.Context, r *Repo) {
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
+	defer cancel()
+	if _, err := d.Control.UpdateContext(ctx, func(c *config.Control) { addRefineRequest(c, r) }); err != nil {
+		d.logf("%s: restore the forced refinement request: %v; ask again with factory refine", r.Name, err)
+	}
+}
+
+// addRefineRequest asks for a manual round in r, once however often it is
+// called.
+func addRefineRequest(c *config.Control, r *Repo) {
+	if !slices.Contains(c.Refine, controlKey(r)) {
+		c.Refine = append(c.Refine, controlKey(r))
+	}
 }
 
 // refine runs one round in the workspace ws, applies it, ends it in the event
@@ -289,11 +315,7 @@ func RequestRefine(ctrl config.ControlFile, r *Repo) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	if _, err := ctrl.Update(func(c *config.Control) {
-		if !slices.Contains(c.Refine, controlKey(r)) {
-			c.Refine = append(c.Refine, controlKey(r))
-		}
-	}); err != nil {
+	if _, err := ctrl.Update(func(c *config.Control) { addRefineRequest(c, r) }); err != nil {
 		return "", err
 	}
 	msg := "Refinement asked for " + r.Name + ": it starts at the dispatcher's next tick with a free run slot, and reports on Telegram."
