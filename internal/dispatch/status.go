@@ -11,13 +11,14 @@ import (
 	"github.com/ericschaal/factory/internal/beads"
 	"github.com/ericschaal/factory/internal/config"
 	"github.com/ericschaal/factory/internal/events"
+	"github.com/ericschaal/factory/internal/github"
 	"github.com/ericschaal/factory/internal/pipeline"
 )
 
 // leadItem is one thing that needs the lead, with the one action it needs.
 type leadItem struct {
 	Bead, Title string
-	Action      string // "answer", "merge #N" or "goal done?", whose Bead is the goal's id
+	Action      string // what to do or look at; a goal's Bead is the goal's id
 	Detail      string // the question's first line, for an answer
 	Link        string
 }
@@ -47,11 +48,19 @@ func renderNeedsYou(items []leadItem) string {
 	return b.String()
 }
 
+// uncheckedMerge is the item for a bead whose PR may be ready to merge by
+// hand, which err kept status from finding out. pr is its URL, if known.
+func uncheckedMerge(b *beads.Bead, pr string, err error) leadItem {
+	return leadItem{Bead: b.ID, Title: b.Title, Action: "not checked",
+		Detail: "could not check whether it is ready to merge: " + pipeline.OneLine(err.Error(), 160), Link: pr}
+}
+
 // needsYou lists what waits on the lead in one repo: what pipeline.NeedOf
 // says of each bead, with the PRs to merge by hand after the rest.
 func (r *Repo) needsYou(ctx context.Context, all []beads.Bead, autoMerge bool, now time.Time) []leadItem {
 	var items []leadItem
 	var merge []pipeline.View
+	var unread []string
 	for i := range all {
 		b := &all[i]
 		dropFailed := b.Has(beads.DropRequested) && r.Log.SeenEvent(b.ID, events.DropFailed)
@@ -69,7 +78,16 @@ func (r *Repo) needsYou(ctx context.Context, all []beads.Bead, autoMerge bool, n
 			}
 			items = append(items, it)
 		case pipeline.NeedMergeLook:
-			if v, err := r.observe(ctx, b, true); err == nil && v.PR != nil {
+			v, err := r.observe(ctx, b, true)
+			switch {
+			case err != nil:
+				pr := v.State.PR
+				if v.PR != nil {
+					pr = v.PR.URL
+				}
+				unread = append(unread, b.ID)
+				items = append(items, uncheckedMerge(b, pr, err))
+			case v.PR != nil:
 				merge = append(merge, v)
 			}
 		}
@@ -77,11 +95,20 @@ func (r *Repo) needsYou(ctx context.Context, all []beads.Bead, autoMerge bool, n
 	if len(merge) == 0 {
 		return items
 	}
-	mainCI, _, age, _ := r.mainChecks(ctx, now) // unread: red PRs wait, as in a tick
+	mainCI, _, age, err := r.mainChecks(ctx, now)
+	if err != nil {
+		err = fmt.Errorf("checks on %s: %w", r.Branch(), err)
+		for _, v := range merge {
+			if v.PR.State == github.PROpen {
+				items = append(items, uncheckedMerge(v.Bead, v.PR.URL, err))
+			}
+		}
+		return items
+	}
 	for i := range merge {
 		merge[i].Main, merge[i].MainAge = mainCI, age
 	}
-	acts := pipeline.MergeLine(merge, nil, r.policy(autoMerge), now)
+	acts := pipeline.MergeLine(merge, unread, r.policy(autoMerge), now)
 	for _, v := range merge {
 		if _, ok := pipeline.Final(acts[v.Bead.ID]).(pipeline.ReadyToMerge); ok {
 			items = append(items, leadItem{Bead: v.Bead.ID, Title: v.Bead.Title,

@@ -5,9 +5,9 @@ import (
 	"encoding/json"
 	"errors"
 	"os"
-	"path/filepath"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -342,6 +342,18 @@ func (h *harness) coveredReady(title, quote string) string {
 	return id
 }
 
+type failFirstShow struct {
+	beadStore
+	failed atomic.Bool
+}
+
+func (s *failFirstShow) Show(ctx context.Context, id string) (*beads.Bead, error) {
+	if !s.failed.Swap(true) {
+		return nil, errors.New("database is locked")
+	}
+	return s.beadStore.Show(ctx, id)
+}
+
 // The tick's removal of a stale covered mark can fail, and a bead with a
 // stage is never checked again: the door to the queue holds the cover
 // against the brief itself. Here the tick's read of the bead fails once,
@@ -352,15 +364,9 @@ func TestE2EUncoverFailedBeforeQueue(t *testing.T) {
 		t.Fatal(err)
 	}
 	id := h.coveredReady("Split the tick", "restructure code")
-	failed := filepath.Join(t.TempDir(), "show-failed")
-	bin := filepath.Join(t.TempDir(), "bd")
-	body := "#!/bin/sh\nif [ ! -f " + failed + " ]; then for a; do [ \"$a\" = show ] && { : > " + failed + "; echo 'database is locked' >&2; exit 1; }; done; fi\nexec bd \"$@\"\n"
-	if err := os.WriteFile(bin, []byte(body), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	h.setBD(&beads.Client{Dir: h.repo, Bin: bin})
+	h.setBD(&failFirstShow{beadStore: h.bd})
 	h.tick()
-	if !strings.Contains(h.out.String(), id+": uncover: ") {
+	if !strings.Contains(h.out.String(), id+": uncover: database is locked") {
 		t.Fatalf("the tick's removal did not fail:\n%s", h.out.String())
 	}
 	b := h.show(id)
