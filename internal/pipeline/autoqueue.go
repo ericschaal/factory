@@ -62,11 +62,11 @@ func Unrefined(b *beadtype.Bead) bool {
 	return waitsInBacklog(b) && !b.Has(Refined)
 }
 
-// ReadyInBacklog reports whether b is ready in the Backlog, whether or not
-// refinement has checked it: open, or deferred, which refinement can still
-// pick up though it cannot join the queue as it is.
+// ReadyInBacklog reports whether b is ready in the Backlog and refinement or
+// the queue can still take it: open, or deferred and unrefined. Once refined,
+// a deferred bead is past refinement and cannot join the queue.
 func ReadyInBacklog(b *beadtype.Bead) bool {
-	return (b.Status == beadtype.StatusOpen || b.Status == beadtype.StatusDeferred) && readyUnheld(b)
+	return (b.Status == beadtype.StatusOpen || b.Status == beadtype.StatusDeferred && !b.Has(Refined)) && readyUnheld(b)
 }
 
 // waitsInBacklog reports whether b is ready in the Backlog and open, so it

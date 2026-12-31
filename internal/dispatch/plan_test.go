@@ -152,6 +152,7 @@ func TestE2EReadyBeads(t *testing.T) {
 	create("Set aside", beads.StatusOpen, beadtype.SetAside)
 	create("Set aside for later", beads.StatusDeferred, beadtype.SetAside)
 	create("Drop requested", beads.StatusOpen, beadtype.DropRequested)
+	create("Refined, then deferred", beads.StatusDeferred, pipeline.Refined)
 	if out, err := ReadyBeads(h.ctx, h.r); err != nil || out != "" {
 		t.Fatalf("ReadyBeads with none eligible = %q, %v, want an empty string", out, err)
 	}

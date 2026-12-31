@@ -96,7 +96,7 @@ func TestReadyInBacklog(t *testing.T) {
 		{"open", ready(beadtype.StatusOpen), true},
 		{"open, refined", ready(beadtype.StatusOpen, Refined), true},
 		{"deferred", ready(beadtype.StatusDeferred), true},
-		{"deferred, refined", ready(beadtype.StatusDeferred, Refined), true},
+		{"deferred, refined", ready(beadtype.StatusDeferred, Refined), false},
 		{"in progress", ready(beadtype.StatusInProgress), false},
 		{"blocked", ready(beadtype.StatusBlocked), false},
 		{"closed", ready(beadtype.StatusClosed), false},
