@@ -1307,6 +1307,9 @@ func TestE2ERecoverAfterRestart(t *testing.T) {
 	}); n != 1 {
 		t.Fatalf("want one interrupted record for the dead run, got %d", n)
 	}
+	if out := h.out.String(); strings.Contains(out, "saved job") {
+		t.Errorf("missing job produced a diagnostic:\n%s", out)
+	}
 	// A run started by hand is left alone.
 	other := h.bead("Manual", "m.txt", "m\n")
 	if err := h.bd.Claim(h.ctx, other, "manual-20261201T000000Z"); err != nil {
@@ -1315,6 +1318,27 @@ func TestE2ERecoverAfterRestart(t *testing.T) {
 	h.tick()
 	if b := h.show(other); b.Assignee != "manual-20261201T000000Z" {
 		t.Fatalf("manual claim touched: %+v", b)
+	}
+}
+
+func TestE2ERecoverInvalidSavedJob(t *testing.T) {
+	h := newHarness(t, 1, false)
+	id := h.bead("Interrupted", "i.txt", "i\n")
+	const run = "factory-20261201T000000Z-dead00"
+	if err := h.bd.Claim(h.ctx, id, run); err != nil {
+		t.Fatal(err)
+	}
+	writeFile(t, jobPath(h.r, run), `{`)
+	h.tick()
+	if n := count(h.records(id), func(r runrec.Doc) bool {
+		return r.Run == run && r.Mode == runrec.ModeInterrupted
+	}); n != 1 {
+		t.Fatalf("want one interrupted record for the dead run, got %d", n)
+	}
+	out := h.out.String()
+	want := h.r.Name + " " + id + ": cannot load saved job for run " + run + ": decode job.json: unexpected end of JSON input"
+	if strings.Count(out, "saved job") != 1 || !strings.Contains(out, want) {
+		t.Errorf("want one diagnostic containing %q, got:\n%s", want, out)
 	}
 }
 
