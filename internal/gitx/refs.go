@@ -7,6 +7,16 @@ import (
 	"strings"
 )
 
+// LookupRef returns the commit at an exact ref and whether the ref exists.
+func (r *Repo) LookupRef(ctx context.Context, ref string) (string, bool, error) {
+	found, err := r.hasRef(ctx, ref)
+	if err != nil || !found {
+		return "", false, err
+	}
+	sha, err := r.git(ctx, "rev-parse", "--verify", "--end-of-options", ref+"^{commit}")
+	return sha, true, err
+}
+
 // UpdateRef points ref at sha.
 func (r *Repo) UpdateRef(ctx context.Context, ref, sha string) error {
 	_, err := r.git(ctx, "update-ref", ref, sha+"^{commit}")
