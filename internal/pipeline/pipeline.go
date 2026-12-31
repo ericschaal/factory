@@ -162,7 +162,10 @@ type Merge struct {
 
 // Enqueue: hand the PR to GitHub's merge queue. Not yet tested against a
 // real merge queue.
-type Enqueue struct{ Head string }
+type Enqueue struct {
+	Method string
+	Head   string
+}
 
 // ReadyToMerge: auto-merge is off; the PR waits for the lead's merge.
 type ReadyToMerge struct{ Head string }

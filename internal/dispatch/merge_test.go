@@ -1,6 +1,7 @@
 package dispatch
 
 import (
+	"context"
 	"strings"
 	"testing"
 
@@ -188,4 +189,67 @@ func TestMergeFollowUpPRReadSucceeds(t *testing.T) {
 			t.Errorf("%d %s events, want 0", n, events.MergePending)
 		}
 	})
+}
+
+type mergeSpy struct {
+	GitHub
+	calls []struct {
+		pr     int
+		method string
+		head   string
+	}
+}
+
+func (g *mergeSpy) Merge(ctx context.Context, n int, method, head string) error {
+	g.calls = append(g.calls, struct {
+		pr     int
+		method string
+		head   string
+	}{n, method, head})
+	return g.GitHub.Merge(ctx, n, method, head)
+}
+
+// enqueue forwards the Enqueue action's method and head to GitHub without
+// consulting the repo's policy again, and logs events.MergeQueued.
+func TestEnqueueForwardsActionMethodAndHead(t *testing.T) {
+	h := newHarness(t, 1, false)
+	id := h.readyToMerge("Queued")
+	v, err := h.r.observe(h.ctx, h.show(id), true)
+	if err != nil || v.PR == nil {
+		t.Fatalf("observe: %v, PR %v", err, v.PR)
+	}
+	head := v.PR.HeadRefOid
+
+	h.r.SetFacts(Facts{Branch: "main", Rules: github.Rules{MergeMethods: []string{"rebase"}, MergeQueue: true}})
+	h.gh.mu.Lock()
+	h.gh.rules.MergeMethods = []string{"squash"}
+	h.gh.queued = true
+	h.gh.mu.Unlock()
+
+	spy := &mergeSpy{GitHub: h.gh}
+	h.r.GH = spy
+
+	h.d.enqueue(h.ctx, h.r, v, pipeline.Enqueue{Method: "squash", Head: head})
+
+	if len(spy.calls) != 1 || spy.calls[0].pr != v.PR.Number || spy.calls[0].method != "squash" || spy.calls[0].head != head {
+		t.Fatalf("Merge calls = %+v, want [{pr:%d method:squash head:%s}]", spy.calls, v.PR.Number, head)
+	}
+	var tries []runrec.Doc
+	for _, rec := range h.records(id) {
+		if rec.Mode == runrec.ModeMergeTry {
+			tries = append(tries, rec)
+		}
+	}
+	if len(tries) != 1 || tries[0].Head != head || tries[0].MergeTry == nil || tries[0].MergeTry.Method != "squash" || tries[0].MergeTry.Refused != "" {
+		t.Fatalf("merge-try records = %+v, want 1 squash at %s", tries, head)
+	}
+	evs, err := events.Read(events.Path(h.repo))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if n := count(evs, func(e events.Event) bool {
+		return e.Bead == id && e.Event == events.MergeQueued && e.Detail == head && e.Link == v.PR.URL
+	}); n != 1 {
+		t.Errorf("%d %s events at %s, want 1", n, events.MergeQueued, head)
+	}
 }

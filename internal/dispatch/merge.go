@@ -128,11 +128,7 @@ func (d *Dispatcher) recordMerge(ctx context.Context, r *Repo, v pipeline.View, 
 // enqueue hands a PR to GitHub's merge queue: a merge that GitHub accepts
 // and the queue lands later.
 func (d *Dispatcher) enqueue(ctx context.Context, r *Repo, v pipeline.View, q pipeline.Enqueue) {
-	method := "merge"
-	if p := d.policy(r); len(p.MergeMethods) > 0 {
-		method = p.MergeMethods[0]
-	}
-	d.merge(ctx, r, v, pipeline.Merge{Method: method, Head: q.Head}, events.MergeQueued)
+	d.merge(ctx, r, v, pipeline.Merge(q), events.MergeQueued)
 }
 
 // tryMergeDrop serializes the final drop check and merge with drop requests
