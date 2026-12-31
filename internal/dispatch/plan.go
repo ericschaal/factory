@@ -64,23 +64,37 @@ func checkPlan(ctx context.Context, r *Repo, p contract.Plan, replanning string)
 // of what it did with any lint warnings. model and session say who planned
 // ("interactive" when a person drove the session).
 func ApplyPlan(ctx context.Context, r *Repo, p contract.Plan, model, session string) (string, error) {
+	table, warnings, err := applyPlan(ctx, r, p, model, session)
+	return planReport(table, warnings), err
+}
+
+// planReport is the table of an applied plan followed by its warnings.
+func planReport(table string, warnings []string) string {
+	if len(warnings) == 0 {
+		return table
+	}
+	return table + "\nlint:\n" + strings.Join(warnings, "\n") + "\n"
+}
+
+// applyPlan is ApplyPlan with the warnings apart from the table. On an error
+// both cover what was applied before it.
+func applyPlan(ctx context.Context, r *Repo, p contract.Plan, model, session string) (table string, warnings []string, err error) {
 	a := planApply{r: r, plan: p, run: newID(runrec.RunPrefix+"plan-", time.Now()), model: model, session: session, ids: map[string]string{}}
 	if slices.ContainsFunc(p.Beads, pipeline.NewPlanItem) {
 		// Serialize create/resume across processes. Existing spec edits use
 		// the separate backlog lock while applying each change.
 		lock, err := filelock.TryLock(filepath.Join(runsDir(r), "apply-plan.lock"))
 		if err != nil {
-			return "", fmt.Errorf("lock plan creation: %w", err)
+			return "", nil, fmt.Errorf("lock plan creation: %w", err)
 		}
 		defer lock.Close()
 		if err := a.resume(ctx); err != nil {
-			return "", err
+			return "", nil, err
 		}
 	}
 	var b strings.Builder
 	tw := tabwriter.NewWriter(&b, 0, 4, 2, ' ', 0)
 	fmt.Fprintln(tw, "id\ttitle\tsize\tpriority\tready\trisks")
-	var warnings []string
 	var applyErr error
 	for _, pb := range p.Order() {
 		spec := a.spec(pb)
@@ -100,10 +114,7 @@ func ApplyPlan(ctx context.Context, r *Repo, p contract.Plan, model, session str
 	if applyErr == nil {
 		warnings = append(warnings, p.Lint()...)
 	}
-	if len(warnings) > 0 {
-		b.WriteString("\nlint:\n" + strings.Join(warnings, "\n") + "\n")
-	}
-	return b.String(), applyErr
+	return b.String(), warnings, applyErr
 }
 
 // planApply is one ApplyPlan: the plan, who planned it, and the ids its

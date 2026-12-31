@@ -206,14 +206,17 @@ func (d *Dispatcher) replanRound(ctx context.Context, r *Repo, run, ws, id, mode
 		if err := checkPlan(ctx, r, p, id); err != nil {
 			return false, err
 		}
-		out, err := ApplyPlan(ctx, r, p, model, session)
+		table, warnings, err := applyPlan(ctx, r, p, model, session)
+		for _, w := range warnings {
+			d.logf("%s %s: run %s: %s", r.Name, id, run, pipeline.OneLine(w, 1000))
+		}
 		if err != nil {
 			return true, fmt.Errorf("its plan could not be filed: %w", err)
 		}
 		// A change whose guarded write did not hold leaves the mark on,
 		// and the next tick would plan it again.
 		if b, err := r.BD.Show(ctx, id); err == nil && b.Has(beads.Replan) {
-			return true, fmt.Errorf("its plan was filed, but the bead changed meanwhile: %s", pipeline.OneLine(out, 300))
+			return true, fmt.Errorf("its plan was filed, but the bead changed meanwhile: %s", pipeline.OneLine(planReport(table, warnings), 300))
 		}
 		return true, nil
 	})
