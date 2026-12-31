@@ -79,16 +79,25 @@ def event_key(event):
     return action, name
 
 
-def output_lines(events):
-    # test2json can split a single diagnostic across multiple output events.
+def complete_events(events):
+    # test2json can split a line at text resembling a package result.
     parts = []
+    first = None
     for event in events:
+        if parts and (event["Action"] != "output" or event.get("Test") != first.get("Test")):
+            yield first | {"Output": "".join(parts)}
+            parts.clear()
+        if event["Action"] != "output":
+            yield event
+            continue
+        if not parts:
+            first = event
         parts.append(event["Output"])
         if parts[-1].endswith("\n"):
-            yield "".join(parts).removesuffix("\n")
+            yield first | {"Output": "".join(parts)}
             parts.clear()
     if parts:
-        yield "".join(parts)
+        yield first | {"Output": "".join(parts)}
 
 
 def collect_output(lines, output):
@@ -132,7 +141,7 @@ def failures(events):
     failed = []
     traces = []
     candidate = None
-    for (action, name), group in groupby(events, event_key):
+    for (action, name), group in groupby(complete_events(events), event_key):
         # test2json can emit deferred test results between a panic and
         # the package result. A new test frame means the process continued.
         if candidate and action not in RESULTS:
@@ -158,7 +167,8 @@ def failures(events):
                 failed.append((name, output))
         elif action == "output":
             output = active.get(name, deque(maxlen=TEST_LINES))
-            crash, running, before = collect_output(output_lines(group), output)
+            lines = (event["Output"].removesuffix("\n") for event in group)
+            crash, running, before = collect_output(lines, output)
             if crash:
                 candidate = name, output, crash, running, before
     return failed, traces
