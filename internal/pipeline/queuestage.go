@@ -99,6 +99,30 @@ func DecideQueue(b *beadtype.Bead, s State) (QueueMove, error) {
 	return QueueMove{Request: true}, nil
 }
 
+// DecideApprove is the risks the lead's Approve on bead b allows (the names
+// beadtype.Unapproved gives), or why there is nothing to approve. The error
+// is a predicate about the bead, for the caller to put the bead's id before.
+// A bead refinement has not checked yet names no risk the lead has seen, and
+// a shaped one that fell below the bar (QueueStage) could not join the queue
+// with its risks approved.
+func DecideApprove(b *beadtype.Bead) (risks []string, err error) {
+	risks = beadtype.Unapproved(b.Labels)
+	switch {
+	case Unrefined(b):
+		return nil, fmt.Errorf("has nothing to approve: refinement has not checked it yet; it shows in Needs you once it has")
+	case b.Stage() != "":
+		return nil, fmt.Errorf("has nothing to approve: it is queued already")
+	case !Shaped(b):
+		return nil, fmt.Errorf("has nothing to approve: it is not ready, or it waits on someone")
+	case len(risks) == 0:
+		return nil, fmt.Errorf("has no risk left to approve")
+	}
+	if _, err := QueueStage(b); err != nil {
+		return nil, fmt.Errorf("cannot be approved: %w", err)
+	}
+	return risks, nil
+}
+
 // unrequestable says why the lead's Queue it on bead b, with state s, cannot
 // wait for refinement as a request: something other than refinement must
 // move it first.
