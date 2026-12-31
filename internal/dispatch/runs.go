@@ -66,21 +66,14 @@ func pidPath(r *Repo, id string) string { return filepath.Join(runsDir(r), id+".
 // and reaps the ones that ended.
 func (d *Dispatcher) superviseRuns(ctx context.Context) {
 	now := d.Now()
-	delta := time.Duration(0)
-	if !d.lastTick.IsZero() {
-		delta = now.Sub(d.lastTick)
-		// A long gap is the laptop waking up, not work time.
-		if longest := 2 * d.Interval; delta > longest {
-			delta = longest
-		}
-	}
+	delta := pipeline.AwakeDelta(d.lastTick, now, d.Interval)
 	d.lastTick = now
 	for _, lr := range d.liveRuns() {
 		if d.reapRun(ctx, lr) {
 			continue
 		}
 		lr.active += delta
-		if !lr.timedOut && lr.active > d.Timeout {
+		if pipeline.ShouldTimeoutRun(lr.active, d.Timeout, lr.timedOut) {
 			lr.timedOut = true
 			d.logf("%s %s: timed out after %s, stopping", lr.repo.Name, lr.bead.ID, d.Timeout)
 			go lr.run.Kill()
