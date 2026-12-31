@@ -5,8 +5,10 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"os"
 	"slices"
 	"strings"
+	"syscall"
 	"testing"
 
 	"github.com/ericschaal/factory/internal/beads"
@@ -22,6 +24,7 @@ type planRetryStore struct {
 	specs          []beads.Spec
 	calls          int
 	commitsOnError bool
+	commentErr     error
 }
 
 func (s *planRetryStore) File(_ context.Context, _ string, spec beads.Spec) (string, error) {
@@ -41,9 +44,9 @@ func (s *planRetryStore) File(_ context.Context, _ string, spec beads.Spec) (str
 func (s *planRetryStore) List(context.Context, string, string) ([]beads.Bead, error) {
 	return s.beads, nil
 }
-func (*planRetryStore) Comment(context.Context, string, string, string) error { return nil }
-func (*planRetryStore) Lint(context.Context, string) string                   { return "" }
-func (*planRetryStore) KVGet(context.Context, string) (string, bool, error)   { return "", false, nil }
+func (s *planRetryStore) Comment(context.Context, string, string, string) error { return s.commentErr }
+func (*planRetryStore) Lint(context.Context, string) string                     { return "" }
+func (*planRetryStore) KVGet(context.Context, string) (string, bool, error)     { return "", false, nil }
 
 func TestApplyPlanRecoversPartiallyFiledItems(t *testing.T) {
 	for _, test := range []struct {
@@ -99,5 +102,62 @@ func TestPlanRecoveryRequiresMatchingPlanIdentity(t *testing.T) {
 	}
 	if _, err := door.File(t.Context(), unrelated); err == nil || !strings.Contains(err.Error(), "already filed as sample-1") {
 		t.Errorf("unrelated plan with same title: %v, want duplicate title rejection", err)
+	}
+}
+
+func TestApplyPlanWarnsOfUnrecordedFiling(t *testing.T) {
+	for _, test := range []struct {
+		name       string
+		unwritable bool
+		commentErr error
+	}{
+		{"writable log", false, nil},
+		{"unwritable log", true, nil},
+		{"unwritable log and failed comment", true, errors.New("comment refused")},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			path := t.TempDir()
+			journal := events.Path(path)
+			var want string
+			if test.commentErr != nil {
+				want += fmt.Sprintf("sample-1: record comment: %v\n", test.commentErr)
+			}
+			if test.unwritable {
+				if err := os.MkdirAll(journal, 0o755); err != nil {
+					t.Fatal(err)
+				}
+				want += fmt.Sprintf("sample-1: record bead.filed: open %s: %v\n", journal, syscall.EISDIR)
+			}
+			store := &planRetryStore{commentErr: test.commentErr}
+			r := &Repo{Name: "sample", Path: path, BD: store, Log: events.Open(path, "sample")}
+			bead := readyBead("a", "First task")
+			bead.Description = "You get: the first task."
+
+			report, err := ApplyPlan(t.Context(), r, contract.Plan{Beads: []contract.PlannedBead{bead}}, "opus", "interactive")
+			if err != nil {
+				t.Fatalf("ApplyPlan: %v", err)
+			}
+			if store.calls != 1 {
+				t.Errorf("filed %d times, want once", store.calls)
+			}
+			table, warnings, _ := strings.Cut(report, "\nlint:\n")
+			if !strings.Contains(table, "\nsample-1  First task") {
+				t.Errorf("table = %q, want a row for sample-1", table)
+			}
+			if warnings != want {
+				t.Errorf("warnings = %q, want %q", warnings, want)
+			}
+			if test.unwritable {
+				return
+			}
+			evs, err := events.Read(journal)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(evs) != 1 || evs[0].Event != events.BeadFiled || evs[0].Bead != "sample-1" || evs[0].Title != "First task" ||
+				evs[0].Detail != strings.Join(store.specs[0].Labels, " ") {
+				t.Errorf("events = %+v, want one %s for sample-1", evs, events.BeadFiled)
+			}
+		})
 	}
 }

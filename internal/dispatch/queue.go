@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"slices"
 	"strings"
 	"time"
@@ -277,7 +278,9 @@ func giveStage(ctx context.Context, r *Repo, b *beads.Bead, s pipeline.State, ki
 		w.Mode, w.PR, w.Head = "adopt", pr.URL, pr.HeadRefOid
 		w.Handoff = "the lead queued it; adopted branch " + branch
 	}
-	if _, err := r.commit(ctx, id, actorDispatcher, s, &w, u, time.Now(), func(error) {}); errors.Is(err, beads.ErrGuard) {
+	if _, err := r.commit(ctx, id, actorDispatcher, s, &w, u, time.Now(), func(err error) {
+		slog.Warn("write queue record comment", "repo", r.Name, "bead", id, "error", err)
+	}); errors.Is(err, beads.ErrGuard) {
 		return "", fmt.Errorf("%s: %w; bead was not queued", id, pipeline.ErrStale)
 	} else if err != nil {
 		return "", err
