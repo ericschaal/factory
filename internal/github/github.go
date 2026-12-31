@@ -209,6 +209,11 @@ func Transient(err error) bool {
 	return transientRE.MatchString(strings.ToLower(err.Error()))
 }
 
+// Conflict reports whether a gh command reported a merge conflict.
+func Conflict(err error) bool {
+	return err != nil && strings.Contains(strings.ToLower(err.Error()), "conflict")
+}
+
 // Review posts a comment review. The reviewer may share the author's GitHub
 // account, and GitHub refuses an approval of one's own PR, so the verdict is
 // in the body, not the review state.
