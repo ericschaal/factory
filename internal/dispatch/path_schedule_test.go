@@ -215,7 +215,10 @@ func TestE2EObservedPathsOnPublicationRetry(t *testing.T) {
 			} else if err := os.Truncate(path, tc.truncateTo); err != nil {
 				t.Fatal(err)
 			}
-			lr.job, _ = loadJob(h.r, lr.id)
+			lr.job, _, err = loadJob(h.r, lr.id)
+			if err != nil || lr.job == nil {
+				t.Fatalf("reload job for retry: %v, %v", lr.job, err)
+			}
 			h.d.reapRuns(h.ctx)
 			b = h.show(id)
 			if b.Stage() != beads.StageCI || b.Status != beads.StatusOpen || b.Assignee != "" {

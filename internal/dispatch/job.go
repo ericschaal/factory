@@ -112,24 +112,26 @@ func (d *Dispatcher) prepare(ctx context.Context, lr *liveRun, st pipeline.State
 	return j, nil
 }
 
-// loadJob reads a run's saved job and the pinned model it ran on; nil if it
-// has none.
-func loadJob(r *Repo, id string) (job, string) {
+// loadJob returns a nil job without error if the run never wrote its inputs.
+func loadJob(r *Repo, id string) (job, string, error) {
 	b, err := os.ReadFile(jobPath(r, id))
+	if errors.Is(err, os.ErrNotExist) {
+		return nil, "", nil
+	}
 	if err != nil {
-		return nil, ""
+		return nil, "", err
 	}
 	var s saved
-	if json.Unmarshal(b, &s) != nil {
-		return nil, ""
+	if err := json.Unmarshal(b, &s); err != nil {
+		return nil, "", fmt.Errorf("decode job.json: %w", err)
 	}
 	switch {
 	case s.Review != nil:
-		return s.Review, s.Model
+		return s.Review, s.Model, nil
 	case s.Implement != nil:
-		return s.Implement, s.Model
+		return s.Implement, s.Model, nil
 	}
-	return nil, ""
+	return nil, "", errors.New("job.json contains neither a review nor an implement job")
 }
 
 // spec starts the job from its brief or sends a repair to its session.
