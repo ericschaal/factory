@@ -20,7 +20,7 @@ check_failure() {
   test "$status" = 1
   sed -n '/^=== failures ===/,$p' log > summary
   sed -n '/^=== failed test output ===/,$p' summary > messages
-  grep -Eq '^(--- FAIL:|panic:)' summary
+  grep -Eq '^(--- FAIL:|panic:|fatal error:)' summary
   test "$(wc -l < summary)" -lt 150
   test "$(wc -c < summary)" -lt 16384
   grep -q '^=== slowest tests ===' summary
@@ -160,3 +160,124 @@ func TestOverflow(t *testing.T) {
 GO
 check_failure
 grep -qx '22 more omitted' messages
+
+cat > sample_test.go <<'GO'
+package sample
+import (
+    "fmt"
+    "testing"
+)
+var ready = make(chan struct{})
+var started = make(chan struct{})
+func TestA(t *testing.T) {
+    t.Parallel()
+    <-started
+    t.Log("child output follows")
+    fmt.Println("panic: expected child output")
+    for range 20 { fmt.Println("child noise") }
+    close(ready)
+}
+func TestB(t *testing.T) {
+    t.Parallel()
+    close(started)
+    <-ready
+    t.Error("REAL MESSAGE")
+}
+GO
+GOMAXPROCS=2 check_failure
+grep -q '^TestB: .*REAL MESSAGE' messages
+if grep -Eq 'expected child output|child noise' messages; then exit 1; fi
+
+cat > sample_test.go <<'GO'
+package sample
+import (
+    "fmt"
+    "testing"
+)
+func TestShort(t *testing.T) {
+    for i := range 19 {
+        t.Run(fmt.Sprint(i), func(t *testing.T) { t.Error("short") })
+    }
+}
+func TestDiff(t *testing.T) {
+    t.Error("cause\n1\n2\n3\n4\n5\n6\n7\n8")
+}
+GO
+check_failure
+grep -q '^TestDiff: .*sample_test.go:.*cause' messages
+test "$(grep -c '^TestDiff:' messages)" -eq 9
+
+cat > sample_test.go <<'GO'
+package sample
+import (
+    "strings"
+    "testing"
+)
+func TestWide(t *testing.T) {
+    for i := range 12 {
+        t.Run(string(rune('A'+i)), func(t *testing.T) {
+            t.Error("big cause", strings.Repeat("界", 320))
+            t.Log("cleanup done")
+        })
+    }
+}
+GO
+check_failure
+test "$(grep -c '^TestWide/.*: .*big cause .*\.\.\.$' messages)" -eq 12
+test "$(grep -c '^TestWide/.*: .*cleanup done' messages)" -eq 12
+
+cat > sample_test.go <<'GO'
+package sample
+import (
+    "strings"
+    "testing"
+)
+func TestL(t *testing.T) { t.Error("long cause", strings.Repeat("x", 3000), "end") }
+GO
+check_failure
+test "$(grep -c '^TestL:' messages)" -eq 1
+grep -q '^TestL: .*long cause .*end$' messages
+
+cat >> sample_test.go <<'GO'
+func TestOthers(t *testing.T) {
+    for range 35 {
+        t.Run("other", func(t *testing.T) { t.Error(strings.Repeat("x", 400)) })
+    }
+}
+GO
+check_failure
+test "$(grep -c '^TestL:' messages)" -eq 1
+grep -q '^TestL: .*sample_test.go:.*long cause .*\.\.\.$' messages
+
+cat > sample_test.go <<'GO'
+package sample
+import (
+    "strings"
+    "testing"
+)
+func TestL(t *testing.T) { panic("cause " + strings.Repeat("x", 5000)) }
+GO
+check_failure
+sed '/^=== slowest tests ===/,$d' summary > markers
+grep -q '^panic: cause .*\.\.\.$' markers
+grep -q '^FAIL[[:space:]]sample' markers
+grep -q '^--- FAIL: TestL ' markers
+grep -q '^panic: cause .*\.\.\.$' messages
+grep -q '^sample.TestL' messages
+
+cat > sample_test.go <<'GO'
+package sample
+import (
+    "sync"
+    "testing"
+)
+func TestFatal(t *testing.T) {
+    var mu sync.Mutex
+    mu.Unlock()
+}
+GO
+check_failure
+sed '/^=== slowest tests ===/,$d' summary > markers
+grep -q '^fatal error: .*unlock of unlocked mutex' markers
+grep -q '^fatal error: .*unlock of unlocked mutex' messages
+grep -q '^sample.TestFatal' messages

@@ -3,15 +3,28 @@ import json
 import re
 import sys
 from collections import deque
+from itertools import groupby, islice
+
+
+TEST_LINES = 40
+TRACE_LINES = 16
+CRASH = ("panic:", "fatal error:")
 
 
 def size(line):
     return len(line.encode()) + 1
 
 
+def shorten(line, limit):
+    if size(line) <= limit:
+        return line
+    return line.encode()[:limit - size("...")].decode(errors="ignore") + "..."
+
+
 def bounded(lines, count, budget):
     kept = []
     for line in lines:
+        line = shorten(line, 500)
         if len(kept) == count or size(line) > budget:
             break
         kept.append(line)
@@ -30,7 +43,7 @@ def print_lists(log):
     race = False
     for row in log:
         line = row.rstrip("\n")
-        if re.match(r"^panic:|^FAIL\s", line):
+        if line.startswith(CRASH) or re.match(r"^FAIL\s", line):
             urgent.append(line)
         elif "WARNING: DATA RACE" in line:
             race = True
@@ -52,47 +65,89 @@ def print_lists(log):
     print(*bounded(slowest, 15, 2500), sep="\n")
 
 
+def event_key(event):
+    action = "frame" if event.get("OutputType") == "frame" else event["Action"]
+    return action, event.get("Test")
+
+
+def output_lines(events):
+    # test2json can split a single diagnostic across multiple output events.
+    parts = []
+    for event in events:
+        parts.append(event["Output"])
+        if parts[-1].endswith("\n"):
+            yield "".join(parts).removesuffix("\n")
+            parts.clear()
+    if parts:
+        yield "".join(parts)
+
+
+def collect_output(lines, output):
+    # A test may print a child's panic and continue. Keep that output with
+    # its test unless a Go stack follows before the next test frame.
+    candidate = []
+    pending = deque(maxlen=TEST_LINES)
+    running = []
+    listing = False
+    for line in lines:
+        if not candidate and not line.startswith(CRASH):
+            output.append(line)
+            continue
+
+        pending.append(line)
+        if len(candidate) < TRACE_LINES:
+            candidate.append(line)
+        if re.match(r"^goroutine \d+ \[", line):
+            candidate.extend(islice(lines, TRACE_LINES - len(candidate)))
+            return candidate, running
+
+        if line.strip() == "running tests:":
+            listing = True
+        elif listing:
+            match = re.match(r"^\t\t(\S+) \([^)]+\)$", line)
+            if match:
+                running.append(match[1])
+            else:
+                listing = False
+
+    output.extend(pending)
+    return [], []
+
+
 def failures(events):
     active = {}
     failed = []
     trace = []
-    in_panic = running = False
-    for event in events:
-        name = event.get("Test")
-        action = event["Action"]
+    for (action, name), group in groupby(events, event_key):
         if action == "run":
-            in_panic = running = False
-            active[name] = deque(maxlen=40)
+            active[name] = deque(maxlen=TEST_LINES)
         elif name and action in ("fail", "pass", "skip"):
             output = active.pop(name, ())
             if action == "fail":
                 failed.append((name, output))
-        elif action == "output" and event.get("OutputType") != "frame":
-            line = event["Output"].rstrip("\n")
-            # The last test to log may have nothing to do with a goroutine panic.
-            if line.startswith("panic:"):
-                in_panic = True
-            if not in_panic:
-                if name in active:
-                    active[name].append(line)
-                continue
-
-            if len(trace) < 16:
-                trace.append(line)
-            if line.strip() == "running tests:":
-                running = True
-            elif running:
-                match = re.match(r"^\t\t(\S+) \([^)]+\)$", line)
-                if not match:
-                    running = False
-                elif match[1] in active:
-                    failed.append((match[1], active.pop(match[1])))
+        elif action == "output":
+            output = active.get(name, deque(maxlen=0))
+            crash, running = collect_output(output_lines(group), output)
+            trace.extend(crash)
+            for test in running:
+                if test in active:
+                    failed.append((test, active.pop(test)))
     return failed, trace
+
+
+def shares(needs, budget):
+    allotted = [0] * len(needs)
+    remaining = len(needs)
+    for index in sorted(range(len(needs)), key=needs.__getitem__):
+        allotted[index] = min(needs[index], budget // remaining)
+        budget -= allotted[index]
+        remaining -= 1
+    return allotted
 
 
 def print_output(tests, trace):
     print("\n=== failed test output ===")
-    trace = bounded(trace, 16, 3072)
+    trace = bounded(trace, TRACE_LINES, 3072)
     for line in trace:
         print(line)
     count = 100 - len(trace)
@@ -105,19 +160,19 @@ def print_output(tests, trace):
         print(*bounded(names, count, budget), sep="\n")
         return
 
-    for name, lines in tests:
-        remaining = size(name) + spare // len(tests)
+    limits = shares([max(1, len(lines)) for _, lines in tests], count)
+    groups = []
+    for (name, lines), limit in zip(tests, limits):
+        groups.append([f"{name}: {line}" for line in list(lines)[-limit:]] or [name])
+
+    needs = [sum(map(size, group)) - size(name) for name, group in zip(names, groups)]
+    for name, group, extra in zip(names, groups, shares(needs, spare)):
+        remaining = size(name) + extra
         tail = []
-        for line in reversed(lines):
-            if len(tail) == count // len(tests):
-                break
-            message = f"{name}: {line}"
+        for message in reversed(group):
             if size(message) > remaining:
-                # A single long diagnostic can exceed even its test's whole share.
-                prefix = f"{name}: ..."
-                available = remaining - size(prefix)
-                if not tail and available > 0:
-                    tail.append(prefix + line.encode()[-available:].decode(errors="ignore"))
+                if remaining >= size(f"{name}: ..."):
+                    tail.append(shorten(message, remaining))
                 break
             tail.append(message)
             remaining -= size(message)
