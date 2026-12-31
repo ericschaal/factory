@@ -241,7 +241,7 @@ func (d *Dispatcher) startRuns(ctx context.Context, r *Repo, ctrl *config.Contro
 		}
 		d.startRun(ctx, r, c.Bead, start, v.State)
 	}
-	return starts.Turn
+	return starts.Turn.Settle(d.hasFreeSlot(r))
 }
 
 // act carries out one decision. Every action can be repeated safely: a tick
