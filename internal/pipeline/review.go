@@ -7,6 +7,7 @@ import (
 
 	"github.com/ericschaal/factory/internal/beads/beadtype"
 	"github.com/ericschaal/factory/internal/contract"
+	"github.com/ericschaal/factory/internal/github/ghtype"
 )
 
 // ReviewHistory is what earlier reviews of a PR tell the next one.
@@ -31,6 +32,21 @@ type ReviewHistory struct {
 func Reviews(s State, prURL string, budget int) ReviewHistory {
 	r := s.ReviewOf(prURL)
 	return ReviewHistory{Round: r.Changes + 1, MaxRounds: r.Answered + budget, LastReviewed: r.Head, Earlier: r.Items, NextItem: r.LastItem + 1}
+}
+
+// ReviewCheckNames names the checks that gate the review: the required ones,
+// or every check on the PR when none is required.
+func ReviewCheckNames(checks []ghtype.Check, required []string) []string {
+	if len(required) > 0 {
+		return required
+	}
+	var out []string
+	for _, c := range checks {
+		if !slices.Contains(out, c.Label()) {
+			out = append(out, c.Label())
+		}
+	}
+	return out
 }
 
 // DecideReview turns a checked review into the record to keep and what

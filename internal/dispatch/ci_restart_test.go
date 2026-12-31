@@ -13,6 +13,7 @@ import (
 	"github.com/ericschaal/factory/internal/beads"
 	"github.com/ericschaal/factory/internal/config"
 	"github.com/ericschaal/factory/internal/events"
+	"github.com/ericschaal/factory/internal/github/ghtype"
 	"github.com/ericschaal/factory/internal/gitx"
 	"github.com/ericschaal/factory/internal/pipeline"
 	"github.com/ericschaal/factory/internal/runrec"
@@ -297,6 +298,68 @@ func TestRestartChecksUpdateFollowUpPRRead(t *testing.T) {
 			}
 			if len(recs) != 1 || recs[0].Mode != runrec.ModeStalled || recs[0].Head != wantHead {
 				t.Errorf("records = %+v, want one ModeStalled record at %s", recs, wantHead)
+			}
+		})
+	}
+}
+
+func TestRestartUpdateFailures(t *testing.T) {
+	for _, tc := range []struct {
+		name, stage, failure string
+		wantStage            string
+		wantNotices          int
+	}{
+		{"CI refusal", beads.StageCI, "HTTP 422: refused", beads.StageCI, 2},
+		{"CI conflict", beads.StageCI, "merge conflict", beads.StageChanges, 0},
+		{"merge conflict", beads.StageMerge, "merge conflict", beads.StageChanges, 0},
+		{"CI conflict and no answer", beads.StageCI, "HTTP 502: conflict", beads.StageChanges, 0},
+		{"merge conflict and no answer", beads.StageMerge, "HTTP 502: conflict", beads.StageMerge, 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			b := beads.Bead{ID: "t-restart", Status: beads.StatusOpen, Labels: []string{tc.stage}}
+			store := newMemBeadStore(b)
+			gh := &fakeGitHub{updateErr: tc.failure}
+			n := &fakeNotifier{}
+			var recs []runrec.Doc
+			r := testRepo(&Repo{
+				Name: "demo", BD: store, GH: gh, Log: events.Open(t.TempDir(), "demo"),
+				onRecord: func(_ string, d runrec.Doc) { recs = append(recs, d) },
+			}, defaultRepo())
+			d := New(&config.Global{}, []*Repo{r}, nil, n, &bytes.Buffer{})
+			v := pipeline.View{Bead: &b, PR: &ghtype.PR{Number: 1, HeadRefOid: "h1"}, BaseAhead: true}
+			ctx := t.Context()
+			if tc.stage == beads.StageMerge {
+				d.restartChecks(ctx, r, v, pipeline.RestartFor(v))
+			} else {
+				d.noChecks(ctx, r, v)
+				if tc.wantNotices > 0 {
+					d.noChecks(ctx, r, v)
+					if len(n.messages()) != 1 {
+						t.Fatalf("same head notices = %s, want one", n.texts())
+					}
+					v.PR.HeadRefOid = "h2"
+					d.noChecks(ctx, r, v)
+					if gh.updates != 3 {
+						t.Errorf("updates = %d, want 3", gh.updates)
+					}
+				}
+			}
+			if len(n.messages()) != tc.wantNotices {
+				t.Errorf("notices = %s, want %d", n.texts(), tc.wantNotices)
+			}
+			got, err := store.Show(ctx, b.ID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got.Stage() != tc.wantStage {
+				t.Errorf("stage = %s, want %s", got.Stage(), tc.wantStage)
+			}
+			if tc.wantStage == beads.StageChanges {
+				if len(recs) != 1 || recs[0].Mode != runrec.ModeUpdate {
+					t.Errorf("records = %+v, want one update", recs)
+				}
+			} else if len(recs) != 0 {
+				t.Errorf("unexpected records: %+v", recs)
 			}
 		})
 	}

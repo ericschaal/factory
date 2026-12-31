@@ -88,6 +88,7 @@ func (d *Dispatcher) noteRefine(r *Repo, e events.Event) bool {
 // dueRound is a refinement round pipeline.RefineDue says may start, with
 // what it read to decide.
 type dueRound struct {
+	now    pipeline.RefineNow
 	forced bool
 	room   bool // it may make a bead ready, so it takes turns with builds
 	turn   pipeline.SlotTurn
@@ -125,10 +126,11 @@ func (d *Dispatcher) refineDue(ctx context.Context, r *Repo, ctrl *config.Contro
 		Fetched:  fetched,
 		Paused:   ctrl.Paused || limited,
 		FreeSlot: d.hasFreeSlot(r),
+		Planning: d.planningCount(r) > 0,
 		Forced:   slices.Contains(ctrl.Refine, controlKey(r)),
 		Last:     last, Now: now, Timeout: d.Timeout,
 	}
-	if d.planningCount(r) > 0 || !n.Possible() {
+	if !n.Possible() {
 		return nil
 	}
 	all, err := r.BD.ListFull(ctx, "open,in_progress,blocked,deferred", "")
@@ -148,7 +150,7 @@ func (d *Dispatcher) refineDue(ctx context.Context, r *Repo, ctrl *config.Contro
 		return nil
 	}
 	room := pipeline.QueueRoom(all, queue) > 0 || pipeline.ApprovalRoom(all, queue.Slots) > 0
-	return &dueRound{forced: n.Forced, room: room, turn: last.Turn, model: model, all: all, brief: brief, queue: queue}
+	return &dueRound{now: n, forced: n.Forced, room: room, turn: last.Turn, model: model, all: all, brief: brief, queue: queue}
 }
 
 // maybeRefine starts the due round when a slot is still free after the
@@ -163,7 +165,10 @@ func (d *Dispatcher) maybeRefine(ctx context.Context, r *Repo, due *dueRound, to
 		d.noteRefine(r, events.Event{Event: events.RefineWaited})
 		return
 	}
-	if d.planningCount(r) > 0 || !d.hasFreeSlot(r) {
+	now := due.now
+	now.Planning = d.planningCount(r) > 0
+	now.FreeSlot = d.hasFreeSlot(r)
+	if !now.Possible() {
 		return
 	}
 	// Refinement judges beads against the code, so it reads origin's default

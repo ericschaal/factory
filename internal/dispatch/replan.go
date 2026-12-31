@@ -97,7 +97,12 @@ func RequestReplan(ctx context.Context, r *Repo, id, seen string, answers []pipe
 // refinement or replan, and the lead's answers go first.
 func (d *Dispatcher) maybeReplan(ctx context.Context, r *Repo, ctrl *config.Control) {
 	model, limited := d.pickModel(ctrl, r.Config().Models.Plan, d.lastStartsOf(events.ReplanStarted))
-	if d.planningCount(r) > 0 || !d.hasFreeSlot(r) || ctrl.Paused || limited {
+	n := pipeline.ReplanNow{
+		Paused:   ctrl.Paused || limited,
+		FreeSlot: d.hasFreeSlot(r),
+		Planning: d.planningCount(r) > 0,
+	}
+	if !n.Possible() {
 		return
 	}
 	waiting, err := r.BD.List(ctx, "open,blocked,deferred", beads.Replan)
@@ -105,11 +110,10 @@ func (d *Dispatcher) maybeReplan(ctx context.Context, r *Repo, ctrl *config.Cont
 		d.logf("%s: replan: bd list: %v", r.Name, err)
 		return
 	}
-	waiting = slices.DeleteFunc(waiting, func(b beads.Bead) bool { return b.Has(pipeline.PlanEditPending) })
-	if len(waiting) == 0 {
+	b, ok := pipeline.NextReplan(waiting)
+	if !ok {
 		return
 	}
-	b := pipeline.NextReplan(waiting)
 	ws, err := d.preparePlanningWS(ctx, r)
 	if err != nil {
 		d.logf("%s %s: replan: %v", r.Name, b.ID, err)
