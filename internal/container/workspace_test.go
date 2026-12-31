@@ -1,9 +1,120 @@
 package container
 
 import (
+	"bytes"
+	"os"
+	"os/exec"
+	"path/filepath"
 	"strings"
 	"testing"
 )
+
+// cloneScript clones a mirror whose HEAD names the repo's default branch onto
+// that default branch, another branch the mirror has, or a new branch starting
+// at the base branch, checking out its files with a clean status.
+func TestCloneScript(t *testing.T) {
+	needTools(t, "sh", "git", "rm", "mv")
+	t.Setenv("GIT_CONFIG_GLOBAL", os.DevNull)
+	t.Setenv("GIT_CONFIG_NOSYSTEM", "1")
+
+	tmp := t.TempDir()
+	src := filepath.Join(tmp, "src")
+	mirror := filepath.Join(tmp, "mirror.git")
+
+	if err := os.MkdirAll(src, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	gitIn(t, src, "init", "-q", "-b", "main")
+	if err := os.WriteFile(filepath.Join(src, "a.txt"), []byte("main\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	gitIn(t, src, "add", "a.txt")
+	gitIn(t, src, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "-m", "main")
+	mainSHA := gitIn(t, src, "rev-parse", "HEAD")
+
+	gitIn(t, src, "checkout", "-q", "-b", "feature")
+	if err := os.WriteFile(filepath.Join(src, "b.txt"), []byte("feature\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	gitIn(t, src, "add", "b.txt")
+	gitIn(t, src, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "-m", "feature")
+	featureSHA := gitIn(t, src, "rev-parse", "HEAD")
+
+	gitIn(t, tmp, "init", "-q", "--bare", "-b", "main", mirror)
+	gitIn(t, mirror, "fetch", "-q", src, "+refs/heads/*:refs/heads/*")
+	if head := gitIn(t, mirror, "symbolic-ref", "HEAD"); head != "refs/heads/main" {
+		t.Fatalf("mirror HEAD = %q, want refs/heads/main", head)
+	}
+
+	script := strings.NewReplacer(WorkDir, `"$3"`, MirrorDir, `"$4"`).Replace(cloneScript)
+	for _, tc := range []struct {
+		name      string
+		branch    string
+		base      string
+		wantSHA   string
+		wantFiles map[string]string
+		noFile    string
+	}{
+		{
+			name:      "default branch",
+			branch:    "main",
+			base:      "main",
+			wantSHA:   mainSHA,
+			wantFiles: map[string]string{"a.txt": "main\n"},
+			noFile:    "b.txt",
+		},
+		{
+			name:      "existing branch",
+			branch:    "feature",
+			base:      "main",
+			wantSHA:   featureSHA,
+			wantFiles: map[string]string{"a.txt": "main\n", "b.txt": "feature\n"},
+		},
+		{
+			name:      "new branch",
+			branch:    "bead/new",
+			base:      "main",
+			wantSHA:   mainSHA,
+			wantFiles: map[string]string{"a.txt": "main\n"},
+			noFile:    "b.txt",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			work := t.TempDir()
+			var stdout, stderr bytes.Buffer
+			cmd := exec.Command("sh", "-c", script, "sh", tc.branch, tc.base, work, mirror)
+			cmd.Stdout = &stdout
+			cmd.Stderr = &stderr
+			if err := cmd.Run(); err != nil {
+				t.Fatalf("cloneScript: %v\nstdout: %s\nstderr: %s", err, stdout.String(), stderr.String())
+			}
+			made, err := ParseClone(stdout.Bytes())
+			if err != nil || !made {
+				t.Fatalf("ParseClone(%q) = %v, %v; want true, nil", stdout.String(), made, err)
+			}
+			repo := filepath.Join(work, "repo")
+			if got := gitIn(t, repo, "branch", "--show-current"); got != tc.branch {
+				t.Errorf("branch = %q, want %q", got, tc.branch)
+			}
+			if got := gitIn(t, repo, "rev-parse", "HEAD"); got != tc.wantSHA {
+				t.Errorf("HEAD = %q, want %q", got, tc.wantSHA)
+			}
+			for name, want := range tc.wantFiles {
+				if b, err := os.ReadFile(filepath.Join(repo, name)); err != nil || string(b) != want {
+					t.Errorf("%s = %q (%v), want %q", name, b, err, want)
+				}
+			}
+			if tc.noFile != "" {
+				if _, err := os.Stat(filepath.Join(repo, tc.noFile)); !os.IsNotExist(err) {
+					t.Errorf("%s unexpectedly present: %v", tc.noFile, err)
+				}
+			}
+			if st := gitIn(t, repo, "status", "--porcelain"); st != "" {
+				t.Errorf("git status not clean:\n%s", st)
+			}
+		})
+	}
+}
 
 func TestNoCommits(t *testing.T) {
 	sha := strings.Repeat("ab", 20)
