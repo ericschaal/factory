@@ -110,15 +110,15 @@ func TestPlanningRestartsWithBriefAfterLosingSession(t *testing.T) {
 	for _, tc := range []struct {
 		name    string
 		results []agentrun.Result
-		end     planningEnd
+		end     pipeline.PlanningEnd
 	}{
-		{"no session", []agentrun.Result{{}, {Structured: []byte("{}")}}, planningApplied},
-		{"no session twice", []agentrun.Result{{}, {}}, planningRejected},
+		{"no session", []agentrun.Result{{}, {Structured: []byte("{}")}}, pipeline.PlanningApplied},
+		{"no session twice", []agentrun.Result{{}, {}}, pipeline.PlanningRejected},
 		{"lost repair", []agentrun.Result{
 			{SessionID: "original"},
 			{Err: agentrun.ErrSessionNotFound, SessionID: "original", Structured: []byte("stale")},
 			{Structured: []byte("{}")},
-		}, planningApplied},
+		}, pipeline.PlanningApplied},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			var specs []agent.Spec
@@ -157,8 +157,8 @@ func TestPlanningRepairStartFailureKeepsUsage(t *testing.T) {
 	}}
 	d := New(&config.Global{}, nil, map[string]agent.Backend{"codex": be}, nil, nil)
 	res, end, err := d.planningTurns(t.Context(), "codex:model", agent.Spec{}, nil)
-	if end != planningStartErr || err == nil || res.Usage.Input != 30 || res.ByModel["actual"].Input != 30 {
-		t.Fatalf("end %d, result %+v, error %v", end, res, err)
+	if end != pipeline.PlanningStartErr || err == nil || res.Usage.Input != 30 || res.ByModel["actual"].Input != 30 {
+		t.Fatalf("end %v, result %+v, error %v", end, res, err)
 	}
 }
 
@@ -172,7 +172,7 @@ func TestPlanningTurns(t *testing.T) {
 		model     string
 		results   []agentrun.Result
 		accept    func(turn int, raw []byte, session string) (bool, error)
-		wantEnd   planningEnd
+		wantEnd   pipeline.PlanningEnd
 		wantTurns int
 		wantErr   string
 	}{
@@ -181,7 +181,7 @@ func TestPlanningTurns(t *testing.T) {
 			model:     "claude:sonnet",
 			results:   []agentrun.Result{{Structured: rawOK}},
 			accept:    func(int, []byte, string) (bool, error) { return true, nil },
-			wantEnd:   planningApplied,
+			wantEnd:   pipeline.PlanningApplied,
 			wantTurns: 1,
 		},
 		{
@@ -197,7 +197,7 @@ func TestPlanningTurns(t *testing.T) {
 				}
 				return true, nil
 			},
-			wantEnd:   planningApplied,
+			wantEnd:   pipeline.PlanningApplied,
 			wantTurns: 2,
 		},
 		{
@@ -208,7 +208,7 @@ func TestPlanningTurns(t *testing.T) {
 				{Structured: rawOK},
 			},
 			accept:    func(int, []byte, string) (bool, error) { return true, nil },
-			wantEnd:   planningApplied,
+			wantEnd:   pipeline.PlanningApplied,
 			wantTurns: 2,
 		},
 		{
@@ -216,7 +216,7 @@ func TestPlanningTurns(t *testing.T) {
 			model:     "claude:sonnet",
 			results:   []agentrun.Result{{Structured: rawBad}},
 			accept:    func(int, []byte, string) (bool, error) { return false, errors.New("still invalid") },
-			wantEnd:   planningRejected,
+			wantEnd:   pipeline.PlanningRejected,
 			wantTurns: pipeline.MaxRepairs + 1,
 			wantErr:   "still invalid",
 		},
@@ -225,26 +225,26 @@ func TestPlanningTurns(t *testing.T) {
 			model:   "claude:sonnet",
 			results: []agentrun.Result{{Structured: rawOK}},
 			accept:  func(int, []byte, string) (bool, error) { return true, errors.New("filing failed") },
-			wantEnd: planningApplyErr, wantTurns: 1, wantErr: "filing failed",
+			wantEnd: pipeline.PlanningApplyErr, wantTurns: 1, wantErr: "filing failed",
 		},
 		{
 			name:    "killed stops immediately",
 			model:   "claude:sonnet",
 			results: []agentrun.Result{{Killed: true, Structured: rawOK}},
 			accept:  func(int, []byte, string) (bool, error) { return false, errors.New("unexpected") },
-			wantEnd: planningKilled, wantTurns: 1,
+			wantEnd: pipeline.PlanningKilled, wantTurns: 1,
 		},
 		{
 			name:    "usage limit stops immediately",
 			model:   "claude:sonnet",
 			results: []agentrun.Result{{Err: limitErr}},
 			accept:  func(int, []byte, string) (bool, error) { return false, errors.New("unexpected") },
-			wantEnd: planningLimit, wantTurns: 1,
+			wantEnd: pipeline.PlanningLimit, wantTurns: 1,
 		},
 		{
 			name:      "unknown backend fails to start",
 			model:     "unknown:model",
-			wantEnd:   planningStartErr,
+			wantEnd:   pipeline.PlanningStartErr,
 			wantTurns: 0,
 			wantErr:   "no agent backend",
 		},
@@ -297,7 +297,7 @@ func TestPlanningTurns(t *testing.T) {
 					t.Errorf("repair turn prompt = %q, want repair prompt", be.specs[1].Prompt)
 				}
 			}
-			if tc.wantEnd == planningLimit {
+			if tc.wantEnd == pipeline.PlanningLimit {
 				var got *agentrun.LimitError
 				if !errors.As(res.Err, &got) {
 					t.Errorf("res.Err = %v, want *agentrun.LimitError", res.Err)
@@ -339,7 +339,7 @@ func TestStartAndStopPlanning(t *testing.T) {
 	}}
 	d := New(&config.Global{Cap: 1, RepoCap: 1}, []*Repo{r}, map[string]agent.Backend{"claude": be}, nil, nil)
 
-	var gotEnd planningEnd
+	var gotEnd pipeline.PlanningEnd
 	d.startPlanning(t.Context(), r, func(ctx context.Context) {
 		_, gotEnd, _ = d.planningTurns(ctx, "claude:sonnet", agent.Spec{Skill: "refine-backlog"}, func([]byte, string) (bool, error) {
 			return true, nil
@@ -352,8 +352,8 @@ func TestStartAndStopPlanning(t *testing.T) {
 	if err := d.stopPlanning(t.Context()); err != nil {
 		t.Fatal(err)
 	}
-	if gotEnd != planningKilled {
-		t.Errorf("end = %v, want planningKilled", gotEnd)
+	if gotEnd != pipeline.PlanningKilled {
+		t.Errorf("end = %v, want %v", gotEnd, pipeline.PlanningKilled)
 	}
 	if d.planningCount(r) != 0 || d.planningCount(nil) != 0 {
 		t.Errorf("planningCount after stop: repo=%d all=%d, want 0", d.planningCount(r), d.planningCount(nil))
@@ -504,7 +504,7 @@ func TestStopPlanningDuringStart(t *testing.T) {
 		return run, nil
 	}}
 	d := New(&config.Global{Cap: 1, RepoCap: 1}, []*Repo{r}, map[string]agent.Backend{"claude": backend}, nil, nil)
-	var end planningEnd
+	var end pipeline.PlanningEnd
 	d.startPlanning(t.Context(), r, func(ctx context.Context) {
 		_, end, _ = d.planningTurns(ctx, "claude:sonnet", agent.Spec{}, nil)
 	})
@@ -514,7 +514,7 @@ func TestStopPlanningDuringStart(t *testing.T) {
 	if err := d.stopPlanning(ctx); err != nil {
 		t.Fatal(err)
 	}
-	if end != planningKilled || run.kills.Load() != 1 || d.planningCount(r) != 0 {
+	if end != pipeline.PlanningKilled || run.kills.Load() != 1 || d.planningCount(r) != 0 {
 		t.Fatalf("end=%v, kills=%d, rounds=%d; want stopped and cleaned up", end, run.kills.Load(), d.planningCount(r))
 	}
 }

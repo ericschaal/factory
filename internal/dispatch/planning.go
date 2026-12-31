@@ -1,9 +1,7 @@
 package dispatch
 
 import (
-	"cmp"
 	"context"
-	"errors"
 	"time"
 
 	"github.com/ericschaal/factory/internal/agent"
@@ -101,83 +99,51 @@ func (d *Dispatcher) preparePlanningWS(ctx context.Context, r *Repo) (string, er
 	return ws, nil
 }
 
-// planningEnd classifies how planningTurns finished.
-type planningEnd int
-
-const (
-	planningApplied  planningEnd = iota // accept returned done=true, err=nil
-	planningLimit                       // hit a usage limit (res.Err holds *agentrun.LimitError)
-	planningStartErr                    // d.start failed
-	planningApplyErr                    // accept returned done=true, err!=nil
-	planningKilled                      // killed by timeout or shutdown
-	planningRejected                    // no usable result
-)
-
-// planningTurns can retry from the original brief once while no writes
-// have been attempted. accept returns done as soon as validation passes,
-// even if applying the result failed.
+// planningTurns runs a round's turns until pipeline ends it. accept returns
+// done as soon as validation passes, even if applying the result failed.
 func (d *Dispatcher) planningTurns(ctx context.Context, model string, spec agent.Spec,
-	accept func(raw []byte, session string) (done bool, err error)) (agentrun.Result, planningEnd, error) {
+	accept func(raw []byte, session string) (done bool, err error)) (agentrun.Result, pipeline.PlanningEnd, error) {
 	brief, restarted := spec, false
 	var last agentrun.Result
-	for turn := 0; ; turn++ {
-		res, err := d.planningTurn(ctx, model, spec)
+	for repairs := 0; ; repairs++ {
+		turn := d.planningTurn(ctx, model, spec)
+		res := turn.Result
 		// A repair that never started did not get to re-read the shared log.
-		if err != nil && res.Usage == (agentrun.Usage{}) {
+		if (turn.StartErr != nil || turn.CtxErr != nil) && res.Usage == (agentrun.Usage{}) {
 			res.Usage, res.ByModel, res.Model = last.Usage, last.ByModel, last.Model
 		}
-		if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
-			return res, planningKilled, nil
+		end, usable, err := pipeline.AfterPlanningTurn(turn)
+		if end != "" {
+			return res, end, err
 		}
-		if err != nil {
-			return res, planningStartErr, err
-		}
-		var limit *agentrun.LimitError
-		if errors.As(res.Err, &limit) {
-			return res, planningLimit, res.Err
-		}
-		if errors.Is(res.Err, agentrun.ErrLogRead) || errors.Is(res.Err, agentrun.ErrCleanup) {
-			return res, planningRejected, res.Err
-		}
-		if res.Killed {
-			return res, planningKilled, nil
-		}
-		err = cmp.Or(res.Err, pipeline.ErrNoResult)
-		if res.Structured != nil && !errors.Is(res.Err, agentrun.ErrSessionNotFound) {
-			var done bool
+		var done bool
+		if usable {
 			done, err = accept(res.Structured, res.SessionID)
-			if done {
-				if err != nil {
-					return res, planningApplyErr, err
-				}
-				return res, planningApplied, nil
-			}
 		}
-		repair := pipeline.NextRepair(res.SessionID, turn, err)
+		end, repair := pipeline.AfterPlanningAccept(pipeline.PlanningAccept{
+			Done: done, Err: err, Session: res.SessionID, Repairs: repairs, Restarted: restarted,
+		})
+		if end != "" {
+			return res, end, err
+		}
 		last = res
-		switch {
-		case repair.Prompt != "":
-			spec.Resume, spec.SessionID, spec.Skill, spec.Prompt = true, res.SessionID, "", repair.Prompt
-		case repair.Fresh && !restarted:
+		if repair.Fresh {
 			spec, restarted = brief, true
-		default:
-			return res, planningRejected, err
+		} else {
+			spec.Resume, spec.SessionID, spec.Skill, spec.Prompt = true, res.SessionID, "", repair.Prompt
 		}
 	}
 }
 
-func (d *Dispatcher) planningTurn(ctx context.Context, model string, spec agent.Spec) (agentrun.Result, error) {
+func (d *Dispatcher) planningTurn(ctx context.Context, model string, spec agent.Spec) pipeline.PlanningTurn {
 	ctx, cancel := context.WithTimeout(ctx, d.Timeout)
 	defer cancel()
 	if err := ctx.Err(); err != nil {
-		return agentrun.Result{}, err
+		return pipeline.PlanningTurn{CtxErr: err}
 	}
 	run, err := d.start(ctx, model, spec)
 	if err != nil {
-		if ctx.Err() != nil {
-			return agentrun.Result{}, ctx.Err()
-		}
-		return agentrun.Result{}, err
+		return pipeline.PlanningTurn{StartErr: err, CtxErr: ctx.Err()}
 	}
 	killed := make(chan struct{})
 	stop := context.AfterFunc(ctx, func() {
@@ -188,5 +154,5 @@ func (d *Dispatcher) planningTurn(ctx context.Context, model string, spec agent.
 	if !stop() {
 		<-killed
 	}
-	return res, ctx.Err()
+	return pipeline.PlanningTurn{Result: res, CtxErr: ctx.Err()}
 }
