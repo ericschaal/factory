@@ -111,7 +111,8 @@ jobs:
             gotestsum tool slowest --num 15 --jsonfile "$events" || true
             # Keep grouped failures in the job tail the dispatcher receives.
             gotestsum --format none --hide-summary=skipped --raw-command -- cat "$events" || true
-            grep -E '^[[:space:]]*--- FAIL:|^(panic|fatal error):' "$RUNNER_TEMP/test.log" || true
+            grep -m 30 -E '^[[:space:]]*--- FAIL:' "$RUNNER_TEMP/test.log" || true
+            grep -m 20 -E '^(panic|fatal error):' "$RUNNER_TEMP/test.log" || true
             exit "$status"
           fi
           ! grep -- 'bd not installed' "$RUNNER_TEMP/test.log"
