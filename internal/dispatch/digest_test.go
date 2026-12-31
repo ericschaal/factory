@@ -421,3 +421,146 @@ func TestDigestRetryAfterPartialWrite(t *testing.T) {
 		t.Fatalf("after publication: helper calls %v, notices %v", be.models, n.messages())
 	}
 }
+
+type emptyDigestStore struct{ beadStore }
+
+func (emptyDigestStore) List(context.Context, string, string) ([]beads.Bead, error) { return nil, nil }
+
+type blockingDigestBackend struct {
+	digestAskBackend
+	started chan struct{}
+	release chan struct{}
+}
+
+func (b *blockingDigestBackend) Ask(ctx context.Context, q agent.Query) (string, error) {
+	if b.started != nil {
+		close(b.started)
+		<-b.release
+	}
+	return b.digestAskBackend.Ask(ctx, q)
+}
+
+func TestMaybeDigestScheduling(t *testing.T) {
+	start := time.Date(2026, 12, 4, 18, 0, 0, 0, time.Local)
+	setup := func(t *testing.T, digestAt string, be agent.Backend) (*Dispatcher, *Repo, string) {
+		t.Helper()
+		dir := t.TempDir()
+		r := testRepo(&Repo{
+			Name: "demo",
+			Path: dir,
+			BD:   emptyDigestStore{},
+			Log:  events.Open(dir, "demo"),
+		}, defaultRepo())
+		var out bytes.Buffer
+		d := New(&config.Global{DigestAt: digestAt}, []*Repo{r}, map[string]agent.Backend{"claude": be}, &fakeNotifier{}, &out)
+		d.Control = config.ControlFile(filepath.Join(t.TempDir(), "state.json"))
+		return d, r, dir
+	}
+
+	t.Run("disabled and before scheduled time", func(t *testing.T) {
+		be := &digestAskBackend{answer: "## Shipped\nNone.\n\n## In flight\nNone."}
+		d, r, _ := setup(t, "", be)
+		d.SetNow(func() time.Time { return start })
+		synctest.Test(t, func(t *testing.T) {
+			d.maybeDigest(t.Context())
+			synctest.Wait()
+		})
+		if len(be.models) != 0 || !d.digestAt[r.Name].IsZero() {
+			t.Fatalf("disabled: models=%v digestAt=%v", be.models, d.digestAt[r.Name])
+		}
+
+		d, r, _ = setup(t, "18:00", be)
+		d.SetNow(func() time.Time { return start.Add(-time.Second) })
+		synctest.Test(t, func(t *testing.T) {
+			d.maybeDigest(t.Context())
+			synctest.Wait()
+		})
+		if len(be.models) != 0 || !d.digestAt[r.Name].IsZero() {
+			t.Fatalf("before scheduled time: models=%v digestAt=%v", be.models, d.digestAt[r.Name])
+		}
+	})
+
+	t.Run("existing file suppresses attempt", func(t *testing.T) {
+		be := &digestAskBackend{answer: "## Shipped\nNone.\n\n## In flight\nNone."}
+		d, r, _ := setup(t, "18:00", be)
+		d.SetNow(func() time.Time { return start })
+		path := DigestPath(r, start)
+		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, []byte("# existing\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		synctest.Test(t, func(t *testing.T) {
+			d.maybeDigest(t.Context())
+			synctest.Wait()
+		})
+		if len(be.models) != 0 || !d.digestAt[r.Name].IsZero() {
+			t.Fatalf("existing file: models=%v digestAt=%v", be.models, d.digestAt[r.Name])
+		}
+	})
+
+	t.Run("records attempt before write starts", func(t *testing.T) {
+		be := &blockingDigestBackend{
+			digestAskBackend: digestAskBackend{answer: "## Shipped\nNone.\n\n## In flight\nNone."},
+			started:          make(chan struct{}),
+			release:          make(chan struct{}),
+		}
+		d, r, _ := setup(t, "18:00", be)
+		d.SetNow(func() time.Time { return start })
+		synctest.Test(t, func(t *testing.T) {
+			d.maybeDigest(t.Context())
+			if !d.digestAt[r.Name].Equal(start) {
+				t.Errorf("digestAt immediately after maybeDigest = %v, want %v", d.digestAt[r.Name], start)
+			}
+			<-be.started
+			if _, err := os.Stat(DigestPath(r, start)); !os.IsNotExist(err) {
+				t.Errorf("digest file stat while Ask blocked = %v, want not-exist", err)
+			}
+			close(be.release)
+			synctest.Wait()
+		})
+		if _, err := os.Stat(DigestPath(r, start)); err != nil {
+			t.Fatalf("digest file after write: %v", err)
+		}
+	})
+
+	t.Run("stat error retains scheduling behavior", func(t *testing.T) {
+		be := &digestAskBackend{answer: "## Shipped\nNone.\n\n## In flight\nNone."}
+		d, r, dir := setup(t, "18:00", be)
+		// Put a regular file at .factory so os.Stat(DigestPath) returns ENOTDIR (not ENOENT).
+		if err := os.WriteFile(filepath.Join(dir, ".factory"), []byte("not a dir"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := os.Stat(DigestPath(r, start)); err == nil || os.IsNotExist(err) {
+			t.Fatalf("expected non-ENOENT stat error, got %v", err)
+		}
+		d.SetNow(func() time.Time { return start })
+		synctest.Test(t, func(t *testing.T) {
+			d.maybeDigest(t.Context())
+			synctest.Wait()
+		})
+		if !d.digestAt[r.Name].Equal(start) {
+			t.Fatalf("digestAt after stat error = %v, want %v", d.digestAt[r.Name], start)
+		}
+		// A second tick before DigestRetry is still suppressed by the recorded attempt.
+		d.SetNow(func() time.Time { return start.Add(pipeline.DigestRetry - time.Second) })
+		synctest.Test(t, func(t *testing.T) {
+			d.maybeDigest(t.Context())
+			synctest.Wait()
+		})
+		if !d.digestAt[r.Name].Equal(start) {
+			t.Fatalf("digestAt changed before retry interval: %v", d.digestAt[r.Name])
+		}
+		// At DigestRetry, the next attempt is scheduled again.
+		retryAt := start.Add(pipeline.DigestRetry)
+		d.SetNow(func() time.Time { return retryAt })
+		synctest.Test(t, func(t *testing.T) {
+			d.maybeDigest(t.Context())
+			synctest.Wait()
+		})
+		if !d.digestAt[r.Name].Equal(retryAt) {
+			t.Fatalf("digestAt at retry interval = %v, want %v", d.digestAt[r.Name], retryAt)
+		}
+	})
+}
