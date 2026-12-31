@@ -32,7 +32,7 @@ func (d *Dispatcher) closeDoneEpics(ctx context.Context, r *Repo, open []beads.B
 			d.logf("%s %s: close epic: %v", r.Name, e.ID, err)
 			continue
 		}
-		_ = r.Log.Add(events.Event{Bead: e.ID, Title: e.Title, Event: events.BeadClosed, Detail: "epic complete"})
+		d.recordBeadEvent(r, events.Event{Bead: e.ID, Title: e.Title, Event: events.BeadClosed, Detail: "epic complete"})
 	}
 }
 
