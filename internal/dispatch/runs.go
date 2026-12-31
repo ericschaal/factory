@@ -208,7 +208,9 @@ func (d *Dispatcher) recover(ctx context.Context, r *Repo, inProgress []beads.Be
 		// apply it rather than throw the work away. Its provider's backend
 		// reads the log. A lost run keeps what it used and its session, so the
 		// next run can resume it; its job cleans up after it either way.
-		if j, model := loadJob(r, b.Assignee); j != nil {
+		if j, model, err := loadJob(r, b.Assignee); err != nil {
+			d.logf("%s %s: cannot load saved job for run %s: %v", r.Name, b.ID, b.Assignee, err)
+		} else if j != nil {
 			lr.job = j
 			lr.start = pipeline.Start{Skill: j.skill(), Mode: j.mode(), Model: model}
 			provider, _ := agentrun.Split(model)
