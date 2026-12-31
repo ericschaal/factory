@@ -1,14 +1,19 @@
 package dispatch
 
 import (
+	"context"
 	"errors"
 	"fmt"
+	"os"
+	"path/filepath"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
 	"github.com/ericschaal/factory/internal/beads"
 	"github.com/ericschaal/factory/internal/beads/beadtype"
+	"github.com/ericschaal/factory/internal/config"
 	"github.com/ericschaal/factory/internal/contract"
 	"github.com/ericschaal/factory/internal/events"
 	"github.com/ericschaal/factory/internal/pipeline"
@@ -392,5 +397,100 @@ func TestE2EParkRacesRefinement(t *testing.T) {
 	h.tick()
 	if b := h.show(id); b.Stage() != "" || len(beadtype.Unapproved(b.Labels)) != 1 {
 		t.Errorf("shaped again: %v; want its risk waiting for Approve", b.Labels)
+	}
+}
+
+// refusedStore holds one bead, whose lookup fails with showErr when set, and
+// counts the writes to it.
+type refusedStore struct {
+	beadStore
+	bead    beads.Bead
+	showErr error
+	updates int
+}
+
+func (s *refusedStore) Show(context.Context, string) (*beads.Bead, error) {
+	if s.showErr != nil {
+		return nil, s.showErr
+	}
+	b := s.bead
+	return &b, nil
+}
+
+func (s *refusedStore) Update(context.Context, string, string, beads.Update) error {
+	s.updates++
+	return nil
+}
+
+func (*refusedStore) KVGet(context.Context, string) (string, bool, error) { return "", false, nil }
+func (*refusedStore) KVSet(context.Context, string, string) error         { return nil }
+
+// A refusal is reported once a day while the event log remembers it, and on
+// every tick, with the write error, while the log cannot be written.
+func TestAutoQueueReportsRefusal(t *testing.T) {
+	t.Parallel()
+	short := beads.Bead{ID: "b-1", Type: "task", Status: beads.StatusOpen, AcceptanceCriteria: "- [ ] ok",
+		Design: "x.go.", Labels: []string{beads.Ready, pipeline.Refined, "size:s"}}
+	for _, refusal := range []struct {
+		name    string
+		showErr error
+		reason  string
+	}{
+		{"below the bar", nil, "its design names nothing out of scope"},
+		{"lookup failed", errors.New("bd show timed out"), "bd show timed out"},
+	} {
+		for _, writable := range []bool{true, false} {
+			t.Run(fmt.Sprintf("%s, writable log %t", refusal.name, writable), func(t *testing.T) {
+				t.Parallel()
+				r := NewRepo(filepath.Join(t.TempDir(), "demo"), nil)
+				eventLog := events.Path(r.Path)
+				if !writable {
+					if err := os.MkdirAll(eventLog, 0o755); err != nil {
+						t.Fatal(err)
+					}
+				}
+				store := &refusedStore{bead: short, showErr: refusal.showErr}
+				r.BD = store
+				var out strings.Builder
+				d := New(&config.Global{Cap: 1, RepoCap: 1}, []*Repo{r}, nil, &fakeNotifier{}, &out)
+				now := time.Date(2026, 1, 2, 12, 0, 0, 0, time.UTC)
+				d.SetNow(func() time.Time { return now })
+
+				const ticks = 2
+				for range ticks {
+					d.autoQueue(t.Context(), r, []beads.Bead{short})
+				}
+
+				if store.updates != 0 {
+					t.Errorf("%d writes to the refused bead, want it left out of the queue", store.updates)
+				}
+				lines := strings.Split(strings.TrimSpace(out.String()), "\n")
+				wantLines, want := 1, []string{"demo b-1", refusal.reason}
+				if !writable {
+					wantLines = ticks
+					want = append(want, events.QueueRefused, eventLog, syscall.EISDIR.Error())
+				}
+				if len(lines) != wantLines {
+					t.Errorf("%d messages, want %d: %q", len(lines), wantLines, lines)
+				}
+				for _, line := range lines {
+					for _, w := range want {
+						if !strings.Contains(line, w) {
+							t.Errorf("message %q missing %q", line, w)
+						}
+					}
+				}
+				if !writable {
+					return
+				}
+				evs, err := r.Log.Read()
+				if err != nil {
+					t.Fatal(err)
+				}
+				if len(evs) != 1 || evs[0].Bead != short.ID || evs[0].Event != events.QueueRefused || !strings.Contains(evs[0].Detail, refusal.reason) {
+					t.Errorf("events %+v, want one refusal of %s", evs, short.ID)
+				}
+			})
+		}
 	}
 }
