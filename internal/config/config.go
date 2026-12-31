@@ -228,6 +228,9 @@ func ReadGlobal(p string) (*Global, error) {
 	if g.RepoCap < 1 {
 		g.RepoCap = 1
 	}
+	if _, _, err := parseDigestAt(g.DigestAt); err != nil {
+		return nil, fmt.Errorf("%s: %w", p, err)
+	}
 	if err := validateRepoPaths(g.Repos); err != nil {
 		return nil, fmt.Errorf("%s: %w", p, err)
 	}
@@ -280,14 +283,24 @@ func decodeFile(path string, v any) error {
 	return nil
 }
 
+// parseDigestAt parses a digest_at value in HH:MM form. An empty or blank
+// value turns the digest off (ok is false, err is nil).
+func parseDigestAt(raw string) (time.Time, bool, error) {
+	s := strings.TrimSpace(raw)
+	if s == "" {
+		return time.Time{}, false, nil
+	}
+	t, err := time.Parse("15:04", s)
+	if err != nil {
+		return time.Time{}, false, fmt.Errorf("digest_at: %q must be HH:MM", raw)
+	}
+	return t, true, nil
+}
+
 // DigestTime parses digest_at for the given day in local time.
 func (g *Global) DigestTime(day time.Time) (time.Time, bool) {
-	s := strings.TrimSpace(g.DigestAt)
-	if s == "" {
-		return time.Time{}, false
-	}
-	t, err := time.ParseInLocation("15:04", s, day.Location())
-	if err != nil {
+	t, ok, err := parseDigestAt(g.DigestAt)
+	if err != nil || !ok {
 		return time.Time{}, false
 	}
 	return time.Date(day.Year(), day.Month(), day.Day(), t.Hour(), t.Minute(), 0, 0, day.Location()), true
