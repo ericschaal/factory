@@ -24,7 +24,7 @@ func setAside(ctx context.Context, r *Repo, b *beads.Bead, s pipeline.State, why
 	} else if err != nil {
 		return "", err
 	}
-	_ = r.BD.Comment(ctx, b.ID, "", why)
+	r.leadComment(ctx, b.ID, why)
 	_ = r.Log.Add(events.Event{Bead: b.ID, Title: b.Title, Event: events.BeadParked, Detail: pipeline.OneLine(why, 120)})
 	return b.ID + " is set for later: nothing works on it until you queue it or send it to the planner.", nil
 }

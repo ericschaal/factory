@@ -135,3 +135,23 @@ func TestLastRefineNextFails(t *testing.T) {
 		})
 	}
 }
+
+func TestSlotTurnSettle(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		proposed SlotTurn
+		freeSlot bool
+		want     SlotTurn
+	}{
+		{"builds filled capacity", TurnBuild, false, TurnBuild},
+		{"a slot remains after build attempts", TurnBuild, true, ""},
+		{"refinement displaced a build", TurnRefine, true, TurnRefine},
+		{"uncontested", "", false, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := tc.proposed.Settle(tc.freeSlot); got != tc.want {
+				t.Errorf("settled turn = %q, want %q", got, tc.want)
+			}
+		})
+	}
+}
