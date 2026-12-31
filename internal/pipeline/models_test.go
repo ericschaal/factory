@@ -87,6 +87,35 @@ func TestImplementModel(t *testing.T) {
 	}
 }
 
+func TestStoppedModel(t *testing.T) {
+	const model = "claude:a"
+	stopped := &Stopped{Model: "  claude:a\t", Session: "s-1"}
+	noSession := &Stopped{Model: "  claude:a\t"}
+	for _, tc := range []struct {
+		name         string
+		newWorkspace bool
+		stopped      *Stopped
+		session      string
+		want         string
+	}{
+		{"fresh session", false, stopped, "", model},
+		{"different resumed session", false, stopped, "s-2", model},
+		{"both session IDs empty", false, noSession, "", model},
+		{"only stopped session ID empty", false, noSession, "s-2", model},
+		{"new workspace", true, stopped, "", ""},
+		{"resuming stopped session", false, stopped, "s-1", ""},
+		{"no stopped run", false, nil, "", ""},
+		{"empty model", false, &Stopped{Session: "s-1"}, "", ""},
+		{"whitespace model", false, &Stopped{Model: " \t\n"}, "", ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := StoppedModel(tc.newWorkspace, tc.stopped, tc.session); got != tc.want {
+				t.Errorf("StoppedModel = %q, want %q", got, tc.want)
+			}
+		})
+	}
+}
+
 func TestCanHandUp(t *testing.T) {
 	two := policy().Models
 	two.Implement, two.ImplementAdvanced = config.ModelList{"claude:claude-sonnet-5-5"}, config.ModelList{"claude:claude-opus-5-5"}
