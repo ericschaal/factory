@@ -25,6 +25,20 @@ type Exit struct {
 	Infra bool
 }
 
+// RecoveryExit accepts a zero result when the saved run could not be read.
+func RecoveryExit(res agentrun.Result, stopped bool) Exit {
+	return Exit{Result: res, Lost: stopped || res.Killed || res.Structured == nil}
+}
+
+// ShutdownExit accounts for a run that may have finished before Kill took effect.
+func ShutdownExit(res agentrun.Result, timedOut bool) Exit {
+	return Exit{
+		Result:   res,
+		TimedOut: timedOut && res.Killed,
+		Lost:     res.Killed && !timedOut,
+	}
+}
+
 // Outcomes of a finished process.
 const (
 	CheckResult  = "check-result"  // check the job contract before moving the bead
