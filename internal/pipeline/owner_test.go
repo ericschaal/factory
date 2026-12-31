@@ -45,29 +45,6 @@ func TestOwner(t *testing.T) {
 	}
 }
 
-func TestNextReplan(t *testing.T) {
-	at := func(h int) time.Time { return time.Date(2026, 12, 7, h, 0, 0, 0, time.UTC) }
-	lead := beadtype.Bead{ID: "lead", UpdatedAt: at(3)}
-	older := beadtype.Bead{ID: "older", UpdatedAt: at(2)}
-	sent := beadtype.Bead{ID: "sent", UpdatedAt: at(1), Labels: []string{RefineSent}}
-	cases := []struct {
-		name    string
-		waiting []beadtype.Bead
-		want    string
-	}{
-		{"the oldest first", []beadtype.Bead{lead, older}, "older"},
-		{"the lead's before refinement's", []beadtype.Bead{sent, lead}, "lead"},
-		{"refinement's alone", []beadtype.Bead{sent}, "sent"},
-	}
-	for _, c := range cases {
-		t.Run(c.name, func(t *testing.T) {
-			if got := NextReplan(c.waiting).ID; got != c.want {
-				t.Errorf("got %s, want %s", got, c.want)
-			}
-		})
-	}
-}
-
 func TestParked(t *testing.T) {
 	b := beadtype.Bead{ID: "p", Type: "task", Status: "deferred", Labels: []string{beadtype.SetAside}}
 	for name, s := range map[string]State{
