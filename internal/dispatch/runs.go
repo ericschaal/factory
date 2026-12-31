@@ -52,6 +52,12 @@ func (lr *liveRun) event() events.Event {
 		Link: logPath(lr.repo, lr.id), Usage: lr.spent(), Pricing: lr.pricing}
 }
 
+func (d *Dispatcher) recordRunEvent(r *Repo, ev events.Event) {
+	if err := r.Log.Add(ev); err != nil {
+		d.logf("%s %s: run %s: record %s: %v", r.Name, ev.Bead, ev.Run, ev.Event, err)
+	}
+}
+
 func runsDir(r *Repo) string            { return filepath.Join(r.Path, ".factory", "runs") }
 func logPath(r *Repo, id string) string { return filepath.Join(runsDir(r), id+".log") }
 func pidPath(r *Repo, id string) string { return filepath.Join(runsDir(r), id+".pid") }
@@ -249,7 +255,7 @@ func (d *Dispatcher) startRun(ctx context.Context, r *Repo, b *beads.Bead, s pip
 	// model's latest start and the next pick rotates past it.
 	ev := lr.event()
 	ev.Event, ev.Detail = events.RunStarted, fmt.Sprintf("%s %s", s.Skill, s.Mode)
-	_ = r.Log.Add(ev)
+	d.recordRunEvent(r, ev)
 	if err := d.launch(ctx, lr, st); err != nil {
 		d.launchFailed(ctx, lr, st, "the dispatcher could not start the run", err)
 		return
