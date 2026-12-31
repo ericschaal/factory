@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -276,5 +277,58 @@ func TestInterruptedRunSessionAndLimitPause(t *testing.T) {
 				t.Errorf("claude pause until = %v, want %v", c.Limits["claude"].Until, reset)
 			}
 		})
+	}
+}
+
+func TestRunEventFailureStillSettlesRun(t *testing.T) {
+	t.Parallel()
+	r := NewRepo(filepath.Join(t.TempDir(), "demo"), nil)
+	if err := os.MkdirAll(events.Path(r.Path), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	b := &beads.Bead{ID: "b-1", Status: beads.StatusInProgress, Assignee: "factory-test", Labels: []string{beads.StageReview}}
+	r.BD = completionStore{bead: b}
+	var record runrec.Doc
+	r.onRecord = func(_ string, doc runrec.Doc) { record = doc }
+	var out strings.Builder
+	d := &Dispatcher{Out: &out}
+	lr := &liveRun{id: b.Assignee, repo: r, bead: b}
+	d.finishFailed(t.Context(), lr, pipeline.State{}, pipeline.Exit{}, "stopped")
+	if record.Run != lr.id || record.Mode != runrec.ModeCrash {
+		t.Errorf("missing crash record for %s: %+v", lr.id, record)
+	}
+	for _, want := range []string{"demo b-1", lr.id, events.RunRetried, events.Path(r.Path), syscall.EISDIR.Error()} {
+		if !strings.Contains(out.String(), want) {
+			t.Errorf("diagnostic %q missing %q", out.String(), want)
+		}
+	}
+}
+
+func TestReviewCompletionEvents(t *testing.T) {
+	t.Parallel()
+	r := NewRepo(t.TempDir(), nil)
+	var out strings.Builder
+	d := &Dispatcher{Out: &out}
+	lr := &liveRun{id: "factory-review", repo: r, bead: &beads.Bead{ID: "b-1"},
+		started: d.Now(), usage: agentrun.Usage{Input: 42}}
+	w := runrec.Write{Outcome: "merge", PR: "https://example.com/pull/1"}
+	d.ended(t.Context(), lr, w, "approved")
+	if out.Len() != 0 {
+		t.Errorf("unexpected diagnostic: %s", out.String())
+	}
+	evs, err := r.Log.Read()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(evs) != 2 || evs[0].Event != events.RunEnded || evs[1].Event != events.ReviewVerdict {
+		t.Fatalf("want run end then verdict, got %+v", evs)
+	}
+	for _, ev := range evs {
+		if ev.Run != lr.id || ev.Bead != lr.bead.ID || ev.Link != w.PR {
+			t.Errorf("wrong review identity: %+v", ev)
+		}
+	}
+	if evs[0].Usage == nil || *evs[0].Usage != lr.usage || evs[1].Usage != nil || evs[1].Detail != "approved" {
+		t.Errorf("wrong review payloads: %+v", evs)
 	}
 }
