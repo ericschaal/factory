@@ -7,6 +7,7 @@ import (
 
 	"github.com/ericschaal/factory/internal/beads"
 	"github.com/ericschaal/factory/internal/contract"
+	"github.com/ericschaal/factory/internal/events"
 	"github.com/ericschaal/factory/internal/notify"
 	"github.com/ericschaal/factory/internal/pipeline"
 	"github.com/ericschaal/factory/internal/runrec"
@@ -64,5 +65,39 @@ func TestEscalatedShowsQuestion(t *testing.T) {
 	}
 	if strings.Join(labels, ",") != "A,B,Stop" {
 		t.Errorf("buttons %v", labels)
+	}
+}
+
+func TestEscalatedReportsJournalFailureAndStillNotifies(t *testing.T) {
+	dir := t.TempDir()
+	r := &Repo{Name: "demo", Path: dir, Log: events.Open(dir, "demo")}
+	b := &beads.Bead{ID: "demo-1", Title: "Choose an endpoint"}
+	q := &contract.Question{Proposal: "We can keep the old endpoint."}
+	const pr = "https://github.com/o/r/pull/7"
+	var out strings.Builder
+	n := &fakeNotifier{}
+	d := &Dispatcher{Notifier: n, Out: &out}
+
+	d.escalated(t.Context(), r, b, notify.Decision, q, pr)
+	if out.Len() != 0 {
+		t.Errorf("successful escalation logged %q", out.String())
+	}
+	path := events.Path(dir)
+	got, err := events.Read(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got) != 1 || got[0].Bead != b.ID || got[0].Title != b.Title || got[0].Event != events.Escalated ||
+		got[0].Detail != q.Line() || got[0].Link != pr {
+		t.Fatalf("unexpected escalation events: %+v", got)
+	}
+
+	t.Cleanup(blockJournal(t, r))
+	d.escalated(t.Context(), r, b, notify.Decision, q, pr)
+	if want := "demo demo-1: record " + events.Escalated + ": open " + path; !strings.Contains(out.String(), want) {
+		t.Errorf("log = %q, want %q", out.String(), want)
+	}
+	if msgs := n.messages(); len(msgs) != 2 || !strings.Contains(msgs[1].Text, q.Line()) {
+		t.Errorf("expected escalation notice despite journal failure, got %+v", msgs)
 	}
 }

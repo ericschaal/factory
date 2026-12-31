@@ -64,6 +64,63 @@ func schedule(cands []Candidate, busy map[string]string, slots Slots, paths bool
 	return out, waits
 }
 
+// Tick is what a tick knows when it picks the waiting beads to start.
+type Tick struct {
+	Candidates []Candidate
+	Ready      map[string]bool   // IDs of the beads whose dependencies are met
+	Held       map[string]string // reservations of work in flight, as WorkHolders returns
+	Slots      Slots
+	RefineDue  bool     // a refinement round is due
+	RefineRoom bool     // the due round may make a bead ready
+	LastTurn   SlotTurn // who took the last contested slot
+	Paths      bool     // path scheduling is on
+}
+
+// PathOverlap is a bead that area scheduling starts while Holder holds one of
+// its paths.
+type PathOverlap struct {
+	Bead *beadtype.Bead
+	WorkWait
+}
+
+// Starts is what a tick starts: the runs in start order, the overlaps to
+// report, and who took a slot a due refinement round and a new build both
+// wanted, "" when none was contested.
+type Starts struct {
+	Picks    []Candidate
+	Overlaps []PathOverlap
+	Turn     SlotTurn
+}
+
+// PickStarts picks the ready candidates to start under the caps and
+// reservations, sharing the slots with a due refinement round by TakeTurns.
+// Overlaps are those of the area-only picks whichever mode is on, so turning
+// path scheduling on does not change what is reported.
+func PickStarts(w Tick) Starts {
+	var ready []Candidate
+	for _, c := range w.Candidates {
+		if w.Ready[c.Bead.ID] {
+			ready = append(ready, c)
+		}
+	}
+	free := min(w.Slots.Global, w.Slots.Repo)
+	takeTurns := func(picks []Candidate) ([]Candidate, SlotTurn) {
+		return TakeTurns(picks, free, w.RefineDue, w.RefineRoom, w.LastTurn)
+	}
+	picks, turn := takeTurns(Schedule(ready, w.Held, w.Slots))
+	pathPicks, waits := SchedulePaths(ready, w.Held, w.Slots)
+	var overlaps []PathOverlap
+	for _, c := range picks {
+		if wait, ok := waits[c.Bead.ID]; ok {
+			overlaps = append(overlaps, PathOverlap{Bead: c.Bead, WorkWait: wait})
+		}
+	}
+	if w.Paths {
+		picks, turn = takeTurns(pathPicks)
+	}
+	return Starts{Picks: picks, Overlaps: overlaps, Turn: turn}
+}
+
 // StartOrder is the order Schedule starts beads in: work already in flight
 // first (reviews, then changes), then new work in the order it was filed.
 func StartOrder(a, b *beadtype.Bead) int {

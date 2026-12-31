@@ -34,7 +34,7 @@ func (d *Dispatcher) updateBranch(ctx context.Context, r *Repo, v pipeline.View,
 		d.logf("%s %s: update branch: %v", r.Name, b.ID, err)
 		return false
 	}
-	_ = r.Log.Add(events.Event{Bead: b.ID, Title: b.Title, Event: events.PRUpdated, Detail: detail, Link: v.PR.URL})
+	d.recordBeadEvent(r, events.Event{Bead: b.ID, Title: b.Title, Event: events.PRUpdated, Detail: detail, Link: v.PR.URL})
 	return true
 }
 
@@ -89,7 +89,7 @@ func (d *Dispatcher) merge(ctx context.Context, r *Repo, v pipeline.View, m pipe
 		refused := pipeline.OneLine(err.Error(), 300)
 		d.logf("%s %s: GitHub refused the merge (%s); reading the branch rules again: %v", r.Name, b.ID, m.Method, err)
 		d.recordMerge(ctx, r, v, m, refused, "GitHub refused the merge at "+m.Head+": "+refused)
-		_ = r.Log.Add(events.Event{Bead: b.ID, Title: b.Title, Event: events.MergeRefused, Detail: m.Head, Link: v.PR.URL})
+		d.recordBeadEvent(r, events.Event{Bead: b.ID, Title: b.Title, Event: events.MergeRefused, Detail: m.Head, Link: v.PR.URL})
 		d.loadRules(ctx, r)
 		return
 	}
@@ -110,7 +110,7 @@ func (d *Dispatcher) merge(ctx context.Context, r *Repo, v pipeline.View, m pipe
 		d.logf("%s %s: GitHub accepted the merge but the PR is not merged yet; waiting for it", r.Name, b.ID)
 	}
 	d.recordMerge(ctx, r, v, m, "", handoff)
-	_ = r.Log.Add(events.Event{Bead: b.ID, Title: b.Title, Event: pending, Detail: m.Head, Link: v.PR.URL})
+	d.recordBeadEvent(r, events.Event{Bead: b.ID, Title: b.Title, Event: pending, Detail: m.Head, Link: v.PR.URL})
 }
 
 // recordMerge records on the bead a merge of m that was not seen merged, with
@@ -183,5 +183,5 @@ func (d *Dispatcher) postMerge(ctx context.Context, r *Repo, v pipeline.View) {
 		d.logf("%s %s: close: %v", r.Name, b.ID, err)
 		return
 	}
-	_ = r.Log.Add(events.Event{Bead: b.ID, Title: b.Title, Event: events.BeadClosed, Detail: "merged", Link: pr.URL})
+	d.recordBeadEvent(r, events.Event{Bead: b.ID, Title: b.Title, Event: events.BeadClosed, Detail: "merged", Link: pr.URL})
 }

@@ -3,7 +3,6 @@ package dispatch
 import (
 	"context"
 	"fmt"
-	"os"
 	"path/filepath"
 	"strings"
 	"time"
@@ -51,29 +50,6 @@ func (lr *liveRun) spent() *agentrun.Usage {
 func (lr *liveRun) event() events.Event {
 	return events.Event{Bead: lr.bead.ID, Title: lr.bead.Title, Run: lr.id, Model: lr.start.Model, Mode: lr.start.Mode,
 		Link: logPath(lr.repo, lr.id), Usage: lr.spent(), Pricing: lr.pricing}
-}
-
-func (d *Dispatcher) recordRunEvent(r *Repo, ev events.Event) {
-	recordEvent(d.logf, r, ev)
-}
-
-func recordEvent(logf func(string, ...any), r *Repo, ev events.Event) {
-	if err := r.Log.Add(ev); err != nil {
-		if logf == nil {
-			logf = func(format string, a ...any) { fmt.Fprintf(os.Stderr, format+"\n", a...) }
-		}
-		var prefix strings.Builder
-		prefix.WriteString(r.Name)
-		if ev.Bead != "" {
-			prefix.WriteByte(' ')
-			prefix.WriteString(ev.Bead)
-		}
-		if ev.Run != "" {
-			prefix.WriteString(": run ")
-			prefix.WriteString(ev.Run)
-		}
-		logf("%s: record %s: %v", prefix.String(), ev.Event, err)
-	}
 }
 
 func runsDir(r *Repo) string            { return filepath.Join(r.Path, ".factory", "runs") }
@@ -266,7 +242,7 @@ func (d *Dispatcher) startRun(ctx context.Context, r *Repo, b *beads.Bead, s pip
 	// model's latest start and the next pick rotates past it.
 	ev := lr.event()
 	ev.Event, ev.Detail = events.RunStarted, fmt.Sprintf("%s %s", s.Skill, s.Mode)
-	d.recordRunEvent(r, ev)
+	d.recordBeadEvent(r, ev)
 	if err := d.launch(ctx, lr, st); err != nil {
 		d.launchFailed(ctx, lr, st, "the dispatcher could not start the run", err)
 		return

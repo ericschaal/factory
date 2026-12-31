@@ -197,7 +197,7 @@ func (d *Dispatcher) finishJob(ctx context.Context, lr *liveRun, b *beads.Bead, 
 			d.mu.Unlock()
 			ev := lr.event()
 			ev.Event, ev.Detail, ev.Usage = events.RunRetried, fmt.Sprintf("result rejected, repair turn %d", lr.repairs), nil
-			d.recordRunEvent(r, ev)
+			d.recordBeadEvent(r, ev)
 			return
 		}
 		err = serr
@@ -255,7 +255,7 @@ func (d *Dispatcher) cleanupRun(lr *liveRun) {
 func (d *Dispatcher) claimLost(lr *liveRun) {
 	ev := lr.event()
 	ev.Event, ev.Detail = events.RunEnded, "the run no longer holds the claim"
-	d.recordRunEvent(lr.repo, ev)
+	d.recordBeadEvent(lr.repo, ev)
 }
 
 // releaseTo commits the delivery update and record while the run owns the bead.
@@ -285,10 +285,10 @@ func (d *Dispatcher) ended(ctx context.Context, lr *liveRun, w runrec.Write, det
 	ev := lr.event()
 	ev.Link = w.PR
 	ev.Event, ev.Detail = events.RunEnded, fmt.Sprintf("%s after %s", w.Outcome, d.Now().Sub(lr.started).Round(time.Second))
-	d.recordRunEvent(r, ev)
+	d.recordBeadEvent(r, ev)
 	if detail != "" {
 		ev.Event, ev.Detail, ev.Usage = events.ReviewVerdict, detail, nil
-		d.recordRunEvent(r, ev)
+		d.recordBeadEvent(r, ev)
 	}
 	if w.Outcome == beads.NeedsHuman {
 		d.escalated(ctx, r, lr.bead, notify.Decision, w.Question, w.PR)

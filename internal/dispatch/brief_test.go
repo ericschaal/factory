@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"sync/atomic"
@@ -60,6 +61,29 @@ func TestLoadBriefLegacyCharter(t *testing.T) {
 		store := &briefKVStore{}
 		return &Repo{Name: "sample", Path: dir, BD: store, Log: events.Open(dir, "sample")}, store
 	}
+
+	t.Run("failed brief read prevents import", func(t *testing.T) {
+		t.Parallel()
+		r, _ := newRepo(t)
+		writeFile(t, charterPath(r.Path), "Legacy purpose")
+		bin := filepath.Join(r.Path, "bd")
+		script := `#!/bin/sh
+case "$2" in
+  get) echo '{"error":"invalid manifest"}'; exit 1 ;;
+  set) : > written ;;
+esac
+`
+		if err := os.WriteFile(bin, []byte(script), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		r.BD = &beads.Client{Dir: r.Path, Bin: bin}
+		if _, err := LoadBrief(t.Context(), r); err == nil || !strings.Contains(err.Error(), "invalid manifest") {
+			t.Errorf("LoadBrief error = %v, want invalid manifest", err)
+		}
+		if _, err := os.Stat(filepath.Join(r.Path, "written")); !errors.Is(err, os.ErrNotExist) {
+			t.Errorf("KVSet marker stat = %v, want no write", err)
+		}
+	})
 
 	t.Run("unreadable charter then readable charter", func(t *testing.T) {
 		t.Parallel()

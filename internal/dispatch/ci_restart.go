@@ -109,7 +109,7 @@ func (d *Dispatcher) restarted(ctx context.Context, r *Repo, v pipeline.View, a 
 		detail = "empty commit at " + from
 		handoff = "no check running at " + from + "; added an empty commit to start CI"
 	}
-	_ = r.Log.Add(events.Event{Bead: b.ID, Title: b.Title, Event: events.CIRestart, Detail: detail, Link: v.PR.URL})
+	d.recordBeadEvent(r, events.Event{Bead: b.ID, Title: b.Title, Event: events.CIRestart, Detail: detail, Link: v.PR.URL})
 	d.recordRestart(ctx, r, v, head, handoff)
 }
 
@@ -158,5 +158,5 @@ func (d *Dispatcher) rerun(ctx context.Context, r *Repo, v pipeline.View, a pipe
 			d.logf("%s %s: rerun %d: %v", r.Name, b.ID, id, err)
 		}
 	}
-	_ = r.Log.Add(events.Event{Bead: b.ID, Title: b.Title, Event: events.CIRerun, Detail: a.Kind + ": " + strings.Join(names, ", "), Link: v.PR.URL})
+	d.recordBeadEvent(r, events.Event{Bead: b.ID, Title: b.Title, Event: events.CIRerun, Detail: a.Kind + ": " + strings.Join(names, ", "), Link: v.PR.URL})
 }
