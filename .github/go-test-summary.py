@@ -9,6 +9,7 @@ from itertools import groupby
 TEST_LINES = 40
 TRACE_LINES = 16
 CRASH = ("panic:", "fatal error:")
+RESULTS = ("fail", "pass", "skip")
 
 
 def size(line):
@@ -67,6 +68,8 @@ def print_lists(log):
 
 def event_key(event):
     action = "frame" if event.get("OutputType") == "frame" else event["Action"]
+    if action == "frame" and not event.get("Test") and event["Output"].startswith("FAIL"):
+        action = "package-fail"
     return action, event.get("Test")
 
 
@@ -87,14 +90,14 @@ def collect_output(lines, output):
     pending = deque(maxlen=TEST_LINES)
     running = []
     listing = False
-    stack = False
+    stack = timeout = False
     for line in lines:
-        if not stack and line.startswith(CRASH):
+        if not timeout and line.startswith(CRASH):
             output.extend(pending)
             pending.clear()
             candidate.clear()
             running.clear()
-            listing = False
+            stack = listing = False
         elif not candidate:
             output.append(line)
             continue
@@ -104,11 +107,11 @@ def collect_output(lines, output):
             candidate.append(line)
         if stack:
             continue
-        if re.match(r"^goroutine \d+ \[", line):
+        if re.match(r"^goroutine \d+ (?:.* )?\[", line):
             stack = True
 
         if line.strip() == "running tests:":
-            listing = True
+            timeout = listing = True
         elif listing:
             match = re.match(r"^\t\t(\S+) \([^)]+\)$", line)
             if match:
@@ -125,22 +128,38 @@ def collect_output(lines, output):
 def failures(events):
     active = {}
     failed = []
-    trace = []
+    traces = []
+    candidate = None
     for (action, name), group in groupby(events, event_key):
-        if action == "run":
+        # test2json can emit deferred test results between a panic and
+        # the package result. A new test frame means the process continued.
+        if candidate and action not in RESULTS:
+            owner, output, crash, running, pending = candidate
+            if action == "package-fail":
+                traces.append(crash)
+                for test in running or [owner]:
+                    if test in active:
+                        failed.append((test, active.pop(test)))
+                if not owner and output:
+                    failed.append(("", output))
+            else:
+                output.extend(pending)
+            candidate = None
+
+        if action == "package-fail":
+            active.clear()
+        elif action == "run":
             active[name] = deque(maxlen=TEST_LINES)
-        elif name and action in ("fail", "pass", "skip"):
+        elif name and action in RESULTS:
             output = active.pop(name, ())
             if action == "fail":
                 failed.append((name, output))
         elif action == "output":
-            output = active.get(name, deque(maxlen=0))
-            crash, running, _ = collect_output(output_lines(group), output)
-            trace.extend(crash)
-            for test in running:
-                if test in active:
-                    failed.append((test, active.pop(test)))
-    return failed, trace
+            output = active.get(name, deque(maxlen=TEST_LINES))
+            crash, running, pending = collect_output(output_lines(group), output)
+            if crash:
+                candidate = name, output, crash, running, pending
+    return failed, traces
 
 
 def shares(needs, budget):
@@ -153,9 +172,27 @@ def shares(needs, budget):
     return allotted
 
 
-def print_output(tests, trace):
+def trace_lines(traces):
+    if len(traces) > TRACE_LINES:
+        return bounded([trace[0] for trace in traces], TRACE_LINES, 3072)
+    limits = shares([len(trace) for trace in traces], TRACE_LINES)
+    groups = [
+        [shorten(line, 500) for line in trace[:limit]]
+        for trace, limit in zip(traces, limits)
+    ]
+    budgets = shares([sum(map(size, group)) for group in groups], 3072)
+    lines = []
+    for group, budget in zip(groups, budgets):
+        if size(group[0]) > budget:
+            lines.append(shorten(group[0], budget))
+        else:
+            lines.extend(bounded(group, len(group), budget))
+    return lines
+
+
+def print_output(tests, traces):
     print("\n=== failed test output ===")
-    trace = bounded(trace, TRACE_LINES, 3072)
+    trace = trace_lines(traces)
     for line in trace:
         print(line)
     count = 100 - len(trace)
@@ -171,7 +208,8 @@ def print_output(tests, trace):
     limits = shares([max(1, len(lines)) for _, lines in tests], count)
     groups = []
     for (name, lines), limit in zip(tests, limits):
-        groups.append([f"{name}: {line}" for line in list(lines)[-limit:]] or [name])
+        prefix = f"{name}: " if name else ""
+        groups.append([prefix + line for line in list(lines)[-limit:]] or [name])
 
     needs = [sum(map(size, group)) - size(name) for name, group in zip(names, groups)]
     for name, group, extra in zip(names, groups, shares(needs, spare)):

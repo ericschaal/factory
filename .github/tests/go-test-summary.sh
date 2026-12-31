@@ -300,6 +300,7 @@ GO
 check_failure
 grep -q '^fatal error: .*unlock of unlocked mutex' messages
 grep -q '^sample.TestAfterChild' messages
+grep -q '^TestAfterChild: .*before crash' messages
 if grep -q '^child noise' messages; then exit 1; fi
 
 sed -i '/"sync"/d; /var mu sync.Mutex/d; s/mu.Unlock()/select {}/' sample_test.go
@@ -308,3 +309,123 @@ check_failure
 grep -q '^panic: test timed out' messages
 grep -q '^TestAfterChild: panic: child panicked' messages
 grep -q '^TestAfterChild: .*before crash' messages
+sed -i 's/-timeout=500ms/-timeout=25m/' step
+
+cat > sample_test.go <<'GO'
+package sample
+import (
+    "sync"
+    "testing"
+)
+func TestMutex(t *testing.T) {
+    t.Error("mutex message")
+    var mu sync.Mutex
+    mu.Unlock()
+}
+GO
+check_failure
+grep -q '^TestMutex: .*mutex message' messages
+
+cat > sample_test.go <<'GO'
+package sample
+import "testing"
+func TestBackground(t *testing.T) {
+    t.Error("background message")
+    go func() { panic("bg") }()
+    select {}
+}
+GO
+check_failure
+grep -q '^TestBackground: .*background message' messages
+grep -qx 'panic: bg' messages
+
+cat > sample_test.go <<'GO'
+package sample
+import (
+    "fmt"
+    "testing"
+)
+func child() {
+    fmt.Println("panic: child\n\ngoroutine 1 [running]:\nchild.main()")
+    for range 20 { fmt.Println("child noise") }
+}
+func TestChildStack(t *testing.T) {
+    child()
+    t.Error("REAL MESSAGE")
+}
+GO
+check_failure
+grep -q '^TestChildStack: .*REAL MESSAGE' messages
+grep -qx 'TestChildStack: panic: child' messages
+
+sed -i 's/TestChildStack/TestPassChild/; /t.Error/d' sample_test.go
+cat >> sample_test.go <<'GO'
+func TestReal(t *testing.T) { panic("real") }
+GO
+check_failure
+grep -q '^panic: real' messages
+if grep -q 'child' messages; then exit 1; fi
+
+mkdir second
+cat > second/second_test.go <<'GO'
+package second
+import "testing"
+func TestSecond(t *testing.T) { panic("second") }
+GO
+check_failure
+grep -q '^panic: real' messages
+grep -q '^panic: second' messages
+if grep -q 'child' messages; then exit 1; fi
+rm second/second_test.go
+
+cat > sample_test.go <<'GO'
+package sample
+import (
+    "runtime/debug"
+    "testing"
+)
+func recurse() { recurse() }
+func TestStackOverflow(t *testing.T) {
+    debug.SetMaxStack(64 << 10)
+    recurse()
+}
+GO
+check_failure
+grep -qx 'fatal error: stack overflow' messages
+
+cat > test.log <<'LOG'
+=== RUN   TestHang
+    sample_test.go:5: early msg
+panic: test timed out after 25m0s
+	running tests:
+		TestHang (25m0s)
+panic: x
+goroutine 7 [running]:
+testing.(*M).startAlarm.func1()
+FAIL	sample	1500.000s
+FAIL
+LOG
+go tool test2json < test.log | python3 .github/go-test-summary.py test.log |
+  sed -n '/^=== failed test output ===/,$p' > messages
+grep -q '^panic: test timed out' messages
+grep -q 'TestHang (25m0s)' messages
+grep -q '^TestHang: .*early msg' messages
+
+cat > test.log <<'LOG'
+package context
+panic: child
+goroutine 1 [running]:
+child.main()
+before real crash
+fatal error: package crash
+goroutine 7 gp=0xc0001083c0 m=4 mp=0xc00004b808 [running]:
+sample.init()
+FAIL	sample	0.004s
+FAIL
+LOG
+go tool test2json < test.log | python3 .github/go-test-summary.py test.log |
+  sed -n '/^=== failed test output ===/,$p' > messages
+grep -qx 'package context' messages
+grep -qx 'before real crash' messages
+grep -qx 'fatal error: package crash' messages
+grep -qx 'sample.init()' messages
