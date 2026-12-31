@@ -472,3 +472,60 @@ func TestQueueRecordCommentFailureIsLogged(t *testing.T) {
 		})
 	}
 }
+
+// A lead's action refused on a view of the bead that is no longer current, or
+// on a bead that cannot be read, leaves the Backlog lock free for the next
+// action, and says what did not happen in its own words.
+func TestE2ERefusedLeadActionReleasesTheLock(t *testing.T) {
+	h := newHarness(t, 0, true)
+	ids, err := h.apply(contract.Plan{Beads: []contract.PlannedBead{readyBead("a", "Refused")}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	id := ids["Refused"]
+	h.refine(id)
+	before := h.show(id)
+	replan := func(ctx context.Context, r *Repo, id, seen string) (string, error) {
+		return RequestReplan(ctx, r, id, seen, nil, "")
+	}
+	for _, tt := range []struct {
+		name  string
+		act   func(ctx context.Context, r *Repo, id, seen string) (string, error)
+		stale string
+	}{
+		{"queue", Queue, "nothing was written, look again"},
+		{"approve", Approve, "nothing was written, look again"},
+		{"later", Later, "nothing was done, look again"},
+		{"send to planner", replan, "nothing was sent, look again"},
+	} {
+		lockIsFree := func(t *testing.T) {
+			t.Helper()
+			ctx, cancel := context.WithTimeout(h.ctx, 2*time.Second)
+			defer cancel()
+			unlock, err := h.r.lockBacklog(ctx)
+			if err != nil {
+				t.Fatalf("the lock after the refusal: %v, want it free", err)
+			}
+			unlock()
+		}
+		t.Run(tt.name+"/stale view", func(t *testing.T) {
+			_, err := tt.act(h.ctx, h.r, id, "stale")
+			if want := id + ": " + pipeline.ErrStale.Error() + "; " + tt.stale; !errors.Is(err, pipeline.ErrStale) || err.Error() != want {
+				t.Errorf("err = %v, want %q", err, want)
+			}
+			lockIsFree(t)
+		})
+		t.Run(tt.name+"/unreadable bead", func(t *testing.T) {
+			if _, err := tt.act(h.ctx, h.r, "t-missing", "stale"); err == nil || errors.Is(err, pipeline.ErrStale) {
+				t.Errorf("err = %v, want the read's error", err)
+			}
+			lockIsFree(t)
+		})
+	}
+	if _, err := replan(h.ctx, h.r, id, ""); !errors.Is(err, pipeline.ErrStale) {
+		t.Errorf("send to planner with no view: %v, want it refused as stale", err)
+	}
+	if after := h.show(id); pipeline.Hash(after) != pipeline.Hash(before) {
+		t.Errorf("a refused action changed the bead: %v", after.Labels)
+	}
+}
