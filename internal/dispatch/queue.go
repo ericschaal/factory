@@ -119,6 +119,37 @@ func (d *Dispatcher) autoQueue(ctx context.Context, r *Repo, notClosed []beads.B
 	}
 }
 
+// emptySeen says what a lead's action does with no view of the bead to check
+// ("" for seen).
+type emptySeen bool
+
+const (
+	emptySeenSkips   emptySeen = true  // the check is skipped, for the CLI
+	emptySeenRefused emptySeen = false // the bead is refused as changed
+)
+
+// lockSeen takes r's Backlog lock, reads bead id and checks it is the bead
+// the lead saw (seen, its pipeline.Hash). A bead that changed since is
+// refused with pipeline.ErrStale and stale, the action's words for what did
+// not happen. The caller holds the lock until it calls unlock; on an error
+// the lock is already released.
+func (r *Repo) lockSeen(ctx context.Context, id, seen string, empty emptySeen, stale string) (b *beads.Bead, unlock func(), err error) {
+	unlock, err = r.lockBacklog(ctx)
+	if err != nil {
+		return nil, nil, err
+	}
+	b, err = r.BD.Show(ctx, id)
+	if err != nil {
+		unlock()
+		return nil, nil, err
+	}
+	if (seen != "" || empty == emptySeenRefused) && pipeline.Hash(b) != seen {
+		unlock()
+		return nil, nil, fmt.Errorf("%s: %w; %s", id, pipeline.ErrStale, stale)
+	}
+	return b, unlock, nil
+}
+
 // Queue is the lead's Queue it on a Backlog bead (pipeline.DecideQueue): a
 // shaped one takes its stage, and the risks it names are allowed, in one
 // guarded write; a bead that adopts a branch has the branch's PR found or
@@ -128,18 +159,11 @@ func (d *Dispatcher) autoQueue(ctx context.Context, r *Repo, notClosed []beads.B
 // that changed since is refused, so the lead never allows what they did
 // not see. "" skips that check, for factory queue.
 func Queue(ctx context.Context, r *Repo, id, seen string) (string, error) {
-	unlock, err := r.lockBacklog(ctx) // from the read through the guarded write
+	b, unlock, err := r.lockSeen(ctx, id, seen, emptySeenSkips, "nothing was written, look again")
 	if err != nil {
 		return "", err
 	}
-	defer unlock()
-	b, err := r.BD.Show(ctx, id)
-	if err != nil {
-		return "", err
-	}
-	if seen != "" && pipeline.Hash(b) != seen {
-		return "", fmt.Errorf("%s: %w; nothing was written, look again", id, pipeline.ErrStale)
-	}
+	defer unlock() // through the guarded write
 	s, err := r.state(ctx, b)
 	if err != nil {
 		return "", err
@@ -181,18 +205,11 @@ func requestQueue(ctx context.Context, r *Repo, b *beads.Bead, s pipeline.State)
 // (pipeline.Queueable). seen is the bead's content as the lead saw it, as
 // for Queue; "" skips that check.
 func Approve(ctx context.Context, r *Repo, id, seen string) (string, error) {
-	unlock, err := r.lockBacklog(ctx) // from the read through the guarded write
+	b, unlock, err := r.lockSeen(ctx, id, seen, emptySeenSkips, "nothing was written, look again")
 	if err != nil {
 		return "", err
 	}
-	defer unlock()
-	b, err := r.BD.Show(ctx, id)
-	if err != nil {
-		return "", err
-	}
-	if seen != "" && pipeline.Hash(b) != seen {
-		return "", fmt.Errorf("%s: %w; nothing was written, look again", id, pipeline.ErrStale)
-	}
+	defer unlock() // through the guarded write
 	risks, err := pipeline.DecideApprove(b)
 	if err != nil {
 		return "", fmt.Errorf("%s %w", id, err)
