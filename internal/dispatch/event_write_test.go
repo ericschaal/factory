@@ -178,6 +178,7 @@ func TestReplanEventWriteFailures(t *testing.T) {
 	mirror := filepath.Join(tmp, "mirror.git")
 
 	run(t, tmp, "git", "init", "-q", "--bare", "-b", "main", remote)
+	run(t, tmp, "git", "init", "-q", "--bare", "-b", "unused", mirror)
 	run(t, tmp, "git", "clone", "-q", remote, repoDir)
 	run(t, repoDir, "git", "config", "user.name", "Test")
 	run(t, repoDir, "git", "config", "user.email", "t@example.com")
