@@ -78,7 +78,9 @@ func (r *Repo) needsYou(ctx context.Context, all []beads.Bead, autoMerge bool, n
 		case pipeline.NeedAnswer:
 			it := leadItem{Bead: b.ID, Title: b.Title, Action: "answer"}
 			if s, err := r.state(ctx, b); err != nil {
-				it.Detail = "could not read the question: " + pipeline.OneLine(err.Error(), 160) + ". " + stateRecoveryHint(b.ID)
+				it.Detail = fmt.Sprintf("could not read the question: %s. To start it over: bd update %s --unset-metadata %s"+
+					`, then factory answer %s "<what to do>", or drop it: factory drop %s`,
+					pipeline.OneLine(err.Error(), 160), b.ID, beads.MetaKey, b.ID, b.ID)
 			} else {
 				it.Link = s.PR
 				if s.Question != nil {

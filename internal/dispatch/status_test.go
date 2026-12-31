@@ -133,7 +133,8 @@ func TestStatusNeedsYouFailedReads(t *testing.T) {
 		t.Fatalf("want a long decode error, got %v", decodeErr)
 	}
 	const unread = "Needs you\n  answer t-1 \"Asks\": could not read the question: "
-	const hint = ". To start it over: bd update t-1 --unset-metadata " + beads.MetaKey + ", or drop it: factory drop t-1\n"
+	const hint = ". To start it over: bd update t-1 --unset-metadata " + beads.MetaKey +
+		`, then factory answer t-1 "<what to do>", or drop it: factory drop t-1` + "\n"
 	goals := map[string]string{BriefKey: `{"purpose":"p","goals":[{"id":"export","goal":"Export to CSV.","done":"d"}]}`}
 	locked := errors.New("database is locked\n(bd: exit status 1)")
 	long := errors.New("locked " + strings.Repeat("x", 200))
@@ -242,6 +243,33 @@ func TestStatusFailedDependencyCheck(t *testing.T) {
 		row + "  2 more bead(s) waiting for an agent slot\n" + wait
 	if !strings.HasSuffix(st, want) {
 		t.Errorf("status:\n%s\nwant it to end with:\n%s", st, want)
+	}
+}
+
+func TestE2EStatusUnreadableQuestionRecovery(t *testing.T) {
+	h := newHarness(t, 1, true)
+	id := h.bead("Asks", "a.txt", "a\n", beads.NeedsHuman)
+	if err := h.bd.Update(h.ctx, id, "eric", beads.Update{
+		Status: beads.StatusBlocked, State: map[string]int{"v": pipeline.StateVersion + 1},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	st := Status(h.ctx, h.global, h.d.Control, h.d.Repos, h.d.Now())
+	reset := []string{"bd", "update", id, "--unset-metadata", beads.MetaKey}
+	want := strings.Join(reset, " ") + ", then factory answer " + id + ` "<what to do>"`
+	if !strings.Contains(st, want) {
+		t.Fatalf("status lacks %q:\n%s", want, st)
+	}
+
+	run(t, h.repo, reset[0], reset[1:]...)
+	if b := h.show(id); b.Status != beads.StatusBlocked || !b.Has(beads.NeedsHuman) {
+		t.Fatalf("after clearing state, want blocked with needs-human, got %s %v", b.Status, b.Labels)
+	}
+	if _, err := Answer(h.ctx, h.r, id, "Carry on."); err != nil {
+		t.Fatal(err)
+	}
+	if b := h.show(id); b.Status != beads.StatusOpen || b.Has(beads.NeedsHuman) {
+		t.Fatalf("after answering, want open without needs-human, got %s %v", b.Status, b.Labels)
 	}
 }
 

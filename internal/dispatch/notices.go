@@ -41,10 +41,6 @@ func (d *Dispatcher) unreadable(ctx context.Context, r *Repo, b *beads.Bead, err
 			Body: []string{fmt.Sprintf("To start it over: bd update %s --unset-metadata %s", b.ID, beads.MetaKey)}})
 }
 
-func stateRecoveryHint(id string) string {
-	return fmt.Sprintf("To start it over: bd update %s --unset-metadata %s, or drop it: factory drop %s", id, beads.MetaKey, id)
-}
-
 // mergeHeld tells the lead, once per distinct error, that a stage:merge bead
 // could not be observed and so holds the repo's merge line
 // (pipeline.MergeLine). It stands in for unreadable on such a bead, so the
@@ -54,7 +50,7 @@ func (d *Dispatcher) mergeHeld(ctx context.Context, r *Repo, b *beads.Bead, err 
 	detail := pipeline.OneLine(err.Error(), 160)
 	fix := "Fix the cause, or drop it: factory drop " + b.ID
 	if errors.Is(err, pipeline.ErrStateUnreadable) {
-		fix = stateRecoveryHint(b.ID)
+		fix = fmt.Sprintf("To start it over: bd update %s --unset-metadata %s, or drop it: factory drop %s", b.ID, beads.MetaKey, b.ID)
 	}
 	d.noticeOnce(ctx, r,
 		events.Event{Bead: b.ID, Title: b.Title, Event: events.MergeHeld, Detail: detail},
