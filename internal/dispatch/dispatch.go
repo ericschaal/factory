@@ -369,6 +369,12 @@ func (d *Dispatcher) recordBeadEvent(r *Repo, ev events.Event) {
 	recordEvent(d.logf, r, ev)
 }
 
+func (d *Dispatcher) recordBeadEventOnce(r *Repo, ev events.Event) {
+	if _, err := r.Log.Once(ev); err != nil {
+		logEventError(d.logf, r, ev, err)
+	}
+}
+
 func recordEvent(logf func(string, ...any), r *Repo, ev events.Event) {
 	if err := r.Log.Add(ev); err != nil {
 		logEventError(logf, r, ev, err)

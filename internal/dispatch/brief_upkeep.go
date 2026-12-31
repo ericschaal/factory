@@ -47,7 +47,10 @@ func (d *Dispatcher) relevel(ctx context.Context, r *Repo, notClosed []beads.Bea
 			}
 			continue
 		}
-		_ = r.Log.Add(events.Event{Bead: b.ID, Title: b.Title, Event: events.BeadLeveled, Detail: fmt.Sprintf("P%d → P%d", b.Priority, p)})
+		d.recordBeadEvent(r, events.Event{
+			Bead: b.ID, Title: b.Title, Event: events.BeadLeveled,
+			Detail: fmt.Sprintf("P%d → P%d", b.Priority, p),
+		})
 		b.Priority = p
 	}
 	d.uncover(ctx, r, notClosed, brief)
@@ -130,6 +133,9 @@ func (d *Dispatcher) uncoverHeld(ctx context.Context, r *Repo, b *beads.Bead, s 
 	risks := slices.DeleteFunc(beadtype.GoalCovered(b.Labels), func(risk string) bool {
 		return !slices.Contains(remove, beadtype.CoveredLabel(risk))
 	})
-	_ = r.Log.Add(events.Event{Bead: b.ID, Title: b.Title, Event: events.BeadUncovered, Detail: strings.Join(risks, ", ")})
+	d.recordBeadEvent(r, events.Event{
+		Bead: b.ID, Title: b.Title, Event: events.BeadUncovered,
+		Detail: strings.Join(risks, ", "),
+	})
 	return remove, nil
 }

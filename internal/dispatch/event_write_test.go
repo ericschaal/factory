@@ -18,9 +18,11 @@ import (
 	"github.com/ericschaal/factory/internal/agent"
 	"github.com/ericschaal/factory/internal/agentrun"
 	"github.com/ericschaal/factory/internal/beads"
+	"github.com/ericschaal/factory/internal/beads/beadtype"
 	"github.com/ericschaal/factory/internal/config"
 	"github.com/ericschaal/factory/internal/contract"
 	"github.com/ericschaal/factory/internal/events"
+	"github.com/ericschaal/factory/internal/github"
 	"github.com/ericschaal/factory/internal/gitx"
 	"github.com/ericschaal/factory/internal/pipeline"
 )
@@ -425,5 +427,85 @@ func TestRefineApplyEventWriteFailures(t *testing.T) {
 	}
 	if strings.Contains(logs, "demo :") {
 		t.Errorf("diagnostic log contains empty bead placeholder:\n%s", logs)
+	}
+}
+
+func TestObservationEventWriteFailures(t *testing.T) {
+	t.Parallel()
+	r := NewRepo(filepath.Join(t.TempDir(), "demo"), nil)
+	path := events.Path(r.Path)
+	if err := os.MkdirAll(path, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	var out strings.Builder
+	d := New(&config.Global{}, []*Repo{r}, nil, nil, &out)
+	b := beads.Bead{ID: "demo-1", Title: "Cache lookup", CreatedAt: r.Log.First.Add(time.Second), Labels: []string{"a", "b"}}
+	pr := github.PR{Number: 23, State: github.PROpen, URL: "https://example.org/pull/23", HeadRefOid: "abc123"}
+	observe := func() {
+		d.noticeNewBeads(r, []beads.Bead{b})
+		d.noticePR(r, &b, &pr)
+	}
+	observe()
+	want := []events.Event{
+		{Event: events.BeadFiled, Detail: "a b"},
+		{Event: events.PROpened, Detail: "#23", Link: pr.URL},
+		{Event: events.BranchPushed, Detail: pr.HeadRefOid, Link: pr.URL},
+	}
+	for _, ev := range want {
+		msg := "demo demo-1: record " + ev.Event + ": open " + path + ": " + syscall.EISDIR.Error()
+		if !strings.Contains(out.String(), msg) {
+			t.Errorf("missing %q in %q", msg, out.String())
+		}
+	}
+
+	if err := os.Remove(path); err != nil {
+		t.Fatal(err)
+	}
+	out.Reset()
+	observe()
+	observe()
+	if out.Len() != 0 {
+		t.Errorf("retry and duplicate logged %q", out.String())
+	}
+	got, err := r.Log.Read()
+	if err != nil || len(got) != len(want) {
+		t.Fatalf("journal after retry and duplicate = %+v, %v", got, err)
+	}
+	for i, ev := range got {
+		if ev.Bead != b.ID || ev.Title != b.Title || ev.Event != want[i].Event ||
+			ev.Detail != want[i].Detail || ev.Link != want[i].Link {
+			t.Errorf("event %d for %s = %+v, want %+v", i, b.ID, ev, want[i])
+		}
+	}
+}
+
+func TestQueueUncoverEventWriteFailure(t *testing.T) {
+	t.Parallel()
+	r := NewRepo(filepath.Join(t.TempDir(), "demo"), nil)
+	if err := os.MkdirAll(events.Path(r.Path), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	var out strings.Builder
+	d := New(&config.Global{}, []*Repo{r}, nil, nil, &out)
+	covered := beadtype.CoveredLabel("design")
+	b := beads.Bead{ID: "demo-1", Status: beads.StatusOpen, Labels: []string{
+		beads.Ready, pipeline.Refined, beadtype.RiskLabel("design"), covered, pipeline.GoalPrefix + "old",
+	}}
+	r.BD = newMemBeadStore(b)
+	state := pipeline.State{V: pipeline.StateVersion, Covered: []contract.Covered{
+		{Risk: "design", Goal: "old", Quote: "previous goal"},
+	}}
+	if err := r.BD.Update(t.Context(), b.ID, actorDispatcher, beads.Update{State: state}); err != nil {
+		t.Fatal(err)
+	}
+	if result, err := d.queueBead(t.Context(), r, b.ID, time.Now(), "queue"); err != nil || result != "" {
+		t.Fatalf("queueBead = %q, %v", result, err)
+	}
+	cur, err := r.BD.Show(t.Context(), b.ID)
+	if err != nil || cur.Has(covered) || cur.Stage() != "" {
+		t.Fatalf("want uncovered bead in backlog, got %+v, %v", cur, err)
+	}
+	if !strings.Contains(out.String(), "demo demo-1: record "+events.BeadUncovered+":") {
+		t.Errorf("missing uncover diagnostic in %q", out.String())
 	}
 }
