@@ -70,10 +70,10 @@ type BeadDetail struct {
 	History []Entry `json:"history,omitempty"`
 }
 
-// Detail is b in full in column col at now, with its state s; title names the
-// other beads it refers to.
-func Detail(b *beadtype.Bead, col string, s State, now time.Time, title func(id string) string) BeadDetail {
-	d := BeadDetail{BoardBead: boardWith(b, col, s, true, now), Description: b.Description, Acceptance: b.AcceptanceCriteria,
+// Detail is b in full in column col at now, with its state s; dropFailed says
+// a drop of it failed, and title names the other beads it refers to.
+func Detail(b *beadtype.Bead, col string, s State, dropFailed bool, now time.Time, title func(id string) string) BeadDetail {
+	d := BeadDetail{BoardBead: boardWith(b, col, s, true, dropFailed, now), Description: b.Description, Acceptance: b.AcceptanceCriteria,
 		Design: b.Design}
 	d.PR = s.PR
 	if b.Parent != "" {

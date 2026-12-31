@@ -23,7 +23,7 @@ func TestDetailLastRound(t *testing.T) {
 		{"no questions", State{PlanRounds: contract.MaxPlanRounds}, false},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
-			d := Detail(&b, ColShaping, tt.s, time.Time{}, func(string) string { return "" })
+			d := Detail(&b, ColShaping, tt.s, false, time.Time{}, func(string) string { return "" })
 			if d.LastRound != tt.want {
 				t.Errorf("last round %v, want %v", d.LastRound, tt.want)
 			}
@@ -53,7 +53,7 @@ func TestDetail(t *testing.T) {
 		{"answered", func() beadtype.Bead { b := waiting; b.Labels = nil; b.Status = "open"; return b }(), State{PR: "https://x/pull/1", Question: q}, false},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
-			d := Detail(&tt.b, ColBuilding, tt.s, time.Time{}, title)
+			d := Detail(&tt.b, ColBuilding, tt.s, false, time.Time{}, title)
 			if d.Parent == nil || *d.Parent != (Ref{"e-1", "Epic"}) || d.PR != "https://x/pull/1" {
 				t.Errorf("refs: %+v", d)
 			}
@@ -82,7 +82,7 @@ func TestDetailFollowUpDescription(t *testing.T) {
 				ID: "b-found", Description: tc.description,
 				Dependencies: []beadtype.Dep{{Type: "discovered-from", DependsOn: "b-origin"}},
 			}
-			d := Detail(&b, ColShaping, State{PR: "https://github.com/acme/project/pull/19"}, time.Now(), func(string) string { return "" })
+			d := Detail(&b, ColShaping, State{PR: "https://github.com/acme/project/pull/19"}, false, time.Now(), func(string) string { return "" })
 			if d.Source != "follow-up" || d.From == nil || d.From.ID != "b-origin" || d.FromPR != tc.want {
 				t.Errorf("source = (%q, %+v, %q), want follow-up from b-origin with PR %q", d.Source, d.From, d.FromPR, tc.want)
 			}

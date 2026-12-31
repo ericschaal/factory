@@ -333,7 +333,7 @@ func TestCoveredRiskNeedsNoApprove(t *testing.T) {
 		t.Fatal("a bead whose risk its goal covers does not join the queue")
 	}
 	s := State{Covered: []contract.Covered{{Risk: "design", Goal: "sound-code", Quote: "restructure code"}}}
-	v := boardWith(b, ColQueued, s, true, time.Time{})
+	v := boardWith(b, ColQueued, s, true, false, time.Time{})
 	if len(v.ToApprove) != 0 || len(v.Covered) != 1 || v.Covered[0].Goal != "sound-code" || v.Covered[0].Quote != "restructure code" || !strings.Contains(v.Covered[0].Risk, "restructures code") {
 		t.Errorf("board %+v, want nothing to approve and the cover with its goal and words", v)
 	}

@@ -318,27 +318,28 @@ func Signal(b *beadtype.Bead, v BoardBead) (signal, tone string, needs bool) {
 	return "", "", false
 }
 
-// Board is b as the board shows it in column col at now. b must carry its
-// full text (ListFull or Show) when it is ready, deferred, set aside or
-// waits on the lead, so that QueueStage checks the whole bar and Seen is the
-// hash Queue, Approve and guarded Drop compare. The question is there only
-// while the bead waits for the lead, so an answer to it is never late.
-func Board(b *beadtype.Bead, col string, now time.Time) BoardBead {
+// Board is b as the board shows it in column col at now; dropFailed says a
+// drop of it failed. b must carry its full text (ListFull or Show) when it is
+// ready, deferred, set aside or waits on the lead, so that QueueStage checks
+// the whole bar and Seen is the hash Queue, Approve and guarded Drop compare.
+// The question is there only while the bead waits for the lead, so an answer
+// to it is never late.
+func Board(b *beadtype.Bead, col string, dropFailed bool, now time.Time) BoardBead {
 	s, _, err := LoadState(b) // an unreadable state shows no questions
-	return boardWith(b, col, s, err == nil, now)
+	return boardWith(b, col, s, err == nil, dropFailed, now)
 }
 
 // BoardFromBrief builds a card whose follow-up description has not been read.
-func BoardFromBrief(b *beadtype.Bead, col string, now time.Time) BoardBead {
-	v := Board(b, col, now)
+func BoardFromBrief(b *beadtype.Bead, col string, dropFailed bool, now time.Time) BoardBead {
+	v := Board(b, col, dropFailed, now)
 	v.FromDescriptionUnread = SourceOf(b) == beadtype.FollowUp
 	return v
 }
 
 // boardWith is Board with b's state s; readable says s could be read.
-func boardWith(b *beadtype.Bead, col string, s State, readable bool, now time.Time) BoardBead {
+func boardWith(b *beadtype.Bead, col string, s State, readable, dropFailed bool, now time.Time) BoardBead {
 	v := BoardBead{ID: b.ID, Title: b.Title, Type: b.Type, Priority: b.Priority, Column: col, Risks: beadtype.RiskWords(b.Labels),
-		Waiting: b.Status != beadtype.StatusClosed && b.Has(beadtype.NeedsHuman), Dropping: b.Has(beadtype.DropRequested), Holder: b.Assignee,
+		Waiting: b.Status != beadtype.StatusClosed && b.Has(beadtype.NeedsHuman), Dropping: b.Has(beadtype.DropRequested), DropFailed: dropFailed, Holder: b.Assignee,
 		Ready: b.Has(beadtype.Ready), Shaped: Shaped(b), SetAside: b.Has(beadtype.SetAside), Parent: b.Parent, Created: b.CreatedAt, Updated: b.UpdatedAt,
 		Goal: GoalOf(b), Urgent: Urgent(b), Illegal: illegal(b, s)}
 	v.setSource(b)

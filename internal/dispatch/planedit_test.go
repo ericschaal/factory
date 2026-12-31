@@ -105,7 +105,7 @@ func TestE2ERecoverPlanEdit(t *testing.T) {
 			}
 			if test.directEdit {
 				col := pipeline.Column(got, state, false, restarted.Now())
-				card := pipeline.Board(got, col, restarted.Now())
+				card := pipeline.Board(got, col, false, restarted.Now())
 				if got.Title != old.Title || !got.Has("lead-edited") || !got.Has(pipeline.PlanEditPending) ||
 					!slices.Equal(got.Dependencies, old.Dependencies) ||
 					col != pipeline.ColNeedsYou || !strings.Contains(card.Signal, "Plan edit conflict") || card.CanQueue {
