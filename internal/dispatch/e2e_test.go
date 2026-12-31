@@ -1848,13 +1848,27 @@ func (h *harness) breakFetch() (restore func()) {
 	return func() { run(h.t, h.repo, "git", "remote", "set-url", "origin", h.gh.remote) }
 }
 
-// While the tick's fetch fails, no run starts and nothing counts as a
-// failure; once it works again, the bead starts.
+// While the tick's fetch fails, the failure is logged with Git's diagnostic,
+// no run starts, and nothing counts as a failure; once it works again, the
+// bead starts.
 func TestE2EFailedFetchStartsNothing(t *testing.T) {
 	h := newHarness(t, 1, true)
 	id := h.bead("Offline", "off.txt", "off\n")
 	restore := h.breakFetch()
 	h.startsNone(3)
+	var loggedFetchErr bool
+	for line := range strings.SplitSeq(h.out.String(), "\n") {
+		if strings.Contains(line, " "+h.r.Name+": ") &&
+			strings.Contains(line, "PR checks and new runs wait for the next tick") &&
+			strings.Contains(line, "gone.git") &&
+			strings.Contains(line, "does not appear to be a git repository") {
+			loggedFetchErr = true
+			break
+		}
+	}
+	if !loggedFetchErr {
+		t.Fatalf("failed fetch was not logged with repo name, notice, and git diagnostic:\n%s", h.out.String())
+	}
 	if got := h.starts(id, "implement-bead new"); len(got) != 0 {
 		t.Fatalf("runs started while fetch failed: %v", got)
 	}

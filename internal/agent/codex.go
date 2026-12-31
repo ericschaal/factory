@@ -62,6 +62,12 @@ func (c *Codex) Args(s Spec, prompt, schemaFile string) []string {
 // tools such as go vanish from a run in a container.
 var codexShell = []string{"-c", "allow_login_shell=false"}
 
+// codexNoAccountTools turns off the features that start the tool servers of
+// the plugins and apps installed on the signed-in ChatGPT account, which
+// nobody chose for a run. Codex refuses to start on a feature name it does
+// not know, so a version that drops one of these fails every run that sets it.
+var codexNoAccountTools = []string{"--disable", "plugins", "--disable", "apps"}
+
 // codexEffort is the config override that sets s's reasoning effort, none
 // for the model's default.
 func codexEffort(s Spec) []string {
@@ -167,6 +173,7 @@ const codexReviewInterrupted = "Review was interrupted"
 func codexExec(s Spec) []string {
 	cmd := []string{"codex", "exec", "--json", "-m", s.Model, "--dangerously-bypass-approvals-and-sandbox",
 		"--skip-git-repo-check", "-C", container.RepoDir}
+	cmd = append(cmd, codexNoAccountTools...)
 	cmd = append(cmd, codexShell...)
 	return append(cmd, codexEffort(s)...)
 }
