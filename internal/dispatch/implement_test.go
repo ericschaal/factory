@@ -4,9 +4,12 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"syscall"
 	"testing"
@@ -713,4 +716,156 @@ func TestAnswerCommitsWhenEventLogIsUnavailable(t *testing.T) {
 	if err != nil || len(got) != 1 || got[0].Text != "Go with A: drop criterion 1." || got[0].QuestionID == "" {
 		t.Errorf("answers from metadata: %+v, %v", got, err)
 	}
+}
+
+type discoveredBeadStore struct {
+	beadStore
+	beads   []beads.Bead
+	listAll bool
+	lists   int
+	filed   []beads.Spec
+	failAt  int
+	failErr error
+}
+
+func (s *discoveredBeadStore) List(_ context.Context, status, _ string) ([]beads.Bead, error) {
+	s.lists++
+	if status != beads.StatusAll {
+		return nil, fmt.Errorf("unexpected status %q", status)
+	}
+	s.listAll = true
+	return slices.Clone(s.beads), nil
+}
+
+func (s *discoveredBeadStore) File(_ context.Context, _ string, spec beads.Spec) (string, error) {
+	if s.failErr != nil && len(s.filed)+1 == s.failAt {
+		return "", s.failErr
+	}
+	s.filed = append(s.filed, spec)
+	return fmt.Sprintf("demo-new-%d", len(s.filed)), nil
+}
+
+func TestFileDiscoveredReportOrderAndReuse(t *testing.T) {
+	t.Parallel()
+	t.Run("report order, reuse and newly filed records", func(t *testing.T) {
+		t.Parallel()
+		store := &discoveredBeadStore{
+			beads: []beads.Bead{
+				{ID: "demo-1", Title: "Source bead", Status: beads.StatusOpen},
+				{ID: "demo-closed", Title: "Existing Closed", Status: beads.StatusClosed},
+				{ID: "demo-clash-1", Title: "Colliding Repo", Status: beads.StatusOpen},
+				{ID: "demo-clash-2", Title: "colliding repo", Status: beads.StatusClosed},
+				{ID: "demo-known-repo", Title: "Known Over Repo", Status: beads.StatusOpen},
+				{ID: "demo-earlier", Title: "Renamed away", Status: beads.StatusOpen},
+			},
+		}
+		path := t.TempDir()
+		r := &Repo{Name: "demo", Path: path, BD: store, Log: events.Open(path, "demo")}
+		d := &Dispatcher{Out: io.Discard}
+		known := map[string]string{
+			"known over repo": "demo-known-wins",
+			"earlier bead":    "demo-earlier",
+		}
+		specs := []contract.BeadSpec{
+			{
+				Title:       "First New",
+				Type:        "bug",
+				Priority:    1,
+				Description: "Found while working",
+				Criteria:    []string{"First criterion", "Second criterion"},
+				Design:      "Fix in internal/dispatch",
+			},
+			{Title: "existing closed", Type: "task", Priority: 2, Description: "reused from closed repo bead"},
+			{Title: "KNOWN OVER REPO", Type: "task", Priority: 2, Description: "earlier round wins over repo"},
+			{Title: "first new", Type: "bug", Priority: 1, Description: "duplicate reported in different case"},
+			{Title: "COLLIDING REPO", Type: "chore", Priority: 3, Description: "reuses last colliding repo bead"},
+			{Title: "Second New", Type: "task", Priority: 2, Description: "Second newly filed bead"},
+			{Title: "Earlier Bead", Type: "chore", Priority: 3, Description: "reuses earlier round after rename"},
+		}
+
+		ids, filed, err := d.fileDiscovered(t.Context(), r, "demo-1", specs, known)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !store.listAll || store.lists != 1 {
+			t.Fatalf("List called %d times with StatusAll=%v, want once with StatusAll", store.lists, store.listAll)
+		}
+		wantIDs := []string{
+			"demo-new-1",
+			"demo-closed",
+			"demo-known-wins",
+			"demo-new-1",
+			"demo-clash-2",
+			"demo-new-2",
+			"demo-earlier",
+		}
+		if !slices.Equal(ids, wantIDs) {
+			t.Errorf("ids = %v, want %v", ids, wantIDs)
+		}
+		wantFiled := []runrec.Filed{
+			{Title: "First New", ID: "demo-new-1"},
+			{Title: "Second New", ID: "demo-new-2"},
+		}
+		if !slices.Equal(filed, wantFiled) {
+			t.Errorf("filed = %+v, want %+v", filed, wantFiled)
+		}
+		if len(store.filed) != 2 {
+			t.Fatalf("File called %d times, want 2: %+v", len(store.filed), store.filed)
+		}
+		first := store.filed[0]
+		if first.Source != beadtype.FollowUp || first.Title != "First New" || first.Type != "bug" ||
+			first.Priority != 1 || first.Description != "Found while working" ||
+			first.Acceptance != "- [ ] First criterion\n- [ ] Second criterion\n" ||
+			first.Design != "Fix in internal/dispatch" ||
+			!slices.Equal(first.Deps, []string{beadtype.DiscoveredFrom("demo-1")}) {
+			t.Errorf("first filed spec = %+v", first)
+		}
+		evs, err := r.Log.Read()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(evs) != 2 || evs[0].Bead != "demo-new-1" || evs[0].Event != events.BeadFiled ||
+			evs[1].Bead != "demo-new-2" || evs[1].Event != events.BeadFiled {
+			t.Errorf("events = %+v, want only two bead.filed events for newly filed beads", evs)
+		}
+	})
+
+	t.Run("failed filing aborts without recording or emitting event", func(t *testing.T) {
+		t.Parallel()
+		fileErr := errors.New("bd file failed")
+		store := &discoveredBeadStore{failAt: 2, failErr: fileErr}
+		path := t.TempDir()
+		r := &Repo{Name: "demo", Path: path, BD: store, Log: events.Open(path, "demo")}
+		d := &Dispatcher{Out: io.Discard}
+		specs := []contract.BeadSpec{
+			{Title: "First New", Type: "task", Priority: 2, Description: "succeeds"},
+			{Title: "Second New", Type: "task", Priority: 2, Description: "fails"},
+			{Title: "second new", Type: "task", Priority: 2, Description: "would reuse if recorded prematurely"},
+		}
+		ids, filed, err := d.fileDiscovered(t.Context(), r, "demo-1", specs, nil)
+		if !errors.Is(err, fileErr) {
+			t.Fatalf("err = %v, want %v", err, fileErr)
+		}
+		if ids != nil || filed != nil {
+			t.Errorf("got ids=%v filed=%v on error, want nil", ids, filed)
+		}
+		evs, err := r.Log.Read()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(evs) != 1 || evs[0].Bead != "demo-new-1" {
+			t.Errorf("events = %+v, want only first bead event", evs)
+		}
+	})
+
+	t.Run("empty specs skips list", func(t *testing.T) {
+		t.Parallel()
+		store := &discoveredBeadStore{}
+		r := &Repo{Name: "demo", Path: t.TempDir(), BD: store}
+		d := &Dispatcher{Out: io.Discard}
+		ids, filed, err := d.fileDiscovered(t.Context(), r, "demo-1", nil, nil)
+		if err != nil || ids != nil || filed != nil || store.lists != 0 {
+			t.Fatalf("empty specs: ids=%v filed=%v err=%v lists=%d", ids, filed, err, store.lists)
+		}
+	})
 }
