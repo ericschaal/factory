@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -337,5 +338,83 @@ func TestE2EAuditForced(t *testing.T) {
 	}
 	if runs != 2 {
 		t.Errorf("%d audits: the request was used more than once", runs)
+	}
+}
+
+func TestFileAuditEvents(t *testing.T) {
+	t.Parallel()
+	specs := []beads.Spec{{Title: "Drop unused helper"}, {Title: "Check file errors"}}
+	for _, tc := range []struct {
+		name       string
+		unwritable bool
+	}{
+		{name: "writable"},
+		{name: "unwritable", unwritable: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			store := newMemBeadStore()
+			path := t.TempDir()
+			r := &Repo{Name: "demo", Path: path, BD: store, Log: events.Open(path, "demo")}
+			journal := events.Path(path)
+			if tc.unwritable {
+				if err := os.MkdirAll(journal, 0o755); err != nil {
+					t.Fatal(err)
+				}
+			}
+			var out strings.Builder
+			d := &Dispatcher{Out: &out}
+			if err := d.fileAudit(t.Context(), r, specs); err != nil {
+				t.Fatal(err)
+			}
+			if len(store.beads) != len(specs) {
+				t.Fatalf("filed %d beads, want %d", len(store.beads), len(specs))
+			}
+			for i, spec := range specs {
+				id := fmt.Sprintf("demo-%d", i+1)
+				if b := store.beads[id]; b == nil || b.Title != spec.Title {
+					t.Fatalf("bead %s = %+v, want title %q", id, b, spec.Title)
+				}
+			}
+
+			if tc.unwritable {
+				lines := strings.Split(strings.TrimSuffix(out.String(), "\n"), "\n")
+				if len(lines) != len(specs) {
+					t.Fatalf("want one log line per proposal, got %q", out.String())
+				}
+				for i, line := range lines {
+					want := fmt.Sprintf("demo demo-%d: record bead.filed: open %s: %s", i+1, journal, syscall.EISDIR)
+					if !strings.HasSuffix(line, want) {
+						t.Errorf("log line %q, want suffix %q", line, want)
+					}
+				}
+				return
+			}
+
+			if out.Len() != 0 {
+				t.Errorf("unexpected dispatcher log: %q", out.String())
+			}
+			got, err := events.Read(journal)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(got) != len(specs) {
+				t.Fatalf("got %d events, want %d", len(got), len(specs))
+			}
+			for i, ev := range got {
+				if ev.Event != events.BeadFiled || ev.Bead != fmt.Sprintf("demo-%d", i+1) || ev.Title != specs[i].Title || ev.Detail != "audit" {
+					t.Errorf("unexpected event for %q: %+v", specs[i].Title, ev)
+				}
+			}
+		})
+	}
+}
+
+func TestFileAuditStopsOnCreateError(t *testing.T) {
+	t.Parallel()
+	store := &failingIdeaStore{}
+	specs := []beads.Spec{{Title: "First proposal"}, {Title: "Second proposal"}}
+	err := (&Dispatcher{}).fileAudit(t.Context(), &Repo{BD: store}, specs)
+	if err == nil || !strings.Contains(err.Error(), specs[0].Title) || store.calls != 1 {
+		t.Fatalf("fileAudit returned %v after %d calls, want first proposal error after one call", err, store.calls)
 	}
 }
