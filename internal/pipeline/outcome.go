@@ -190,15 +190,41 @@ var ErrHeadNotFetched = errors.New("PR head is not fetched yet")
 // down, or a network, image or volume it needs is missing.
 var ErrInfra = errors.New("container runtime failed")
 
-// LaunchFailure is the outcome kind of a run whose launch failed with err:
-// Interrupted when a network call or the container runtime failed or the
-// dispatcher is stopping, which is not the run's fault and counts no
-// failure; else Failed.
-func LaunchFailure(err error) string {
-	if errors.Is(err, ErrNetwork) || errors.Is(err, ErrInfra) || errors.Is(err, context.Canceled) {
-		return Interrupted
+// LaunchAction is what to do with a run whose process never started.
+type LaunchAction string
+
+const (
+	LaunchKeepClaim LaunchAction = "keep-claim" // a teardown is unconfirmed: leave the claim and workspace to recovery
+	LaunchFailed    LaunchAction = "failed"     // record a failure of the run
+	LaunchInterrupt LaunchAction = "interrupt"  // record an interruption, so consecutive runtime failures are counted
+	LaunchRelease   LaunchAction = "release"    // free the claim with no record, so the bead's state stays as it was
+)
+
+// LaunchOutcome is LaunchFailure's decision. Model and Session are what an
+// interruption's record carries; other actions leave them empty.
+type LaunchOutcome struct {
+	Action  LaunchAction
+	Model   string
+	Session string
+}
+
+// LaunchFailure decides what a launch of model that failed with err does to
+// its bead. The latest record is what the next run resumes, so an
+// interruption's record repeats the stopped run it would otherwise hide.
+func LaunchFailure(err error, model string, stopped *Stopped) LaunchOutcome {
+	switch {
+	case errors.Is(err, agentrun.ErrCleanup):
+		return LaunchOutcome{Action: LaunchKeepClaim}
+	case errors.Is(err, ErrInfra):
+		if stopped != nil {
+			return LaunchOutcome{Action: LaunchInterrupt, Model: stopped.Model, Session: stopped.Session}
+		}
+		return LaunchOutcome{Action: LaunchInterrupt, Model: model}
+	case errors.Is(err, ErrNetwork), errors.Is(err, context.Canceled):
+		return LaunchOutcome{Action: LaunchRelease}
+	default:
+		return LaunchOutcome{Action: LaunchFailed}
 	}
-	return Failed
 }
 
 // Classify decides whether the run still owns the bead and can deliver a
