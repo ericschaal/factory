@@ -34,6 +34,24 @@ of its reach. The factory drives the `docker` CLI only ([internal/container](../
   Ctrl-C cancels a login: the CLI runs under `--init`, and on a terminal
   Ctrl-C is docker's detach key, since a CLI drawing its own screen reads
   the key as input.
+- **The live planner runs in a container too, with its tools on the host.**
+  `factory plan` runs Claude Code or Codex in a container like a run's, with every
+  permission inside it and every sign-in the repo's config uses, as an
+  unattended planner run has
+  ([`PlannerSignIns`](../internal/dispatch/owner.go)). Reading beads and
+  GitHub, and filing beads, stay in an MCP server on the host: the firewall
+  keeps containers off the host, so the host reaches in, joining the
+  server to named pipes in the run volume, a pair for each connection, with `docker exec`
+  ([`ServeDoor`](../internal/dispatch/door_relay.go)): no port, no socket mount.
+  Nothing the session makes carries the factory home's label, so a starting
+  dispatcher's sweep leaves it alone; the next `factory plan` removes what a
+  killed one left. Its transcript leaves as a stream, like a run's result.
+- **A live Codex session starts no MCP server but the factory's.** The
+  sign-in alone brings more: Codex starts the servers of the plugins and
+  apps installed on the signed-in ChatGPT account, and those the clone's
+  `.codex/config.toml` configures. The first are turned off as features, the
+  clone's by Codex's own allowlist
+  ([`Codex.InteractiveArgs`](../internal/agent/codex_session.go)).
 - **A run's result leaves as a stream, never as files.** A container with
   no network and the run volume read-only prints a git bundle on stdout; the
   host writes it to a file it made and fetches that as hostile input

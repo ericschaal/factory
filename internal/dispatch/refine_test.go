@@ -632,6 +632,29 @@ func TestE2ERefineRetriesABeadChangedMidRound(t *testing.T) {
 	}
 }
 
+// A round a usage limit stopped says so on its end event, beside the
+// fingerprint that makes the next round wait as after any round that applied
+// nothing.
+func TestE2ERefineUsageLimitRecordsStopCause(t *testing.T) {
+	h := newHarness(t, 1, false)
+	h.be.refine = func(context.Context, agent.Spec, <-chan struct{}) agentrun.Result {
+		return agentrun.Result{Err: &agentrun.LimitError{Line: "Claude usage limit reached", Reset: time.Now().Add(time.Hour)}}
+	}
+	h.tick()
+	h.waitRefine()
+	ended := h.refineEvents(events.RefineEnded)
+	if len(ended) != 1 || ended[0].Stop != events.StopUsageLimit || ended[0].Detail != pipeline.NotApplied {
+		t.Fatalf("refine.ended = %+v, want one with stop %q and detail %q", ended, events.StopUsageLimit, pipeline.NotApplied)
+	}
+	last, err := h.d.lastRefine(h.r)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if last.Fingerprint != pipeline.NotApplied || last.Fails != 1 {
+		t.Errorf("last round = %+v, want fingerprint %q and one failure", last, pipeline.NotApplied)
+	}
+}
+
 func TestE2ERefineChangesRating(t *testing.T) {
 	h := newHarness(t, 1, false)
 	h.setBD(h.bd.Client)

@@ -95,11 +95,13 @@ func lifecycleMove(b *beads.Bead, s pipeline.State, a pipeline.LifecycleAction) 
 	return beads.Update{Status: m.Status, Add: m.Add, Remove: m.Remove}, m.State, nil
 }
 
-// lockBacklog takes repo r's lock on rewriting a Backlog bead's spec and
-// checks, which the planner (factory beads apply, its own process) and
-// refinement each hold from reading a bead to their guarded write: bd's
-// guards see only status and assignee, so without it one could write over
-// what the other wrote after its read. Release it with unlock.
+// lockBacklog takes repo r's lock on changing a Backlog bead, which the
+// planner (factory beads apply, its own process), refinement and the lead's
+// actions each hold from reading a bead to their last write: the later one
+// waits and reads what the earlier wrote, instead of losing its revision
+// guard to it, and a change of several writes or beads is not interleaved
+// with another. An edit made without the lock (bd by hand) is left to the
+// revision guard. Release it with unlock.
 func (r *Repo) lockBacklog(ctx context.Context) (unlock func(), err error) {
 	f, err := filelock.LockContext(ctx, filepath.Join(runsDir(r), "backlog.lock"))
 	if err != nil {

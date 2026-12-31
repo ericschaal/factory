@@ -39,6 +39,54 @@ func TestWithStatus(t *testing.T) {
 	}
 }
 
+func TestNeedOf(t *testing.T) {
+	const (
+		drop  = beadtype.DropRequested
+		human = beadtype.NeedsHuman
+		merge = beadtype.StageMerge
+	)
+	for _, c := range []struct {
+		name       string
+		status     string
+		labels     []string
+		dropFailed bool
+		autoMerge  bool
+		want       Need
+	}{
+		{name: "failed drop", status: "open", labels: []string{drop}, dropFailed: true, want: NeedDropFailed},
+		{name: "failed drop before a question and a merge", status: "open", labels: []string{merge, human, drop}, dropFailed: true, want: NeedDropFailed},
+		{name: "failed drop of a deferred bead", status: "deferred", labels: []string{drop}, dropFailed: true, want: NeedDropFailed},
+		{name: "failed drop no longer requested", status: "open", labels: []string{beadtype.StageCI}, dropFailed: true, want: NeedNothing},
+		{name: "question after a failed drop no longer requested", status: "blocked", labels: []string{human}, dropFailed: true, want: NeedAnswer},
+
+		{name: "pending drop", status: "open", labels: []string{drop}, want: NeedNothing},
+		{name: "pending drop hides a question", status: "blocked", labels: []string{beadtype.StageReview, human, drop}, want: NeedNothing},
+		{name: "pending drop hides a merge", status: "open", labels: []string{merge, drop}, want: NeedNothing},
+
+		{name: "question", status: "blocked", labels: []string{beadtype.StageImplement, human}, want: NeedAnswer},
+		{name: "question with auto-merge", status: "blocked", labels: []string{merge, human}, autoMerge: true, want: NeedAnswer},
+		{name: "question before a merge", status: "open", labels: []string{merge, human}, want: NeedAnswer},
+
+		{name: "merge by hand", status: "open", labels: []string{merge}, want: NeedMergeLook},
+		{name: "merge with auto-merge", status: "open", labels: []string{merge}, autoMerge: true, want: NeedNothing},
+		{name: "merge in progress", status: "in_progress", labels: []string{merge}, want: NeedNothing},
+		{name: "merge blocked", status: "blocked", labels: []string{merge}, want: NeedNothing},
+		{name: "implement", status: "open", labels: []string{beadtype.StageImplement}, want: NeedNothing},
+		{name: "changes", status: "open", labels: []string{beadtype.StageChanges}, want: NeedNothing},
+		{name: "ci", status: "open", labels: []string{beadtype.StageCI}, want: NeedNothing},
+		{name: "review", status: "open", labels: []string{beadtype.StageReview}, want: NeedNothing},
+		{name: "no stage", status: "open", want: NeedNothing},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			b := beadtype.Bead{Status: c.status, Labels: c.labels}
+			if got := NeedOf(&b, c.dropFailed, c.autoMerge); got != c.want {
+				t.Errorf("NeedOf(%s %v, dropFailed %v, autoMerge %v) = %d, want %d",
+					c.status, c.labels, c.dropFailed, c.autoMerge, got, c.want)
+			}
+		})
+	}
+}
+
 func TestStatusWord(t *testing.T) {
 	for _, c := range []struct {
 		name string

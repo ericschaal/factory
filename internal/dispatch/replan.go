@@ -31,6 +31,11 @@ import (
 // to be planned. An answer that sets the bead for later or closes it does that instead,
 // with no planner round (pipeline.PlanSend). It says what happens next.
 func RequestReplan(ctx context.Context, r *Repo, id, seen string, answers []pipeline.LeadAnswer, note string) (string, error) {
+	unlock, err := r.lockBacklog(ctx) // from the read through the guarded write
+	if err != nil {
+		return "", err
+	}
+	defer unlock()
 	b, err := r.BD.Show(ctx, id)
 	if err != nil {
 		return "", err
@@ -55,8 +60,12 @@ func RequestReplan(ctx context.Context, r *Repo, id, seen string, answers []pipe
 	}
 	switch send.Then {
 	case contract.ThenClose:
+		out, err := Drop(ctx, r, id, seen)
+		if err != nil {
+			return "", err
+		}
 		_ = r.BD.Comment(ctx, id, "", "The lead closed it: "+send.Why)
-		return Drop(ctx, r, id, "")
+		return out, nil
 	case contract.ThenPark:
 		return setAside(ctx, r, b, s, "The lead set it for later: "+send.Why)
 	}
@@ -65,10 +74,10 @@ func RequestReplan(ctx context.Context, r *Repo, id, seen string, answers []pipe
 	if err != nil {
 		return "", fmt.Errorf("%s: %w", id, err)
 	}
-	u.IfAssignee, u.IfStatus = beads.Ptr(""), b.Status
+	u.IfAssignee, u.IfStatus, u.IfRevision = beads.Ptr(""), b.Status, b.Revision
 	u.State = pipeline.Step(s, pipeline.Event{At: time.Now(), Answer: text, Replan: true})
 	if err := r.BD.Update(ctx, id, "", u); errors.Is(err, beads.ErrGuard) {
-		return "", fmt.Errorf("%s changed while sending; nothing was sent, look again", id)
+		return "", fmt.Errorf("%s: %w; nothing was sent, look again", id, pipeline.ErrStale)
 	} else if err != nil {
 		return "", err
 	}
@@ -93,6 +102,7 @@ func (d *Dispatcher) maybeReplan(ctx context.Context, r *Repo, ctrl *config.Cont
 	}
 	waiting, err := r.BD.List(ctx, "open,blocked,deferred", beads.Replan)
 	if err != nil {
+		d.logf("%s: replan: bd list: %v", r.Name, err)
 		return
 	}
 	waiting = slices.DeleteFunc(waiting, func(b beads.Bead) bool { return b.Has(pipeline.PlanEditPending) })
@@ -180,7 +190,7 @@ func (d *Dispatcher) replanRound(ctx context.Context, r *Repo, run, ws, id, mode
 	}
 	spec := agent.Spec{Dir: d.Workspace.RepoDir(ws), Skill: runrec.SkillPlan, Prompt: "replan " + d.Workspace.InputPath(ws, briefPath(r, run)),
 		JSONSchema: PlanSchema, PluginDir: r.PluginDir, LogPath: logPath(r, run), PIDPath: pidPath(r, run)}
-	if err := d.prepareSpec(ctx, r, run, ws, model, &spec, []string{"brief.md"}); err != nil {
+	if err := d.prepareSignedIn(ctx, r, run, ws, PlannerSignIns(r, model), &spec, []string{"brief.md"}); err != nil {
 		return "the planner could not start: " + err.Error(), agentrun.Result{}
 	}
 	var problem string
@@ -265,71 +275,6 @@ func listed(o beads.Bead) string {
 	return o.ID + " — " + o.Title
 }
 
-// setAside sets Backlog bead b, with state s, aside for the lead
-// (pipeline.MoveLater): refinement leaves it until the lead sends it to the
-// planner again. why goes on the bead.
-func setAside(ctx context.Context, r *Repo, b *beads.Bead, s pipeline.State, why string) (string, error) {
-	u, s, err := lifecycleMove(b, s, pipeline.LifecycleAction{Kind: pipeline.MoveLater})
-	if err != nil {
-		return "", fmt.Errorf("%s: %w", b.ID, err)
-	}
-	u.IfAssignee, u.IfStatus, u.State = beads.Ptr(""), b.Status, s
-	if err := r.BD.Update(ctx, b.ID, "", u); errors.Is(err, beads.ErrGuard) {
-		return "", fmt.Errorf("%s changed meanwhile; nothing was done, look again", b.ID)
-	} else if err != nil {
-		return "", err
-	}
-	_ = r.BD.Comment(ctx, b.ID, "", why)
-	_ = r.Log.Add(events.Event{Bead: b.ID, Title: b.Title, Event: events.BeadParked, Detail: pipeline.OneLine(why, 120)})
-	return b.ID + " is set for later: nothing works on it until you queue it or send it to the planner.", nil
-}
-
-// migrateLater rewrites every bead of every repo that carries the Later
-// encoding taking a bead back used to write (pipeline.LegacyLater) to the one
-// encoding, each in a write guarded on the status and assignee it was read
-// with: a bead that moved meanwhile is left to the next start. It runs when
-// the dispatcher starts; a repo it cannot read is logged and left as it is.
-func (d *Dispatcher) migrateLater(ctx context.Context) {
-	for _, r := range d.Repos {
-		n, err := migrateLater(ctx, r)
-		if err != nil {
-			d.logf("%s: rewriting beads set for later: %v", r.Name, err)
-		}
-		if n > 0 {
-			d.logf("%s: rewrote %d beads set for later", r.Name, n)
-		}
-	}
-}
-
-// migrateLater is Dispatcher.migrateLater for repo r: it returns how many
-// beads it rewrote.
-func migrateLater(ctx context.Context, r *Repo) (int, error) {
-	return sweep(ctx, r, beads.StatusAll, beads.SetAside, func(b *beads.Bead) (bool, error) {
-		return r.repairLifecycle(ctx, b.ID, b, pipeline.LegacyLater)
-	})
-}
-
-// Later is the lead's Not now on bead id, for the bead as they saw it (seen;
-// "" skips that check, for factory later): it waits in Later until they
-// queue it or send it to the planner.
-func Later(ctx context.Context, r *Repo, id, seen string) (string, error) {
-	b, err := r.BD.Show(ctx, id)
-	if err != nil {
-		return "", err
-	}
-	if seen != "" && pipeline.Hash(b) != seen {
-		return "", fmt.Errorf("%s: %w; nothing was done, look again", id, pipeline.ErrStale)
-	}
-	if err := pipeline.Replannable(b); err != nil {
-		return "", fmt.Errorf("%s: %w", id, err)
-	}
-	s, err := r.state(ctx, b)
-	if err != nil {
-		return "", err
-	}
-	return setAside(ctx, r, b, s, "The lead said not now.")
-}
-
 // CancelReplan takes bead id back from the planner into Later, as Not now
 // leaves a bead (pipeline.MoveReplanCancel). A replan already running still
 // files its plan.
@@ -354,9 +299,9 @@ func CancelReplan(ctx context.Context, r *Repo, id string) (string, error) {
 	if err != nil {
 		return "", fmt.Errorf("%s: %w", id, err)
 	}
-	u.IfStatus, u.State = b.Status, s
+	u.IfStatus, u.IfRevision, u.State = b.Status, b.Revision, s
 	if err := r.BD.Update(ctx, id, "", u); errors.Is(err, beads.ErrGuard) {
-		return "", fmt.Errorf("%s changed meanwhile; nothing was done, look again", id)
+		return "", fmt.Errorf("%s: %w; nothing was done, look again", id, pipeline.ErrStale)
 	} else if err != nil {
 		return "", err
 	}

@@ -435,25 +435,6 @@ func (c *Client) Lint(ctx context.Context, id string) string {
 	return err.Error()
 }
 
-// Create files a new bead and returns its id.
-func (c *Client) Create(ctx context.Context, actor, title, typ, priority, description string, deps []string) (string, error) {
-	args := []string{"--actor", actor, "create", "--title", title, "--silent"}
-	if typ != "" {
-		args = append(args, "--type", typ)
-	}
-	if _, err := strconv.Atoi(strings.TrimPrefix(strings.ToUpper(priority), "P")); err == nil {
-		args = append(args, "--priority", priority)
-	}
-	if description != "" {
-		args = append(args, "--description", description)
-	}
-	if len(deps) > 0 {
-		args = append(args, "--deps", strings.Join(deps, ","))
-	}
-	out, err := c.bd(ctx, args...)
-	return strings.TrimSpace(string(out)), err
-}
-
 // KVGet returns the value bd keeps under key, and whether one is set; bd
 // reads a value set to "" as never set.
 func (c *Client) KVGet(ctx context.Context, key string) (value string, found bool, err error) {

@@ -45,6 +45,8 @@ func (d *Dispatcher) tickRepo(ctx context.Context, r *Repo, ctrl *config.Control
 		// A bead whose lost run was reaped may be droppable now.
 		if fresh, err := r.BD.List(ctx, "", ""); err == nil {
 			notClosed = fresh
+		} else {
+			d.logf("%s: bd list after recovery: %v", r.Name, err)
 		}
 	}
 	dropping := d.dropRequested(ctx, r, pipeline.DropRequests(notClosed))
@@ -176,34 +178,6 @@ func (d *Dispatcher) observeAndDecide(ctx context.Context, r *Repo, ctrl *config
 	r.failedLogs = logs
 	d.unobservedLast[r.Name] = obs.unobserved
 	return obs
-}
-
-// unreadable tells the lead, once, that a bead's stored state cannot be
-// read: the dispatcher leaves the bead alone until it is fixed.
-func (d *Dispatcher) unreadable(ctx context.Context, r *Repo, b *beads.Bead, err error) {
-	d.noticeOnce(ctx, r,
-		events.Event{Bead: b.ID, Title: b.Title, Event: events.StateUnreadable, Detail: pipeline.OneLine(err.Error(), 160)},
-		notify.Notice{Kind: notify.Failed, Repo: r.Name, Bead: b.ID, Title: b.Title,
-			Line: "Its saved progress cannot be read, so the factory leaves it alone.",
-			Body: []string{fmt.Sprintf("To start it over: bd update %s --unset-metadata %s", b.ID, beads.MetaKey)}})
-}
-
-// mergeHeld tells the lead, once per distinct error, that a stage:merge bead
-// could not be observed and so holds the repo's merge line
-// (pipeline.MergeLine). It stands in for unreadable on such a bead, so the
-// lead gets one notice, with the way to start the bead over when its state
-// is what cannot be read.
-func (d *Dispatcher) mergeHeld(ctx context.Context, r *Repo, b *beads.Bead, err error) {
-	detail := pipeline.OneLine(err.Error(), 160)
-	fix := "Fix the cause, or drop it: factory drop " + b.ID
-	if errors.Is(err, pipeline.ErrStateUnreadable) {
-		fix = fmt.Sprintf("To start it over: bd update %s --unset-metadata %s, or drop it: factory drop %s", b.ID, beads.MetaKey, b.ID)
-	}
-	d.noticeOnce(ctx, r,
-		events.Event{Bead: b.ID, Title: b.Title, Event: events.MergeHeld, Detail: detail},
-		notify.Notice{Kind: notify.Failed, Repo: r.Name, Bead: b.ID, Title: b.Title,
-			Line: fmt.Sprintf("It cannot be observed, so no PR in %s merges until it is fixed: %s", r.Name, detail),
-			Body: []string{fix}})
 }
 
 // lastStarts is when each model last started a build or review run:
@@ -389,28 +363,6 @@ func (d *Dispatcher) dispatcherRecord(v pipeline.View, mode, outcome, handoff st
 	return w
 }
 
-// escalated logs an escalation and asks the lead the way an engineer asks
-// a lead: the recommended path, with OK, Stop and Tell me more. Nothing
-// moves on silence; the bead waits for the answer. Without a question q, Stop
-// is bound to the bead's latest question in b's state, which an escalation
-// without one leaves as it is.
-func (d *Dispatcher) escalated(ctx context.Context, r *Repo, b *beads.Bead, kind notify.Kind, q *contract.Question, pr string) {
-	s, _ := r.state(ctx, b)
-	n := notify.Notice{Kind: kind, Repo: r.Name, Bead: b.ID, Title: b.Title, Link: pr,
-		Line:    "It needs you, but no question was recorded. Reply with what to do.",
-		Options: []notify.Option{{Label: "Stop", Data: answerData(r.Name, b.ID, s.QuestionID(), "stop")}}}
-	if q != nil {
-		n.Line = q.Line()
-		n.Options = []notify.Option{
-			{Label: "OK", Data: answerData(r.Name, b.ID, q.ID, "ok")},
-			{Label: "Stop", Data: answerData(r.Name, b.ID, q.ID, "stop")},
-			{Label: "Tell me more", Data: answerData(r.Name, b.ID, q.ID, "more")},
-		}
-	}
-	_ = r.Log.Add(events.Event{Bead: b.ID, Title: b.Title, Event: events.Escalated, Detail: pipeline.OneLine(n.Line, 160), Link: pr})
-	d.send(ctx, n.Message())
-}
-
 // noticeNewBeads logs bead.filed once per bead in listed created since the
 // log began.
 func (d *Dispatcher) noticeNewBeads(r *Repo, listed []beads.Bead) {
@@ -427,85 +379,4 @@ func (d *Dispatcher) noticePR(r *Repo, b *beads.Bead, pr *github.PR) {
 	if pr.State == github.PROpen {
 		_, _ = r.Log.Once(events.Event{Bead: b.ID, Title: b.Title, Event: events.BranchPushed, Detail: pr.HeadRefOid, Link: pr.URL})
 	}
-}
-
-// rerun records the rerun on the bead, then reruns the failed jobs of each
-// workflow run behind the failed checks. The record counts reruns per head
-// (pipeline.TriageCI), so it comes first: a rerun GitHub refuses still
-// counts, and a run refused every time ends with the lead asked. Without the
-// record nothing is rerun; the next tick decides again.
-func (d *Dispatcher) rerun(ctx context.Context, r *Repo, v pipeline.View, a pipeline.Rerun) {
-	b := v.Bead
-	names := make([]string, 0, len(a.Checks))
-	for _, c := range a.Checks {
-		names = append(names, c.Label())
-	}
-	why := "the jobs stopped before the checks could finish"
-	if a.Kind == pipeline.RerunFlaky {
-		why = "the author judged the failure flaky and unrelated to the change"
-	}
-	w := d.ownRecord(runrec.ModeRerun, b.Stage())
-	w.PR, w.Head = v.PR.URL, a.Head
-	w.Handoff, w.Rerun = "reran "+strings.Join(names, ", ")+": "+why, pipeline.RerunFacts(a)
-	u := beads.Update{IfAssignee: beads.Ptr(""), IfStatus: beads.StatusOpen}
-	if err := d.commit(ctx, r, b.ID, actorDispatcher, v.State, &w, u); err != nil {
-		d.logf("%s %s: rerun record, nothing rerun: %v", r.Name, b.ID, err)
-		return
-	}
-	done := map[int64]bool{}
-	for _, c := range a.Checks {
-		id := c.RunID()
-		if id == 0 || done[id] {
-			continue
-		}
-		done[id] = true
-		if err := r.GH.RerunFailed(ctx, id); err != nil {
-			d.logf("%s %s: rerun %d: %v", r.Name, b.ID, id, err)
-		}
-	}
-	_ = r.Log.Add(events.Event{Bead: b.ID, Title: b.Title, Event: events.CIRerun, Detail: a.Kind + ": " + strings.Join(names, ", "), Link: v.PR.URL})
-}
-
-// waitingApproval tells the lead, once per PR head, that checks at the head
-// wait for their approval of an environment deployment
-// (pipeline.WaitingApproval). The bead keeps waiting.
-func (d *Dispatcher) waitingApproval(ctx context.Context, r *Repo, v pipeline.View) {
-	checks := pipeline.WaitingApproval(v)
-	if len(checks) == 0 {
-		return
-	}
-	b, head := v.Bead, v.PR.HeadRefOid
-	d.noticeOnce(ctx, r,
-		events.Event{Bead: b.ID, Title: b.Title, Event: events.CIWaiting, Detail: "waiting for approval at " + head, Link: v.PR.URL},
-		notify.Notice{Kind: notify.Failed, Repo: r.Name, Bead: b.ID, Title: b.Title, Link: v.PR.URL,
-			Line: pipeline.WaitingApprovalLine(checks),
-			Body: []string{"Approve it on the PR's workflow run (Review deployments) to let CI run; the bead waits until then."}})
-}
-
-// noChecks restarts CI on a PR head whose checks stalled, or tells the lead.
-// When pipeline.RestartCI says so, it updates the branch from the base or
-// adds an empty commit (the new head starts CI) and records the restart; an
-// update conflict sends the bead to its author. A restart that failed records
-// nothing, so the next tick tries it again. Otherwise the lead hears of it
-// once per head: the bead keeps waiting, and a push starts CI again.
-func (d *Dispatcher) noChecks(ctx context.Context, r *Repo, v pipeline.View) {
-	b, head := v.Bead, v.PR.HeadRefOid
-	if pipeline.RestartCI(v) {
-		a := pipeline.RestartFor(v)
-		newHead, err := doRestart(ctx, r, v, a)
-		switch {
-		case err == nil:
-			d.restarted(ctx, r, v, a, newHead)
-			return
-		case a.Method == pipeline.RestartUpdate && isConflict(err):
-			d.updateConflicts(ctx, r, v)
-			return
-		}
-		d.logf("%s %s: %s to restart CI, trying again next tick: %v", r.Name, b.ID, a.Method, err)
-	}
-	d.noticeOnce(ctx, r,
-		events.Event{Bead: b.ID, Title: b.Title, Event: events.CINone, Detail: "no checks at " + head, Link: v.PR.URL},
-		notify.Notice{Kind: notify.Failed, Repo: r.Name, Bead: b.ID, Title: b.Title, Link: v.PR.URL,
-			Line: pipeline.NoChecksLine(v.CI),
-			Body: []string{"GitHub may have dropped the event that starts CI. Push to the branch to start it again; closing the PR drops the bead."}})
 }

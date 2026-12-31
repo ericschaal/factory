@@ -46,31 +46,21 @@ type Spec struct {
 	// agy's prompt still takes its skill from PluginDir, naming the image's
 	// paths. A confined run runs on the host and ignores it.
 	Container *Container
-	// Sandbox confines an interactive session on the host; Interactive
-	// refuses a session without one.
-	Sandbox *Sandbox
-	// MCP are an interactive session's MCP servers, by name: each one's
-	// command line. They run outside the sandbox.
+	// MCP are a live session's MCP servers, by name: each one's command
+	// line, run in the session's container.
 	MCP map[string][]string
-	// Subagents are the only subagents an interactive session may start, by
-	// name. Each has only its own Tools: no MCP server and no subagent of
-	// its own. A session with none starts no subagent.
+	// Subagents are subagents a live session may hand a task to, by name,
+	// besides Claude Code's own.
 	Subagents map[string]Subagent
 }
 
-// Subagent is a subagent an interactive session may hand a task to; it
-// reports back to the session. Its shell is in the session's sandbox.
+// Subagent is a subagent a live session may hand a task to; it reports back
+// to the session and runs in its container, with every tool but
+// DisallowedTools.
 type Subagent struct {
-	Description string // when the session should use it
-	Prompt      string // its system prompt
-	Tools       []string
-}
-
-// Sandbox confines an interactive session that runs on the host, in Claude
-// Code's sandbox: its shell reads only Dir and Read, writes nothing outside
-// the temp directory, and has no network; its file tools see only Dir.
-type Sandbox struct {
-	Read []string // more paths the shell may read, such as git's config
+	Description     string   `json:"description"` // when the session should use it
+	Prompt          string   `json:"prompt"`      // its system prompt
+	DisallowedTools []string `json:"disallowedTools,omitempty"`
 }
 
 // Run is a started run.
