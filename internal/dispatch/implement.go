@@ -273,9 +273,10 @@ func (j *implementJob) publish(ctx context.Context, lr *liveRun, filed []string)
 
 // fileDiscovered files the run's discovered beads, skipping a title an
 // earlier round of the bead filed (known, from its state), whatever that
-// bead is called now, and a title any bead has, so a repeated apply files
-// each once. They wait for planning: no stage label. It returns their ids,
-// and the ones it filed for the record.
+// bead is called now, and a title a non-closed bead or a closed bead
+// discovered from from already has, so a repeated apply files each once.
+// They wait for planning: no stage label. It returns their ids, and the ones
+// it filed for the record.
 func (d *Dispatcher) fileDiscovered(ctx context.Context, r *Repo, from string, specs []contract.BeadSpec, known map[string]string) ([]string, []runrec.Filed, error) {
 	if len(specs) == 0 {
 		return nil, nil, nil
@@ -284,7 +285,7 @@ func (d *Dispatcher) fileDiscovered(ctx context.Context, r *Repo, from string, s
 	if err != nil {
 		return nil, nil, err
 	}
-	idx := pipeline.NewFiledDiscovered(all, known)
+	idx := pipeline.NewFiledDiscovered(from, all, known)
 	ms := d.mergedPRs(r)
 	var ids []string
 	var filed []runrec.Filed
