@@ -1,8 +1,11 @@
 package pipeline
 
 import (
+	"strings"
 	"testing"
 	"time"
+
+	"github.com/ericschaal/factory/internal/beads/beadtype"
 )
 
 func TestDigestBeadsError(t *testing.T) {
@@ -66,5 +69,36 @@ func TestDigestBeadsError(t *testing.T) {
 				t.Errorf("Markdown:\ngot:\n%s\nwant:\n%s", got, wantMD)
 			}
 		})
+	}
+}
+
+func TestDigestUnreadableNeedsHumanRendered(t *testing.T) {
+	t.Parallel()
+	const stateErr = "w-1: metadata factory: unreadable state: version 99, this dispatcher reads 1"
+	open := []DigestBead{
+		{
+			Bead: beadtype.Bead{
+				ID:        "w-1",
+				Title:     "Choose rollout",
+				Status:    beadtype.StatusBlocked,
+				Labels:    []string{beadtype.StageReview, beadtype.NeedsHuman, beadtype.TierAdvanced},
+				CreatedAt: digestNow.Add(-30 * time.Hour),
+			},
+			StateErr: stateErr,
+		},
+	}
+	d := BuildDigest(open, nil, digestNow.Local(), digestNow)
+	md := d.Markdown("## Shipped\nNone.\n## In flight\nNone.", digestNow)
+
+	waiting := Section(md, "Waiting on you")
+	if waiting == "None." || strings.Contains(md, "## Waiting on you\nNone.") {
+		t.Fatalf("digest reported nobody waiting on the lead:\n%s", md)
+	}
+	wantWaiting := `- w-1 "Choose rollout" (stage:review), waiting 30h: could not read the state: ` + stateErr
+	if waiting != wantWaiting {
+		t.Errorf("Waiting on you section:\ngot:  %q\nwant: %q", waiting, wantWaiting)
+	}
+	if !strings.Contains(md, "open beads on them: 1") {
+		t.Errorf("digest missing advanced count:\n%s", md)
 	}
 }

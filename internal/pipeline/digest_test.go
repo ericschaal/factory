@@ -273,6 +273,115 @@ func TestDigestProseAndPRError(t *testing.T) {
 	}
 }
 
+func TestBuildDigestUnreadableState(t *testing.T) {
+	t.Parallel()
+	today := digestNow.Local()
+	const stateErr = "x-1: metadata factory: unreadable state: version 99, this dispatcher reads 1"
+
+	t.Run("needs-human waits from creation with diagnostic", func(t *testing.T) {
+		t.Parallel()
+		created := digestNow.Add(-50 * time.Hour)
+		b := beadtype.Bead{
+			ID:        "w-bad",
+			Title:     "Choose rollout",
+			Status:    beadtype.StatusBlocked,
+			Labels:    []string{beadtype.StageReview, beadtype.NeedsHuman, beadtype.TierAdvanced},
+			CreatedAt: created,
+		}
+		// Even if State carries stale values, StateErr takes precedence and uses CreatedAt.
+		d := BuildDigest([]DigestBead{{
+			Bead:     b,
+			State:    digestState(5*time.Hour, "ignored question"),
+			StateErr: "x-1: metadata factory:\nunreadable state: bad json",
+		}}, nil, today, digestNow)
+		if len(d.Waiting) != 1 {
+			t.Fatalf("Waiting = %+v, want 1 entry", d.Waiting)
+		}
+		if len(d.Stuck) != 0 {
+			t.Errorf("Stuck = %+v, want empty", d.Stuck)
+		}
+		w := d.Waiting[0]
+		if w.ID != "w-bad" || w.Title != "Choose rollout" || w.Stage != beadtype.StageReview {
+			t.Errorf("Waiting metadata = %+v", w)
+		}
+		if !w.Since.Equal(created) {
+			t.Errorf("Waiting.Since = %v, want creation time %v", w.Since, created)
+		}
+		wantQ := "could not read the state: x-1: metadata factory: unreadable state: bad json"
+		if w.Question != wantQ {
+			t.Errorf("Waiting.Question = %q, want %q", w.Question, wantQ)
+		}
+		if d.Advanced != 1 {
+			t.Errorf("Advanced = %d, want 1", d.Advanced)
+		}
+	})
+
+	t.Run("stuck eligibility follows creation-time fallback", func(t *testing.T) {
+		t.Parallel()
+		for _, tc := range []struct {
+			name      string
+			stage     string
+			status    string
+			age       time.Duration
+			extra     []string
+			wantStuck bool
+			wantAdv   int
+		}{
+			{"ci old enough", beadtype.StageCI, beadtype.StatusOpen, 30 * time.Hour, []string{beadtype.TierAdvanced}, true, 1},
+			{"review old enough", beadtype.StageReview, beadtype.StatusOpen, 25 * time.Hour, nil, true, 0},
+			{"merge old enough", beadtype.StageMerge, beadtype.StatusOpen, 48 * time.Hour, nil, true, 0},
+			{"ci at boundary", beadtype.StageCI, beadtype.StatusOpen, DigestStuckAfter, nil, false, 0},
+			{"ci fresh", beadtype.StageCI, beadtype.StatusOpen, 2 * time.Hour, []string{beadtype.TierAdvanced}, false, 1},
+			{"implement old", beadtype.StageImplement, beadtype.StatusOpen, 100 * time.Hour, []string{beadtype.TierAdvanced}, false, 1},
+			{"changes old", beadtype.StageChanges, beadtype.StatusOpen, 100 * time.Hour, nil, false, 0},
+			{"unstaged old", "", beadtype.StatusOpen, 100 * time.Hour, nil, false, 0},
+			{"blocked ci without needs-human", beadtype.StageCI, beadtype.StatusBlocked, 100 * time.Hour, nil, false, 0},
+			{"in_progress ci", beadtype.StageCI, beadtype.StatusInProgress, 100 * time.Hour, nil, false, 0},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				t.Parallel()
+				created := digestNow.Add(-tc.age)
+				var labels []string
+				if tc.stage != "" {
+					labels = append(labels, tc.stage)
+				}
+				labels = append(labels, tc.extra...)
+				b := beadtype.Bead{
+					ID:        "b-1",
+					Title:     "Bead",
+					Status:    tc.status,
+					Labels:    labels,
+					CreatedAt: created,
+				}
+				d := BuildDigest([]DigestBead{{
+					Bead:     b,
+					State:    digestState(100*time.Hour, ""),
+					StateErr: stateErr,
+				}}, nil, today, digestNow)
+				if len(d.Waiting) != 0 {
+					t.Errorf("Waiting = %+v, want empty", d.Waiting)
+				}
+				if got := len(d.Stuck) == 1; got != tc.wantStuck {
+					t.Fatalf("Stuck = %+v, want stuck=%v", d.Stuck, tc.wantStuck)
+				}
+				if tc.wantStuck {
+					s := d.Stuck[0]
+					if !s.Since.Equal(created) {
+						t.Errorf("Stuck.Since = %v, want creation time %v", s.Since, created)
+					}
+					wantReason := "could not read the state: " + stateErr
+					if s.Reason != wantReason {
+						t.Errorf("Stuck.Reason = %q, want %q", s.Reason, wantReason)
+					}
+				}
+				if d.Advanced != tc.wantAdv {
+					t.Errorf("Advanced = %d, want %d", d.Advanced, tc.wantAdv)
+				}
+			})
+		}
+	})
+}
+
 func TestDigestStuck(t *testing.T) {
 	mk := func(status string, labels ...string) beadtype.Bead {
 		return beadtype.Bead{ID: "x", Title: "x", Status: status, Labels: labels, CreatedAt: digestNow.Add(-1000 * time.Hour)}

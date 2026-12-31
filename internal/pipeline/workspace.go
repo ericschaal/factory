@@ -131,6 +131,22 @@ func OwnWorkspaces(homes map[string]string, home, prefix string) []string {
 	return out
 }
 
+// WorkspacesToSweep selects owned workspaces that no run resumes at startup,
+// in registered repo order and then in the order listed for each repo.
+func WorkspacesToSweep(owned, prefixes []string) []string {
+	var out []string
+	for _, prefix := range prefixes {
+		for _, id := range owned {
+			if strings.HasPrefix(id, prefix+WorkspaceReview) ||
+				strings.HasPrefix(id, prefix+WorkspaceProbe) ||
+				id == prefix+WorkspacePlanning {
+				out = append(out, id)
+			}
+		}
+	}
+	return out
+}
+
 // UnregisteredWorkspaces picks, from the runtime's workspaces with the
 // factory home that labels each, those home owns whose repo is no longer
 // registered, sorted: to tell the lead of, never to remove, since a repo

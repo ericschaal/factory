@@ -98,6 +98,47 @@ func TestLeftoverWorkspaces(t *testing.T) {
 	}
 }
 
+func TestWorkspacesToSweep(t *testing.T) {
+	for name, c := range map[string]struct {
+		owned, prefixes, want []string
+	}{
+		"repo order then owned order": {
+			owned:    []string{"a.review.1", "my.app.review.2", "a.probe.agy", "my.app.refine"},
+			prefixes: []string{"my.app.", "a."},
+			want:     []string{"my.app.review.2", "my.app.refine", "a.review.1", "a.probe.agy"},
+		},
+		"bare kind prefixes": {
+			owned:    []string{"r.review.", "r.probe.", "r.review", "r.probe"},
+			prefixes: []string{"r."},
+			want:     []string{"r.review.", "r.probe."},
+		},
+		"exact planning ID": {
+			owned:    []string{"r.refine.x", "r.refine", "r.refined"},
+			prefixes: []string{"r."},
+			want:     []string{"r.refine"},
+		},
+		"bead and live session": {
+			owned:    []string{"r.bead.b-1", "r.plan"},
+			prefixes: []string{"r."},
+		},
+		"unregistered repo": {
+			owned:    []string{"old.review.1", "old.probe.agy", "old.refine"},
+			prefixes: []string{"r."},
+		},
+		"matches both repo prefixes": {
+			owned:    []string{"r.review.refine"},
+			prefixes: []string{"r.", "r.review."},
+			want:     []string{"r.review.refine", "r.review.refine"},
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			if got := WorkspacesToSweep(c.owned, c.prefixes); !slices.Equal(got, c.want) {
+				t.Errorf("WorkspacesToSweep(%v, %v) = %v, want %v", c.owned, c.prefixes, got, c.want)
+			}
+		})
+	}
+}
+
 func TestUnregisteredWorkspaces(t *testing.T) {
 	const home = "/h"
 	registered := []string{"factory.", "my.app."}
