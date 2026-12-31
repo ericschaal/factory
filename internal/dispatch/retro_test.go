@@ -343,7 +343,7 @@ func TestRetroOff(t *testing.T) {
 	d, _, _, _ := retroRig(t, "")
 	d.Global().Retro = false
 	d.maybeRetro(context.Background())
-	d.retro.wg.Wait()
+	waitForHelpers(t, d)
 	if d.Tracker.(*fakeTracker).reads != 0 {
 		t.Error("the retro ran while off")
 	}
@@ -354,7 +354,7 @@ func TestRetroNoTarget(t *testing.T) {
 	d, bl, be, clock := retroRig(t, `{"findings":[]}`)
 	d.factorySlug = "o/elsewhere"
 	d.maybeRetro(context.Background())
-	d.retro.wg.Wait()
+	waitForHelpers(t, d)
 	if want := clock.Now().Add(time.Hour); len(be.prompts) != 0 || len(bl.specs) != 0 || !d.retro.next.Equal(want) {
 		t.Errorf("prompts %d, specs %d, next %v, want %v", len(be.prompts), len(bl.specs), d.retro.next, want)
 	}
@@ -364,7 +364,7 @@ func TestRetroNoTarget(t *testing.T) {
 func TestRetroRetry(t *testing.T) {
 	d, _, _, clock := retroRig(t, "not json")
 	d.maybeRetro(context.Background())
-	d.retro.wg.Wait()
+	waitForHelpers(t, d)
 	if want := clock.Now().Add(time.Hour); !d.retro.next.Equal(want) {
 		t.Errorf("next = %v, want %v", d.retro.next, want)
 	}
@@ -378,7 +378,7 @@ func TestRetroFilingRetry(t *testing.T) {
 	bl.fail = 1
 	ctx := context.Background()
 	d.maybeRetro(ctx)
-	d.retro.wg.Wait()
+	waitForHelpers(t, d)
 	if want := d.Now().Add(5 * time.Minute); len(bl.specs) != 0 || len(d.retro.pending) != 2 || !d.retro.next.Equal(want) {
 		t.Fatalf("specs %d, pending %d, next %v, want %v", len(bl.specs), len(d.retro.pending), d.retro.next, want)
 	}
