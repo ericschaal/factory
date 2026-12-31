@@ -62,6 +62,20 @@ func TestMergeFollowUpPRReadFails(t *testing.T) {
 	if strings.Contains(rec.Handoff, "not merged yet") {
 		t.Errorf("handoff = %q, must not say PR is not merged yet", rec.Handoff)
 	}
+	comments, err := h.bd.Comments(h.ctx, id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(comments) == 0 {
+		t.Fatalf("no bead comments recorded for %s", id)
+	}
+	lastComment := comments[len(comments)-1].Text
+	if !strings.Contains(lastComment, "could not confirm") || !strings.Contains(lastComment, readErr) {
+		t.Errorf("bead comment = %q, want it to say merge could not be confirmed with %q", lastComment, readErr)
+	}
+	if strings.Contains(lastComment, "still open") || strings.Contains(lastComment, "not merged yet") {
+		t.Errorf("bead comment = %q, must not claim the PR is still open or not merged yet", lastComment)
+	}
 
 	evs, err := events.Read(events.Path(h.repo))
 	if err != nil {
