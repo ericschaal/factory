@@ -10,6 +10,7 @@ import (
 	"testing"
 
 	"github.com/ericschaal/factory/internal/agentrun"
+	"github.com/ericschaal/factory/internal/container"
 )
 
 func TestCodexArgs(t *testing.T) {
@@ -54,6 +55,19 @@ func TestCodexEffort(t *testing.T) {
 	}
 	if args := (&Codex{}).Args(Spec{Model: "gpt-6.2-sol"}, "go", ""); slices.ContainsFunc(args, func(a string) bool { return strings.HasPrefix(a, "model_reasoning_effort") }) {
 		t.Errorf("no effort asked, but got %q", args)
+	}
+}
+
+// A review run starts Codex twice, for its built-in review and for the
+// skill, and neither gets the account's plugins and apps.
+func TestCodexReviewRunCommands(t *testing.T) {
+	args := codexCmd(Spec{Model: "m", Review: "abc123"}, "go", "")
+	codex := []string{"codex", "exec", "--json", "-m", "m", "--dangerously-bypass-approvals-and-sandbox", "--skip-git-repo-check", "-C", container.RepoDir,
+		"--disable", "plugins", "--disable", "apps", "-c", "allow_login_shell=false"}
+	want := slices.Concat(codex, []string{"review", "--base", "abc123", "-o", container.ReviewDraft}, codex, []string{"--", "go"})
+	i := slices.Index(args, "codex")
+	if i < 0 || !slices.Equal(args[i:], want) {
+		t.Errorf("got\n  %q\nwant it to end in\n  %q", args, want)
 	}
 }
 
