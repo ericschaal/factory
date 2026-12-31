@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/ericschaal/factory/internal/agent"
 	"github.com/ericschaal/factory/internal/agentrun"
@@ -77,6 +78,9 @@ func (d *Dispatcher) maybeAudit(ctx context.Context, r *Repo, ctrl *config.Contr
 	id := newID(runrec.RunPrefix+"audit-", d.Now())
 	if err := r.Log.Add(events.Event{Event: events.AuditStarted, Run: id, Link: logPath(r, id), Model: model, Time: n.Now}); err != nil {
 		d.logf("%s: record audit start: %v", r.Name, err)
+		if n.Forced {
+			d.restoreAuditRequest(ctx, r)
+		}
 		return
 	}
 	clock := d.Now
@@ -175,6 +179,21 @@ func auditBrief(r *Repo, last pipeline.LastAudit, head string, own []beads.Bead)
 	return b.String()
 }
 
+func (d *Dispatcher) restoreAuditRequest(ctx context.Context, r *Repo) {
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
+	defer cancel()
+	if _, err := d.Control.UpdateContext(ctx, func(c *config.Control) { addAuditRequest(c, r) }); err != nil {
+		d.logf("%s: restore the forced audit request: %v; ask again with factory audit", r.Name, err)
+	}
+}
+
+func addAuditRequest(c *config.Control, r *Repo) {
+	key := controlKey(r)
+	if !slices.Contains(c.Audit, key) {
+		c.Audit = append(c.Audit, key)
+	}
+}
+
 // RequestAudit asks the dispatcher for a code audit in r without waiting
 // for pipeline.AuditMerges merges. It still waits for the audit's open
 // beads, and the message says how many there are.
@@ -183,11 +202,7 @@ func RequestAudit(ctx context.Context, ctrl config.ControlFile, r *Repo) (string
 	if err != nil {
 		return "", err
 	}
-	if _, err := ctrl.Update(func(c *config.Control) {
-		if !slices.Contains(c.Audit, controlKey(r)) {
-			c.Audit = append(c.Audit, controlKey(r))
-		}
-	}); err != nil {
+	if _, err := ctrl.Update(func(c *config.Control) { addAuditRequest(c, r) }); err != nil {
 		return "", err
 	}
 	if open := pipeline.AuditOpen(own); open > 0 {

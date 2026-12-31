@@ -122,6 +122,66 @@ func TestReplanAnswer(t *testing.T) {
 	}
 }
 
+func TestPlanSendRetry(t *testing.T) {
+	qs := []contract.Question{{Ask: "Which format?"}}
+	for _, tt := range []struct {
+		name    string
+		state   State
+		answers []LeadAnswer
+		note    string
+		want    Send
+		wantErr string
+	}{
+		{
+			name:  "resend kept answer",
+			state: State{Planning: qs, ReplanFailed: "timeout", Answer: "CSV"},
+			note:  " \t\n",
+			want:  Send{Retry: true},
+		},
+		{
+			name:  "resend at the round limit",
+			state: State{Planning: qs, ReplanFailed: "timeout", Answer: "CSV", PlanRounds: contract.MaxPlanRounds},
+			note:  " \t\n",
+			want:  Send{Retry: true},
+		},
+		{
+			name:    "new answer",
+			state:   State{Planning: qs, ReplanFailed: "timeout", Answer: "CSV"},
+			answers: []LeadAnswer{{Text: "JSON"}},
+			want:    Send{Answer: "The lead's answers for the planner:\n\n1. Which format?\n   JSON\n"},
+		},
+		{
+			name:    "new note at the round limit",
+			state:   State{Planning: qs, ReplanFailed: "timeout", Answer: "CSV", PlanRounds: contract.MaxPlanRounds},
+			note:    " Split it. ",
+			wantErr: "times already",
+		},
+		{
+			name:    "no kept answer",
+			state:   State{Planning: qs, ReplanFailed: "timeout"},
+			wantErr: "answer a question",
+		},
+		{
+			name:    "no prior failure",
+			state:   State{Planning: qs, Answer: "CSV"},
+			wantErr: "answer a question",
+		},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			got, err := PlanSend(tt.state, tt.answers, tt.note)
+			if tt.wantErr != "" {
+				if err == nil || !strings.Contains(err.Error(), tt.wantErr) {
+					t.Fatalf("err %v, want %q", err, tt.wantErr)
+				}
+				return
+			}
+			if err != nil || got != tt.want {
+				t.Errorf("got %+v, %v, want %+v", got, err, tt.want)
+			}
+		})
+	}
+}
+
 func TestPlanSend(t *testing.T) {
 	format := contract.Question{Ask: "CSV or JSON?", Pick: "A", Options: []contract.Option{{Choice: "CSV"}, {Choice: "JSON"}}}
 	done := contract.Question{Ask: "Done by #143?", Pick: "A", Options: []contract.Option{
@@ -152,14 +212,14 @@ func TestPlanSend(t *testing.T) {
 		{"nothing answered", []contract.Question{format}, []LeadAnswer{{}}, "", 0, "", "", false, "answer a question"},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
-			got, err := PlanSend(tt.qs, tt.as, tt.note, tt.rounds)
+			got, err := PlanSend(State{Planning: tt.qs, PlanRounds: tt.rounds}, tt.as, tt.note)
 			if tt.wantErr != "" {
 				if err == nil || !strings.Contains(err.Error(), tt.wantErr) {
 					t.Errorf("err %v, want %q", err, tt.wantErr)
 				}
 				return
 			}
-			if err != nil || got.Then != tt.then || got.Why != tt.why || (got.Answer != "") != tt.answer {
+			if err != nil || got.Retry || got.Then != tt.then || got.Why != tt.why || (got.Answer != "") != tt.answer {
 				t.Errorf("got %+v, %v; want then %q why %q answer %v", got, err, tt.then, tt.why, tt.answer)
 			}
 		})
