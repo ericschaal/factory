@@ -50,12 +50,11 @@ func (d *Dispatcher) maybeDigest(ctx context.Context) {
 	if len(due) == 0 {
 		return
 	}
-	go func() {
+	d.startHelper(ctx, func(ctx context.Context) {
 		got := make([]*pipeline.Digest, len(due))
 		var wg sync.WaitGroup
 		for i, r := range due {
-			wg.Add(1)
-			go func() { defer wg.Done(); got[i] = d.writeDigest(ctx, r, now.Local()) }()
+			wg.Go(func() { got[i] = d.writeDigest(ctx, r, now.Local()) })
 		}
 		wg.Wait()
 		var ds []repoDigest
@@ -67,7 +66,7 @@ func (d *Dispatcher) maybeDigest(ctx context.Context) {
 		if len(ds) > 0 {
 			d.send(ctx, digestNotice(ds, d.Now()).Message())
 		}
-	}()
+	})
 }
 
 const digestPrompt = `You write the prose of the factory's daily digest for %s, from its event log for %s only.

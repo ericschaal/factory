@@ -2,6 +2,7 @@ package dispatch
 
 import (
 	"context"
+	"errors"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -1203,5 +1204,106 @@ func TestE2ERefineThatCannotClearItsRequestLetsBuildsStart(t *testing.T) {
 	}
 	if c, _ := h.d.Control.Load(); !slices.Equal(c.Refine, []string{controlKey(h.r)}) {
 		t.Errorf("requests = %v, want the one still pending", c.Refine)
+	}
+}
+
+// A round that displaced a build for its turn and then cannot get its
+// workspace gives the turn back, however often the workspace fails: the
+// build starts while the round waits.
+func TestE2ERefineWithoutAWorkspaceLetsBuildsStart(t *testing.T) {
+	h := newHarness(t, 1, false)
+	id := h.bead("Build", "a.txt", "a\n")
+	if err := h.r.Log.Add(events.Event{Event: events.RefineWaited}); err != nil {
+		t.Fatal(err)
+	}
+	prepares := 0
+	h.ws.failClone = func(ws string) error {
+		if ws != planningWS(h.r) {
+			return nil
+		}
+		prepares++
+		return errors.New("no planning workspace")
+	}
+	h.tick()
+	h.waitRefine()
+	if n := len(h.records(id)); n != 0 || prepares != 1 {
+		t.Fatalf("%d runs of the build and %d workspaces tried on the round's turn, want the build displaced by 1", n, prepares)
+	}
+	h.buildTakesTheNextSlot(id, 1)
+	if prepares < 2 {
+		t.Errorf("%d workspaces tried, want the round to keep failing while the build starts", prepares)
+	}
+}
+
+// buildTakesTheNextSlot ticks once and checks that build id, not a round,
+// took the contested slot, after waited earlier turns of builds.
+func (h *harness) buildTakesTheNextSlot(id string, waited int) {
+	h.t.Helper()
+	h.tick()
+	h.waitRefine()
+	if n := len(h.refineEvents(events.RefineWaited)); n != waited+1 {
+		h.t.Errorf("%d turns of builds recorded, want %d: the build did not take the next contested slot\n%s", n, waited+1, h.out.String())
+	}
+	if n := len(h.refineEvents(events.RefineStarted)); n != 0 {
+		h.t.Errorf("%d rounds started on the build's turn, want 0", n)
+	}
+	h.until("the build's run", 3, func() bool { h.waitRefine(); return len(h.records(id)) > 0 })
+}
+
+// A due round that cannot start passes on the turn it displaced a build
+// for, and only that one: a round that took no contested slot leaves the
+// turn where it was.
+func TestRefineThatCannotStartPassesItsTurn(t *testing.T) {
+	for _, fault := range []string{"workspace", "journal"} {
+		for _, tc := range []struct {
+			name     string
+			took     pipeline.SlotTurn
+			wantTurn pipeline.SlotTurn
+		}{
+			{name: "its turn", took: pipeline.TurnRefine, wantTurn: pipeline.TurnRefine},
+			{name: "no contested slot", wantTurn: pipeline.TurnBuild},
+		} {
+			t.Run(fault+"/"+tc.name, func(t *testing.T) {
+				h := newHarness(t, 1, false)
+				id := h.bead("Build", "a.txt", "a\n")
+				if err := h.r.Log.Add(events.Event{Event: events.RefineWaited}); err != nil {
+					t.Fatal(err)
+				}
+				ctrl, err := h.d.Control.Load()
+				if err != nil {
+					t.Fatal(err)
+				}
+				due := h.d.refineDue(h.ctx, h.r, ctrl, true)
+				if due == nil || !due.room || due.turn != pipeline.TurnBuild {
+					t.Fatalf("no round with room due after a build's turn: %+v", due)
+				}
+				restore := func() { h.ws.failClone = nil }
+				if fault == "journal" {
+					restore = blockJournal(t, h.r)
+				} else {
+					h.ws.failClone = func(string) error { return errors.New("no planning workspace") }
+				}
+				h.d.maybeRefine(h.ctx, h.r, due, tc.took)
+				restore()
+
+				if n := len(h.d.planningRuns()); n != 0 {
+					t.Fatalf("%d planning runs, want the round not started", n)
+				}
+				if fault == "journal" && h.ws.exists(planningWS(h.r)) {
+					t.Error("the workspace of the round that did not start is left")
+				}
+				last, err := h.d.lastRefine(h.r)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if last.Turn != tc.wantTurn {
+					t.Errorf("turn = %q, want %q", last.Turn, tc.wantTurn)
+				}
+				if tc.took != pipeline.TurnRefine {
+					return
+				}
+				h.buildTakesTheNextSlot(id, 1)
+			})
+		}
 	}
 }
