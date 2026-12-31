@@ -102,7 +102,7 @@ func (d *Dispatcher) prepareReview(ctx context.Context, lr *liveRun, s pipeline.
 		PR:        contract.PR{Number: pr.Number, URL: pr.URL, Title: pr.Title, Body: pr.Body, Base: r.Branch(), Head: head},
 		Round:     rh.Round,
 		MaxRounds: rh.MaxRounds,
-		Checks:    passed(pr.Checks, r.RequiredChecks()),
+		Checks:    pipeline.ReviewCheckNames(pr.Checks, r.RequiredChecks()),
 		Worktree:  d.Workspace.RepoDir(ws),
 		Changed:   changed,
 		Earlier:   rh.Earlier,
@@ -191,21 +191,6 @@ func (d *Dispatcher) cloneReview(ctx context.Context, r *Repo, bead, ws, head st
 		return err
 	}
 	return d.Workspace.PinRules(ctx, r, ws, r.Branch())
-}
-
-// passed names the checks that gate the review: the required ones, or every
-// check on the PR when none is required.
-func passed(checks []github.Check, required []string) []string {
-	if len(required) > 0 {
-		return required
-	}
-	var out []string
-	for _, c := range checks {
-		if !slices.Contains(out, c.Label()) {
-			out = append(out, c.Label())
-		}
-	}
-	return out
 }
 
 func (j *reviewJob) check(ctx context.Context, _ *Dispatcher, r *Repo, raw []byte) error {

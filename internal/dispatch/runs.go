@@ -203,7 +203,7 @@ func (d *Dispatcher) recover(ctx context.Context, r *Repo, inProgress []beads.Be
 			d.logf("%s %s: stopped leftover run %s", r.Name, b.ID, b.Assignee)
 		}
 		lr := &liveRun{id: b.Assignee, repo: r, bead: b, started: b.StartedAt}
-		e := pipeline.Exit{Lost: true}
+		var res agentrun.Result
 		// A run that ended before the restart left its result in its log:
 		// apply it rather than throw the work away. Its provider's backend
 		// reads the log. A lost run keeps what it used and its session, so the
@@ -217,12 +217,10 @@ func (d *Dispatcher) recover(ctx context.Context, r *Repo, inProgress []beads.Be
 			if be, err := d.providerBackend(provider); err != nil {
 				d.logf("%s %s: cannot read the log of run %s: model %q: %v", r.Name, b.ID, b.Assignee, model, err)
 			} else {
-				res := agent.RecoverResult(be, logPath(r, b.Assignee), d.Now())
-				e.Lost = killed || res.Killed || res.Structured == nil
-				e.Result = res
+				res = agent.RecoverResult(be, logPath(r, b.Assignee), d.Now())
 			}
 		}
-		d.finish(ctx, lr, e)
+		d.finish(ctx, lr, pipeline.RecoveryExit(res, killed))
 		reaped = true
 	}
 	return reaped
@@ -305,7 +303,7 @@ func (d *Dispatcher) Shutdown() {
 		}
 		lr.run.Kill()
 		res := lr.run.Wait()
-		d.endRun(ctx, lr, pipeline.Exit{Result: res, TimedOut: lr.timedOut && res.Killed, Lost: res.Killed && !lr.timedOut})
+		d.endRun(ctx, lr, pipeline.ShutdownExit(res, lr.timedOut))
 	}
 	if err := d.stopPlanning(ctx); err != nil {
 		d.logf("waiting for planning rounds to stop: %v", err)
