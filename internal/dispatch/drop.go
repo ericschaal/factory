@@ -118,7 +118,7 @@ func requestDrop(ctx context.Context, r *Repo, id, seen string, live func(*beads
 	}
 	recorded = !b.Has(beads.DropRequested)
 	if recorded {
-		_ = r.Log.Add(events.Event{Bead: id, Title: b.Title, Event: events.DropRequested, Detail: b.Stage()})
+		r.leadEvent(events.Event{Bead: id, Title: b.Title, Event: events.DropRequested, Detail: b.Stage()})
 	}
 	return b, step, recorded, nil
 }

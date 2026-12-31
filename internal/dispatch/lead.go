@@ -183,7 +183,7 @@ func Pause(ctrl config.ControlFile, repos []*Repo, on bool) string {
 		ev, msg = events.FactoryPaused, "Paused: no new runs. Running agents finish their current bead."
 	}
 	for _, r := range repos {
-		_ = r.Log.Add(events.Event{Event: ev, Detail: "by the lead"})
+		r.leadEvent(events.Event{Event: ev, Detail: "by the lead"})
 	}
 	return msg
 }
