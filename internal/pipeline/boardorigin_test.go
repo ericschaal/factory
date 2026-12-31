@@ -25,9 +25,9 @@ func TestBoardSources(t *testing.T) {
 			b.Dependencies = []beadtype.Dep{{Type: "discovered-from", DependsOn: origin.ID}}
 		}
 		all = append(all, b)
-		cards = append(cards, Board(&b, ColShaping, now))
+		cards = append(cards, Board(&b, ColShaping, false, now))
 	}
-	cards = append(cards, Board(&beadtype.Bead{ID: "unknown"}, ColShaping, now))
+	cards = append(cards, Board(&beadtype.Bead{ID: "unknown"}, ColShaping, false, now))
 	got := BoardDeps(cards, all, nil)
 	for i, entry := range beadtype.Sources {
 		t.Run(entry.Name, func(t *testing.T) {
@@ -66,8 +66,8 @@ func TestFlakyFollowUpOriginPR(t *testing.T) {
 				Description:  fmt.Sprintf("CI check %q failed on %s at abcdef0, and the author judged it flaky and unrelated to the change:", `test "macOS"`, recorded),
 				Dependencies: []beadtype.Dep{{Type: "discovered-from", DependsOn: origin.ID}},
 			}
-			card := BoardDeps([]BoardBead{Board(&b, ColShaping, now)}, []beadtype.Bead{b, origin}, nil)[0]
-			detail := Detail(&b, ColShaping, State{}, now, func(string) string { return "" })
+			card := BoardDeps([]BoardBead{Board(&b, ColShaping, false, now)}, []beadtype.Bead{b, origin}, nil)[0]
+			detail := Detail(&b, ColShaping, State{}, false, now, func(string) string { return "" })
 			detail.SetOrigin(&origin)
 			if card.FromPR != recorded || detail.FromPR != recorded ||
 				card.FromPRSource != prFromDescription || detail.FromPRSource != prFromDescription {
@@ -82,7 +82,7 @@ func TestBoardOriginPRNumberSurvivesURLRemoval(t *testing.T) {
 		ID: "follow-up", Description: "Follow-up from the review of PR #349.",
 		Dependencies: []beadtype.Dep{{Type: "discovered-from", DependsOn: "origin"}},
 	}
-	card := Board(b, ColDone, time.Time{})
+	card := Board(b, ColDone, false, time.Time{})
 	const url = "https://github.com/acme/project/pull/349"
 	card.SetOrigin(&beadtype.Bead{
 		ID:       "origin",
