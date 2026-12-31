@@ -171,10 +171,11 @@ func requestQueue(ctx context.Context, r *Repo, b *beads.Bead, s pipeline.State)
 	return fmt.Sprintf("%s goes to be shaped: %s.\nIt joins the queue once refinement has shaped it; a risk it names waits for your Approve.", b.ID, b.Title), nil
 }
 
-// Approve is the lead's yes to the risks shaped bead id names: they are
-// marked approved, and the bead then joins the queue on its fair-share
-// turn, like a bead that names none (pipeline.Queueable). seen is the bead's
-// content as the lead saw it, as for Queue; "" skips that check.
+// Approve is the lead's yes to the risks shaped bead id names
+// (pipeline.DecideApprove): they are marked approved, and the bead then
+// joins the queue on its fair-share turn, like a bead that names none
+// (pipeline.Queueable). seen is the bead's content as the lead saw it, as
+// for Queue; "" skips that check.
 func Approve(ctx context.Context, r *Repo, id, seen string) (string, error) {
 	unlock, err := r.lockBacklog(ctx) // from the read through the guarded write
 	if err != nil {
@@ -188,19 +189,9 @@ func Approve(ctx context.Context, r *Repo, id, seen string) (string, error) {
 	if seen != "" && pipeline.Hash(b) != seen {
 		return "", fmt.Errorf("%s: %w; nothing was written, look again", id, pipeline.ErrStale)
 	}
-	risks := beadtype.Unapproved(b.Labels)
-	switch {
-	case pipeline.Unrefined(b):
-		return "", fmt.Errorf("%s has nothing to approve: refinement has not checked it yet; it shows in Needs you once it has", id)
-	case b.Stage() != "":
-		return "", fmt.Errorf("%s has nothing to approve: it is queued already", id)
-	case !pipeline.Shaped(b):
-		return "", fmt.Errorf("%s has nothing to approve: it is not ready, or it waits on someone", id)
-	case len(risks) == 0:
-		return "", fmt.Errorf("%s has no risk left to approve", id)
-	}
-	if _, err := pipeline.QueueStage(b); err != nil {
-		return "", fmt.Errorf("%s cannot be approved: %w", id, err)
+	risks, err := pipeline.DecideApprove(b)
+	if err != nil {
+		return "", fmt.Errorf("%s %w", id, err)
 	}
 	s, err := r.state(ctx, b)
 	if err != nil {
