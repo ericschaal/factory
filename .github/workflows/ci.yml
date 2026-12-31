@@ -98,9 +98,9 @@ jobs:
           fi
 
           status=0
+          events="$RUNNER_TEMP/events.json"
           # Give the race-enabled dispatch suites room for shared runner contention.
-          gotestsum --format standard-verbose --hide-summary=skipped \
-            --jsonfile-timing-events "$RUNNER_TEMP/timing.json" -- \
+          gotestsum --format standard-verbose --hide-summary=all --jsonfile "$events" -- \
             -race -count=1 -timeout=25m "${args[@]}" | tee "$RUNNER_TEMP/test.log" || status=$?
           if [ "$status" -ne 0 ]; then
             echo
@@ -108,7 +108,9 @@ jobs:
             grep -E -- '^\s*--- FAIL:|^panic:|WARNING: DATA RACE|^FAIL\s' "$RUNNER_TEMP/test.log" || echo 'no failure markers in the log'
             echo
             echo '=== slowest tests ==='
-            gotestsum tool slowest --num 15 --jsonfile "$RUNNER_TEMP/timing.json" || true
+            gotestsum tool slowest --num 15 --jsonfile "$events" || true
+            # Keep grouped failures in the job tail the dispatcher receives.
+            gotestsum --format dots --hide-summary=skipped --raw-command -- cat "$events" || true
             exit "$status"
           fi
           ! grep -- 'bd not installed' "$RUNNER_TEMP/test.log"
