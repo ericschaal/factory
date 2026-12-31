@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"slices"
-	"strings"
 
 	"github.com/ericschaal/factory/internal/container"
 	"github.com/ericschaal/factory/internal/contract"
@@ -55,15 +54,6 @@ func (d *Dispatcher) prepareImplement(ctx context.Context, lr *liveRun, s pipeli
 	if isNew {
 		lr.start.Session = ""
 	}
-	var stoppedModel string
-	if !isNew && s.Stopped != nil {
-		if m := strings.TrimSpace(s.Stopped.Model); m != "" {
-			resumingStopped := s.Stopped.Session != "" && lr.start.Session == s.Stopped.Session
-			if !resumingStopped {
-				stoppedModel = m
-			}
-		}
-	}
 	rules, _, err := r.Git.Show(ctx, start, "AGENTS.md")
 	if err != nil {
 		return nil, nil, err
@@ -85,7 +75,8 @@ func (d *Dispatcher) prepareImplement(ctx context.Context, lr *liveRun, s pipeli
 		Mode:     lr.start.Mode, Branch: branch, Base: base, Worktree: d.Workspace.RepoDir(beadWS(r, b.ID)),
 		Answer: s.Answer, Answers: answers, Test: r.Config().Test, Rules: rules,
 		HandUp: pipeline.CanHandUp(b, r.Config().Models, lr.start.Model), HandedUp: s.HandedUp,
-		StoppedModel: stoppedModel, Start: start, Limit: d.Timeout,
+		StoppedModel: pipeline.StoppedModel(isNew, s.Stopped, lr.start.Session),
+		Start:        start, Limit: d.Timeout,
 		MainRed: mainRed, Known: pipeline.KnownBroken(notClosed, b.ID),
 	}
 	if pr != nil && pr.State == github.PROpen {
