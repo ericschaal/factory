@@ -27,8 +27,8 @@ const RefineTurn = "its turn"
 // whatever the round. When a round that may make beads ready (room) and a
 // new build both want the last free slot, the side that did not take the
 // last contested slot takes it, builds first when neither has; a round with
-// no room takes no turn. It returns the runs to start and who took a
-// contested slot, "" when none was: then a round starts if a slot is left.
+// no room takes no turn. It returns the runs to start and the proposed
+// turn, "" when no slot was contested.
 func TakeTurns(picks []Candidate, free int, refineDue, room bool, last SlotTurn) ([]Candidate, SlotTurn) {
 	if !refineDue || !room || len(picks) < free {
 		return picks, ""
@@ -46,6 +46,15 @@ func TakeTurns(picks []Candidate, free int, refineDue, room bool, last SlotTurn)
 		return slices.Delete(slices.Clone(picks), build, build+1), TurnRefine
 	}
 	return picks, TurnBuild
+}
+
+// Settle returns the contested turn after the start attempts. A build
+// only costs refinement a turn if it leaves no slot for the round.
+func (t SlotTurn) Settle(freeSlot bool) SlotTurn {
+	if t == TurnBuild && freeSlot {
+		return ""
+	}
+	return t
 }
 
 // Next is l after the refinement event e, as the event log records it.
