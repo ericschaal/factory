@@ -87,22 +87,19 @@ def output_lines(events):
 
 def collect_output(lines, output):
     candidate = []
-    pending = deque(maxlen=TEST_LINES)
+    before = None
     running = []
     listing = False
     stack = timeout = False
     for line in lines:
         if not timeout and line.startswith(CRASH):
-            output.extend(pending)
-            pending.clear()
+            before = output.copy()
             candidate.clear()
             running.clear()
             stack = listing = False
-        elif not candidate:
-            output.append(line)
+        output.append(line)
+        if before is None:
             continue
-
-        pending.append(line)
         if len(candidate) < TRACE_LINES:
             candidate.append(line)
         if stack:
@@ -120,9 +117,8 @@ def collect_output(lines, output):
                 listing = False
 
     if stack:
-        return candidate, running, pending
-    output.extend(pending)
-    return [], [], ()
+        return candidate, running, before
+    return [], [], None
 
 
 def failures(events):
@@ -134,16 +130,16 @@ def failures(events):
         # test2json can emit deferred test results between a panic and
         # the package result. A new test frame means the process continued.
         if candidate and action not in RESULTS:
-            owner, output, crash, running, pending = candidate
+            owner, output, crash, running, before = candidate
             if action == "package-fail":
+                output.clear()
+                output.extend(before)
                 traces.append(crash)
                 for test in running or [owner]:
                     if test in active:
                         failed.append((test, active.pop(test)))
                 if not owner and output:
                     failed.append(("", output))
-            else:
-                output.extend(pending)
             candidate = None
 
         if action == "package-fail":
@@ -156,9 +152,9 @@ def failures(events):
                 failed.append((name, output))
         elif action == "output":
             output = active.get(name, deque(maxlen=TEST_LINES))
-            crash, running, pending = collect_output(output_lines(group), output)
+            crash, running, before = collect_output(output_lines(group), output)
             if crash:
-                candidate = name, output, crash, running, pending
+                candidate = name, output, crash, running, before
     return failed, traces
 
 
