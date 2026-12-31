@@ -7,6 +7,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/ericschaal/factory/internal/github/ghtype"
 	"github.com/ericschaal/factory/internal/runrec"
 )
 
@@ -127,6 +128,48 @@ func TestMergeLineQueueEjection(t *testing.T) {
 	v.PR.HeadRefOid, v.Approval.Reviewed = "h2", "h2"
 	if got := at(2 * MergeDeadline); got != "Enqueue" {
 		t.Errorf("new head: %s, want Enqueue", got)
+	}
+}
+
+func TestAfterMergeRequest(t *testing.T) {
+	long := strings.Repeat("x", 301)
+	cut := strings.Repeat("x", 300) + "…"
+	for _, tc := range []struct {
+		name        string
+		mergeErr    error
+		noAnswer    bool
+		pr          *ghtype.PR
+		readErr     error
+		want        MergeOutcome
+		wantRefused string
+		wantHandoff string
+	}{
+		{name: "no answer from GitHub", mergeErr: errors.New("HTTP 502"), noAnswer: true, want: MergeNoAnswer},
+		{name: "refused", mergeErr: errors.New("GraphQL: merges\n are not allowed"), want: MergeRefused,
+			wantRefused: "GraphQL: merges are not allowed",
+			wantHandoff: "GitHub refused the merge at h1: GraphQL: merges are not allowed"},
+		{name: "a long refusal is cut", mergeErr: errors.New(long), want: MergeRefused,
+			wantRefused: cut, wantHandoff: "GitHub refused the merge at h1: " + cut},
+		{name: "merged", pr: &ghtype.PR{State: ghtype.PRMerged}, want: MergeLanded},
+		{name: "accepted, PR still open", pr: &ghtype.PR{State: ghtype.PROpen}, want: MergePending,
+			wantHandoff: "GitHub accepted the merge at h1; the PR is not merged yet"},
+		{name: "accepted, PR read fails", readErr: errors.New("HTTP 502:\n bad gateway"), want: MergeUnconfirmed,
+			wantHandoff: "GitHub accepted the merge at h1; could not confirm whether the PR merged: HTTP 502: bad gateway"},
+		{name: "a long read error is cut", readErr: errors.New(long), want: MergeUnconfirmed,
+			wantHandoff: "GitHub accepted the merge at h1; could not confirm whether the PR merged: " + cut},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got, refused, handoff := AfterMergeRequest("h1", tc.mergeErr, tc.noAnswer, tc.pr, tc.readErr)
+			if got != tc.want {
+				t.Errorf("outcome = %d, want %d", got, tc.want)
+			}
+			if refused != tc.wantRefused {
+				t.Errorf("refused = %q, want %q", refused, tc.wantRefused)
+			}
+			if handoff != tc.wantHandoff {
+				t.Errorf("handoff = %q, want %q", handoff, tc.wantHandoff)
+			}
+		})
 	}
 }
 

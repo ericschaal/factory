@@ -28,6 +28,56 @@ func TestDispatchable(t *testing.T) {
 	}
 }
 
+func TestObserveQueued(t *testing.T) {
+	for _, tt := range []struct {
+		name                        string
+		labels                      []string
+		fetched, observe, useGitHub bool
+	}{
+		{"backlog", nil, true, false, false},
+		{"unknown stage", []string{"stage:other"}, true, false, false},
+		{"plan edit pending", []string{beadtype.StageImplement, PlanEditPending}, true, false, false},
+		{"waiting on lead", []string{beadtype.StageReview, beadtype.NeedsHuman}, true, false, false},
+		{"implement", []string{beadtype.StageImplement}, true, true, false},
+		{"implement after failed fetch", []string{beadtype.StageImplement}, false, true, false},
+		{"ci", []string{beadtype.StageCI}, true, true, true},
+		{"ci after failed fetch", []string{beadtype.StageCI}, false, false, false},
+		{"review", []string{beadtype.StageReview}, true, true, true},
+		{"review after failed fetch", []string{beadtype.StageReview}, false, false, false},
+		{"changes", []string{beadtype.StageChanges}, true, true, true},
+		{"changes after failed fetch", []string{beadtype.StageChanges}, false, false, false},
+		{"merge", []string{beadtype.StageMerge}, true, true, true},
+		{"merge after failed fetch", []string{beadtype.StageMerge}, false, false, false},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			b := beadtype.Bead{Labels: tt.labels}
+			observe, useGitHub := ObserveQueued(&b, tt.fetched)
+			if observe != tt.observe || useGitHub != tt.useGitHub {
+				t.Errorf("ObserveQueued = (%v, %v), want (%v, %v)", observe, useGitHub, tt.observe, tt.useGitHub)
+			}
+		})
+	}
+}
+
+func TestWaitingPRStage(t *testing.T) {
+	for _, tt := range []struct {
+		stage string
+		want  bool
+	}{
+		{"", false},
+		{beadtype.StageImplement, false},
+		{beadtype.StageCI, true},
+		{beadtype.StageReview, true},
+		{beadtype.StageChanges, true},
+		{beadtype.StageMerge, true},
+		{"stage:other", true},
+	} {
+		if got := WaitingPRStage(tt.stage); got != tt.want {
+			t.Errorf("WaitingPRStage(%q) = %v, want %v", tt.stage, got, tt.want)
+		}
+	}
+}
+
 // readyBead is a ready Backlog bead that meets the bar, changed by edit.
 func readyBead(edit func(*beadtype.Bead)) beadtype.Bead {
 	b := beadtype.Bead{ID: "c-1", Type: "task", Status: "open", Labels: []string{beadtype.Ready, "size:s"},

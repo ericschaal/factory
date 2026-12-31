@@ -62,11 +62,9 @@ func isConflict(err error) bool {
 }
 
 // merge asks GitHub to merge the PR with m, as pipeline.NextMerge decided,
-// and records on the bead a merge that was not seen merged, for NextMerge to
-// decide the next one from; pending is the event logged when GitHub accepts
-// it without a confirmed merge. A transient failure is no answer from GitHub,
-// so it is not recorded. A refusal reads the branch rules again, so a refused
-// method is replaced.
+// and carries out what pipeline.AfterMergeRequest decides follows; pending is
+// the event logged when GitHub accepts the merge without a confirmed merge.
+// A refusal reads the branch rules again, so a refused method is replaced.
 func (d *Dispatcher) merge(ctx context.Context, r *Repo, v pipeline.View, m pipeline.Merge, pending string) {
 	b := v.Bead
 	lock, err := r.tryMergeDrop(b.ID)
@@ -80,37 +78,35 @@ func (d *Dispatcher) merge(ctx context.Context, r *Repo, v pipeline.View, m pipe
 	if d.dropRequestedNow(ctx, r, b.ID) {
 		return
 	}
-	err = r.GH.Merge(ctx, v.PR.Number, m.Method, m.Head)
-	switch {
-	case err != nil && github.Transient(err):
-		d.logf("%s %s: merge: no answer from GitHub, trying again next tick: %v", r.Name, b.ID, err)
-		return
-	case err != nil:
-		refused := pipeline.OneLine(err.Error(), 300)
-		d.logf("%s %s: GitHub refused the merge (%s); reading the branch rules again: %v", r.Name, b.ID, m.Method, err)
-		d.recordMerge(ctx, r, v, m, refused, "GitHub refused the merge at "+m.Head+": "+refused)
-		d.recordBeadEvent(r, events.Event{Bead: b.ID, Title: b.Title, Event: events.MergeRefused, Detail: m.Head, Link: v.PR.URL})
-		d.loadRules(ctx, r)
-		return
+	mergeErr := r.GH.Merge(ctx, v.PR.Number, m.Method, m.Head)
+	var pr *github.PR
+	var readErr error
+	if mergeErr == nil {
+		pr, readErr = r.GH.PR(ctx, strconv.Itoa(v.PR.Number))
 	}
-	pr, err := r.GH.PR(ctx, strconv.Itoa(v.PR.Number))
-	if err == nil && pr.State == github.PRMerged {
+	outcome, refused, handoff := pipeline.AfterMergeRequest(m.Head, mergeErr, github.Transient(mergeErr), pr, readErr)
+	event := pending
+	switch outcome {
+	case pipeline.MergeNoAnswer:
+		d.logf("%s %s: merge: no answer from GitHub, trying again next tick: %v", r.Name, b.ID, mergeErr)
+		return
+	case pipeline.MergeLanded:
 		v.PR = pr
 		d.postMerge(ctx, r, v)
 		return
-	}
-	// Accepted but not seen merged: closing out now would delete the head
-	// branch, which closes the PR. A later tick sees the merge and closes the
-	// bead out then.
-	handoff := "GitHub accepted the merge at " + m.Head + "; the PR is not merged yet"
-	if err != nil {
-		d.logf("%s %s: GitHub accepted the merge, but could not confirm whether the PR merged; waiting for it: %v", r.Name, b.ID, err)
-		handoff = "GitHub accepted the merge at " + m.Head + "; could not confirm whether the PR merged: " + pipeline.OneLine(err.Error(), 300)
-	} else {
+	case pipeline.MergeRefused:
+		d.logf("%s %s: GitHub refused the merge (%s); reading the branch rules again: %v", r.Name, b.ID, m.Method, mergeErr)
+		event = events.MergeRefused
+	case pipeline.MergeUnconfirmed:
+		d.logf("%s %s: GitHub accepted the merge, but could not confirm whether the PR merged; waiting for it: %v", r.Name, b.ID, readErr)
+	case pipeline.MergePending:
 		d.logf("%s %s: GitHub accepted the merge but the PR is not merged yet; waiting for it", r.Name, b.ID)
 	}
-	d.recordMerge(ctx, r, v, m, "", handoff)
-	d.recordBeadEvent(r, events.Event{Bead: b.ID, Title: b.Title, Event: pending, Detail: m.Head, Link: v.PR.URL})
+	d.recordMerge(ctx, r, v, m, refused, handoff)
+	d.recordBeadEvent(r, events.Event{Bead: b.ID, Title: b.Title, Event: event, Detail: m.Head, Link: v.PR.URL})
+	if outcome == pipeline.MergeRefused {
+		d.loadRules(ctx, r)
+	}
 }
 
 // recordMerge records on the bead a merge of m that was not seen merged, with
