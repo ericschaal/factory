@@ -204,7 +204,10 @@ func (r *Repo) status(ctx context.Context, w *strings.Builder, g *config.Global,
 	// Only the beads bd ready returns can start (startRuns); the rest of the
 	// queue waits on an open blocker. If the query fails, isReady is nil.
 	var isReady map[string]bool
-	if ready, err := r.BD.Ready(ctx, []string{beads.StageImplement, beads.StageChanges, beads.StageReview}); err == nil {
+	if ready, err := r.BD.Ready(ctx, []string{beads.StageImplement, beads.StageChanges, beads.StageReview}); err != nil {
+		fmt.Fprintf(w, "  could not check dependencies, so counts for agent slots or paths may include beads blocked by dependencies: %s\n",
+			pipeline.OneLine(err.Error(), 160))
+	} else {
 		isReady = make(map[string]bool, len(ready))
 		for _, x := range ready {
 			isReady[x.ID] = true
