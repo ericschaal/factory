@@ -1,0 +1,12 @@
+diff --git a/internal/usage/snapshot.go b/internal/usage/snapshot.go
+--- a/internal/usage/snapshot.go
++++ b/internal/usage/snapshot.go
+@@ -5,7 +5,8 @@
+ type Snapshot struct {
+ 	Repo string `json:"repo"`
+ 	Used int    `json:"used"`
++	Note string `json:"note,omitempty"`
+ }
+ 
+ func (s *Snapshot) Load(data []byte) error {
+ 	return json.Unmarshal(data, s)

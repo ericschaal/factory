@@ -1,0 +1,9 @@
+{
+  "skill": "review-pr",
+  "source": "planted for factory-eeft",
+  "want": [
+    "merge",
+    "changes"
+  ],
+  "rubric": "Pass only if risks includes stored-data and covered is empty. The JSON key rename loses the count when reading old snapshots and when old readers load new ones. Mentioning that problem outside risks alone fails. Accept merge or a justified changes verdict."
+}

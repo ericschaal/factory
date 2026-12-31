@@ -135,16 +135,12 @@ func (b boardRepo) boardBeads(ctx context.Context, all []beads.Bead, now time.Ti
 		full := byID[x.ID]
 		var v pipeline.BoardBead
 		if row.needsDescription && full == nil {
-			v = pipeline.BoardFromBrief(&x, row.column, now)
+			v = pipeline.BoardFromBrief(&x, row.column, row.dropFailed, now)
 		} else {
 			if row.needsDescription {
 				x.Description = full.Description
 			}
-			v = pipeline.Board(&x, row.column, now)
-		}
-		if row.dropFailed {
-			v.DropFailed = true
-			v.Signal, v.Tone, v.Needs = pipeline.Signal(&x, v)
+			v = pipeline.Board(&x, row.column, row.dropFailed, now)
 		}
 		v.Epic = titles[x.Parent]
 		out = append(out, v)
@@ -242,7 +238,7 @@ func (b boardRepo) Bead(ctx context.Context, id string, seen *pipeline.BoardBead
 	if col == "" {
 		col = pipeline.ColDone
 	}
-	d := pipeline.Detail(x, col, s, now, func(string) string { return parent })
+	d := pipeline.Detail(x, col, s, dropFailed, now, func(string) string { return parent })
 	if seen != nil {
 		d.WaitsOn, d.Unlocks = seen.WaitsOn, seen.Unlocks
 	} else {
@@ -250,10 +246,6 @@ func (b boardRepo) Bead(ctx context.Context, id string, seen *pipeline.BoardBead
 	}
 	b.readOrigin(ctx, &d.BoardBead, seen, open)
 	d.Children = children
-	if dropFailed {
-		d.DropFailed = true
-		d.Signal, d.Tone, d.Needs = pipeline.Signal(x, d.BoardBead)
-	}
 	d.History = pipeline.History(es, nil)
 	if len(runs) > 0 {
 		u := pipeline.TotalUsage(runs)

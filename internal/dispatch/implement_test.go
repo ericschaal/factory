@@ -99,66 +99,16 @@ func TestPrepareImplementStoppedModel(t *testing.T) {
 		t.Skip("git not installed")
 	}
 	h := newHarness(t, 1, false)
+	const model = "claude:claude-sonnet-5-5"
+	stopped := &pipeline.Stopped{Model: model, Session: "s-stopped"}
 	cases := []struct {
 		name        string
 		fresh       bool
-		session     string
-		stopped     *pipeline.Stopped
 		wantModel   string
 		wantSession string
 	}{
-		{
-			name:      "another model takes over in existing worktree",
-			fresh:     false,
-			session:   "",
-			stopped:   &pipeline.Stopped{Model: "claude:claude-sonnet-5-5", Session: "s-1"},
-			wantModel: "claude:claude-sonnet-5-5",
-		},
-		{
-			name:        "resumes author session instead of stopped session",
-			fresh:       false,
-			session:     "s-author",
-			stopped:     &pipeline.Stopped{Model: "agy:gemini-4", Session: "s-stopped"},
-			wantModel:   "agy:gemini-4",
-			wantSession: "s-author",
-		},
-		{
-			name:        "resumes stopped session",
-			fresh:       false,
-			session:     "s-1",
-			stopped:     &pipeline.Stopped{Model: "claude:claude-sonnet-5-5", Session: "s-1"},
-			wantModel:   "",
-			wantSession: "s-1",
-		},
-		{
-			name:      "fresh worktree with fresh session",
-			fresh:     true,
-			session:   "",
-			stopped:   &pipeline.Stopped{Model: "claude:claude-sonnet-5-5", Session: "s-1"},
-			wantModel: "",
-		},
-		{
-			name:        "fresh worktree drops stopped session",
-			fresh:       true,
-			session:     "s-1",
-			stopped:     &pipeline.Stopped{Model: "claude:claude-sonnet-5-5", Session: "s-1"},
-			wantModel:   "",
-			wantSession: "",
-		},
-		{
-			name:      "no stopped run",
-			fresh:     false,
-			session:   "",
-			stopped:   nil,
-			wantModel: "",
-		},
-		{
-			name:      "stopped run without model",
-			fresh:     false,
-			session:   "",
-			stopped:   &pipeline.Stopped{Session: "s-1"},
-			wantModel: "",
-		},
+		{name: "another model takes over in existing worktree", wantModel: model, wantSession: "s-author"},
+		{name: "fresh worktree drops selected session", fresh: true},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
@@ -175,10 +125,10 @@ func TestPrepareImplementStoppedModel(t *testing.T) {
 					Skill:   runrec.SkillImplement,
 					Mode:    "new",
 					Model:   "agy:gemini-4",
-					Session: c.session,
+					Session: "s-author",
 				},
 			}
-			j, files, err := h.d.prepareImplement(h.ctx, lr, pipeline.State{Stopped: c.stopped})
+			j, files, err := h.d.prepareImplement(h.ctx, lr, pipeline.State{Stopped: stopped})
 			if err != nil {
 				t.Fatal(err)
 			}

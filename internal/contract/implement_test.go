@@ -211,9 +211,7 @@ func TestImplementCheck(t *testing.T) {
 	}
 }
 
-// The commit that introduced a bug is optional on a discovered bead and on
-// a review's follow-up, and is a sha when given.
-func TestCommitOptional(t *testing.T) {
+func TestImplementDiscoveredCommitSchema(t *testing.T) {
 	for _, tc := range []struct {
 		name, field string
 		ok          bool
@@ -221,13 +219,20 @@ func TestCommitOptional(t *testing.T) {
 		{"left out", ``, true},
 		{"empty", `,"commit":""`, true},
 		{"short sha", `,"commit":"abcdef1"`, true},
-		{"full sha", `,"commit":"0123456789abcdef0123456789abcdef01234567"`, true},
+		{"40 characters", `,"commit":"0123456789abcdef0123456789abcdef01234567"`, true},
+		{"64 characters", `,"commit":"` + strings.Repeat("0123456789abcdef", 4) + `"`, true},
+		{"too short", `,"commit":"abcdef"`, false},
+		{"too long", `,"commit":"` + strings.Repeat("a", 65) + `"`, false},
+		{"non-hex", `,"commit":"abcdefg"`, false},
+		{"uppercase", `,"commit":"ABCDEF1"`, false},
 		{"not a sha", `,"commit":"HEAD~1"`, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			spec := `{"title":"T","type":"bug","priority":2,"description":"D","criteria":[],"design":""` + tc.field + `}`
-			if _, err := schema.Decode[BeadSpec]([]byte(spec)); (err == nil) != tc.ok {
-				t.Errorf("BeadSpec: err %v, want ok %v", err, tc.ok)
+			raw := `{"outcome":{"kind":"done"},"title":"","summary":"","criteria":[],"derived":[],
+				"choices":[],"answers":[],"tested":"","discovered":[` + spec + `],"notes":""}`
+			if _, err := schema.Decode[Implement]([]byte(raw)); (err == nil) != tc.ok {
+				t.Errorf("Implement: err %v, want ok %v", err, tc.ok)
 			}
 		})
 	}
