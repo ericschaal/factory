@@ -21,9 +21,9 @@ rm -rf ` + WorkDir + `/.clone
 git clone --quiet --no-checkout ` + MirrorDir + ` ` + WorkDir + `/.clone >&2
 cd ` + WorkDir + `/.clone
 if git rev-parse --verify --quiet "refs/remotes/origin/$1" >/dev/null; then
-  git checkout --quiet --no-track -b "$1" "origin/$1" >&2
+  git checkout --quiet --no-track -B "$1" "origin/$1" >&2
 else
-  git checkout --quiet --no-track -b "$1" "origin/$2" >&2
+  git checkout --quiet --no-track -B "$1" "origin/$2" >&2
 fi
 cd / && mv ` + WorkDir + `/.clone ` + RepoDir + `
 echo made`

@@ -364,57 +364,82 @@ func TestPreparePlanningWS(t *testing.T) {
 	if _, err := exec.LookPath("git"); err != nil {
 		t.Skip("git not on PATH")
 	}
-	tmp := t.TempDir()
-	remote := filepath.Join(tmp, "remote.git")
-	repoDir := filepath.Join(tmp, "repo")
-	other := filepath.Join(tmp, "other")
-	mirror := filepath.Join(tmp, "mirror.git")
+	for _, tc := range []struct {
+		name          string
+		defaultBranch string
+	}{
+		{name: "host config"},
+		{name: "init.defaultBranch matches", defaultBranch: "main"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if tc.defaultBranch != "" {
+				t.Setenv("GIT_CONFIG_COUNT", "1")
+				t.Setenv("GIT_CONFIG_KEY_0", "init.defaultBranch")
+				t.Setenv("GIT_CONFIG_VALUE_0", tc.defaultBranch)
+			}
+			tmp := t.TempDir()
+			remote := filepath.Join(tmp, "remote.git")
+			repoDir := filepath.Join(tmp, "repo")
+			other := filepath.Join(tmp, "other")
+			mirror := filepath.Join(tmp, "mirror.git")
 
-	run(t, tmp, "git", "init", "-q", "--bare", "-b", "main", remote)
-	run(t, tmp, "git", "clone", "-q", remote, repoDir)
-	run(t, repoDir, "git", "config", "user.name", "Test")
-	run(t, repoDir, "git", "config", "user.email", "t@example.com")
-	writeFile(t, filepath.Join(repoDir, "a.txt"), "one\n")
-	run(t, repoDir, "git", "add", "a.txt")
-	run(t, repoDir, "git", "commit", "-qm", "init")
-	run(t, repoDir, "git", "push", "-q", "origin", "main")
+			run(t, tmp, "git", "init", "-q", "--bare", "-b", "main", remote)
+			run(t, tmp, "git", "clone", "-q", remote, repoDir)
+			run(t, repoDir, "git", "config", "user.name", "Test")
+			run(t, repoDir, "git", "config", "user.email", "t@example.com")
+			writeFile(t, filepath.Join(repoDir, "a.txt"), "one\n")
+			run(t, repoDir, "git", "add", "a.txt")
+			run(t, repoDir, "git", "commit", "-qm", "init")
+			run(t, repoDir, "git", "push", "-q", "origin", "main")
 
-	// Push a newer commit from another clone that the host checkout doesn't have yet.
-	run(t, tmp, "git", "clone", "-q", remote, other)
-	run(t, other, "git", "config", "user.name", "Test")
-	run(t, other, "git", "config", "user.email", "t@example.com")
-	writeFile(t, filepath.Join(other, "fresh.txt"), "fresh\n")
-	run(t, other, "git", "add", "fresh.txt")
-	run(t, other, "git", "commit", "-qm", "fresh")
-	run(t, other, "git", "push", "-q", "origin", "main")
+			// Push a newer commit from another clone that the host checkout doesn't have yet.
+			run(t, tmp, "git", "clone", "-q", remote, other)
+			run(t, other, "git", "config", "user.name", "Test")
+			run(t, other, "git", "config", "user.email", "t@example.com")
+			writeFile(t, filepath.Join(other, "fresh.txt"), "fresh\n")
+			run(t, other, "git", "add", "fresh.txt")
+			run(t, other, "git", "commit", "-qm", "fresh")
+			run(t, other, "git", "push", "-q", "origin", "main")
+			freshSHA := run(t, other, "git", "rev-parse", "HEAD")
 
-	ws := newFakeWorkspace(t.TempDir())
-	cfg := &config.Repo{}
-	r := testRepo(&Repo{
-		Name:   "demo",
-		Path:   repoDir,
-		Mirror: mirror,
-		Git:    &gitx.Repo{Dir: repoDir},
-	}, cfg)
-	d := New(&config.Global{Cap: 1, RepoCap: 1}, []*Repo{r}, nil, nil, nil)
-	d.Workspace = ws
+			ws := newFakeWorkspace(t.TempDir())
+			cfg := &config.Repo{}
+			r := testRepo(&Repo{
+				Name:   "demo",
+				Path:   repoDir,
+				Mirror: mirror,
+				Git:    &gitx.Repo{Dir: repoDir},
+			}, cfg)
+			d := New(&config.Global{Cap: 1, RepoCap: 1}, []*Repo{r}, nil, nil, nil)
+			d.Workspace = ws
 
-	// Leave a stale file in the planning workspace to verify it is replaced cleanly.
-	stalePath := filepath.Join(ws.RepoDir(planningWS(r)), "stale.txt")
-	writeFile(t, stalePath, "stale\n")
+			// Leave a stale file in the planning workspace to verify it is replaced cleanly.
+			stalePath := filepath.Join(ws.RepoDir(planningWS(r)), "stale.txt")
+			writeFile(t, stalePath, "stale\n")
 
-	id, err := d.preparePlanningWS(context.Background(), r)
-	if err != nil {
-		t.Fatalf("preparePlanningWS: %v", err)
-	}
-	if id != planningWS(r) {
-		t.Errorf("workspace id = %q, want %q", id, planningWS(r))
-	}
-	if _, err := os.Stat(stalePath); err == nil {
-		t.Error("stale file survived preparePlanningWS")
-	}
-	if _, err := os.Stat(filepath.Join(ws.RepoDir(id), "fresh.txt")); err != nil {
-		t.Errorf("fresh commit missing in planning workspace: %v", err)
+			id, err := d.preparePlanningWS(context.Background(), r)
+			if err != nil {
+				t.Fatalf("preparePlanningWS: %v", err)
+			}
+			if id != planningWS(r) {
+				t.Errorf("workspace id = %q, want %q", id, planningWS(r))
+			}
+			if _, err := os.Stat(stalePath); err == nil {
+				t.Error("stale file survived preparePlanningWS")
+			}
+			if _, err := os.Stat(filepath.Join(ws.RepoDir(id), "fresh.txt")); err != nil {
+				t.Errorf("fresh commit missing in planning workspace: %v", err)
+			}
+			if got := run(t, ws.RepoDir(id), "git", "branch", "--show-current"); got != "main" {
+				t.Errorf("branch = %q, want main", got)
+			}
+			if got := run(t, ws.RepoDir(id), "git", "rev-parse", "HEAD"); got != freshSHA {
+				t.Errorf("HEAD = %q, want %q", got, freshSHA)
+			}
+			if st := run(t, ws.RepoDir(id), "git", "status", "--porcelain"); st != "" {
+				t.Errorf("git status not clean:\n%s", st)
+			}
+		})
 	}
 }
 
