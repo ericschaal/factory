@@ -54,6 +54,44 @@ func TestUpdateTextType(t *testing.T) {
 	}
 }
 
+func TestKVGet(t *testing.T) {
+	for _, tt := range []struct {
+		name, script string
+		value        string
+		found        bool
+		wantErr      string
+	}{
+		{name: "database error", script: `echo '{"error":"invalid manifest"}'; exit 1`, wantErr: "invalid manifest"},
+		{name: "error overrides missing", script: `echo '{"found":false,"error":"database locked"}'; exit 1`, wantErr: "database locked"},
+		{name: "escaped diagnostic", script: `printf '%s' '{"error":"invalid \"manifest\""}'; exit 1`, wantErr: `invalid "manifest"`},
+		{name: "unexpected exit", script: `echo '{"found":false}'; exit 2`, wantErr: "exit status 2"},
+		{name: "missing flag on success", script: `echo '{}'`, wantErr: "missing found field"},
+		{name: "diagnostic on success", script: `echo '{"error":"database locked"}'`, wantErr: "database locked"},
+		{name: "missing flag", script: `echo '{}'; exit 1`, wantErr: "exit status 1"},
+		{name: "failed with value", script: `echo '{"found":true,"value":"stale"}'; exit 1`, wantErr: "exit status 1"},
+		{name: "unset", script: `echo '{"found":false}'; exit 1`},
+		{name: "stored", script: `echo '{"found":true,"value":"saved"}'`, value: "saved", found: true},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			bin := filepath.Join(t.TempDir(), "bd")
+			if err := os.WriteFile(bin, []byte("#!/bin/sh\n"+tt.script+"\n"), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			value, found, err := (&Client{Bin: bin}).KVGet(t.Context(), "x")
+			if tt.wantErr != "" {
+				if err == nil || !strings.Contains(err.Error(), tt.wantErr) {
+					t.Fatalf("KVGet error = %v, want %q", err, tt.wantErr)
+				}
+			} else if err != nil {
+				t.Fatal(err)
+			}
+			if value != tt.value || found != tt.found {
+				t.Errorf("KVGet = %q, %t, want %q, %t", value, found, tt.value, tt.found)
+			}
+		})
+	}
+}
+
 func TestCloseWithResult(t *testing.T) {
 	for _, tt := range []struct {
 		name, output string
