@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"path/filepath"
 	"slices"
 	"strings"
 
@@ -175,10 +174,6 @@ func auditBrief(r *Repo, last pipeline.LastAudit, head string, own []beads.Bead)
 	}
 	return b.String()
 }
-
-// controlKey identifies a checkout in the control file by its path, cleaned
-// so two spellings of one checkout are one request.
-func controlKey(r *Repo) string { return filepath.Clean(r.Path) }
 
 // RequestAudit asks the dispatcher for a code audit in r without waiting
 // for pipeline.AuditMerges merges. It still waits for the audit's open
