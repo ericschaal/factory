@@ -20,7 +20,75 @@ import (
 	"github.com/ericschaal/factory/internal/gitx"
 	"github.com/ericschaal/factory/internal/pipeline"
 	"github.com/ericschaal/factory/internal/runrec"
+	"github.com/ericschaal/factory/internal/sh"
 )
+
+func TestReadyWorkspaceOriginRef(t *testing.T) {
+	dir, mirror, pushed, _ := repoUpToDateWithMain(t, "published")
+	base := run(t, dir, "git", "rev-parse", "origin/main")
+	r := &Repo{Name: "demo", Git: &gitx.Repo{Dir: dir}, Mirror: mirror}
+	ws := newFakeWorkspace(t.TempDir())
+	d := &Dispatcher{Workspace: ws}
+
+	check := func(id, want string, fresh bool) {
+		t.Helper()
+		head, made, err := d.readyWorkspace(t.Context(), r, id, "bead/"+id, "main", base)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if head != want || made != fresh {
+			t.Errorf("%s: got (%s, %v), want (%s, %v)", id, head, made, want, fresh)
+		}
+		if got := run(t, ws.repo(beadWS(r, id)), "git", "rev-parse", "HEAD"); got != want {
+			t.Errorf("%s: workspace HEAD = %s, want %s", id, got, want)
+		}
+	}
+	check("unpublished", base, true)
+	check("published", pushed, true)
+	run(t, ws.repo(beadWS(r, "published")), "git", "reset", "--hard", base)
+	check("published", pushed, false)
+}
+
+func TestReadyWorkspaceUnreadableOriginRef(t *testing.T) {
+	const id = "b-1"
+	const branch = "bead/" + id
+	const ref = "refs/remotes/origin/" + branch
+	t.Setenv("GIT_DEFAULT_REF_FORMAT", "files")
+	dir, mirror, _, _ := repoUpToDateWithMain(t, id)
+	base := run(t, dir, "git", "rev-parse", "origin/main")
+	r := &Repo{Name: "demo", Git: &gitx.Repo{Dir: dir}, Mirror: mirror}
+	ws := newFakeWorkspace(t.TempDir())
+	d := &Dispatcher{Workspace: ws}
+	run(t, dir, "git", "update-ref", ref, "HEAD^{tree}")
+
+	check := func() {
+		t.Helper()
+		_, _, err := d.readyWorkspace(t.Context(), r, id, branch, "main", base)
+		if _, ok := errors.AsType[*sh.Error](err); !ok || !strings.Contains(err.Error(), ref) {
+			t.Errorf("got %v, want Git failure naming %s", err, ref)
+		}
+	}
+	check()
+	if ws.exists(beadWS(r, id)) {
+		t.Fatal("created a workspace despite the failed lookup")
+	}
+	if got := run(t, dir, "git", "for-each-ref", baseRef(id)); got != "" {
+		t.Fatalf("recorded a workspace base despite the failed lookup: %s", got)
+	}
+
+	if _, err := ws.Clone(t.Context(), r, beadWS(r, id), branch, "main"); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.Git.UpdateRef(t.Context(), baseRef(id), base); err != nil {
+		t.Fatal(err)
+	}
+	check()
+	writeFile(t, filepath.Join(dir, ".git", ref), "broken\n")
+	check()
+	if ws.bundles[beadWS(r, id)] != 0 {
+		t.Error("harvested the existing workspace despite the failed lookup")
+	}
+}
 
 func TestPrepareImplementStoppedModel(t *testing.T) {
 	if _, err := exec.LookPath("git"); err != nil {
