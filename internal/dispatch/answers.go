@@ -101,8 +101,8 @@ func answer(ctx context.Context, r *Repo, id, text string, grants []string, to s
 	if err != nil {
 		return "", err
 	}
-	if !b.Has(beads.NeedsHuman) || b.Status != beads.StatusBlocked {
-		return "", fmt.Errorf("not waiting on you (status %s)", b.Status)
+	if err := pipeline.CheckWaiting(b); err != nil {
+		return "", err
 	}
 	s, err := r.state(ctx, b)
 	if err != nil {
@@ -171,11 +171,8 @@ func (r *Repo) waiting(ctx context.Context, id, qid string) (*beads.Bead, pipeli
 	if err != nil {
 		return nil, pipeline.State{}, err
 	}
-	if s.QuestionID() != qid {
-		return nil, pipeline.State{}, errors.New("that question was already answered")
-	}
-	if !b.Has(beads.NeedsHuman) || b.Status != beads.StatusBlocked {
-		return nil, pipeline.State{}, fmt.Errorf("not waiting on you (status %s)", b.Status)
+	if err := pipeline.CheckButton(b, s, qid); err != nil {
+		return nil, pipeline.State{}, err
 	}
 	return b, s, nil
 }
@@ -187,8 +184,8 @@ func (r *Repo) question(ctx context.Context, id, qid string) (*beads.Bead, pipel
 	if err != nil {
 		return nil, s, err
 	}
-	if s.Question == nil || s.Question.Proposal == "" {
-		return nil, s, errors.New("no question was recorded; reply with what to do")
+	if err := pipeline.CheckProposal(s); err != nil {
+		return nil, s, err
 	}
 	return b, s, nil
 }

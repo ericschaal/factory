@@ -116,3 +116,45 @@ func TestQueueResetsLeadAnswerHistory(t *testing.T) {
 		})
 	}
 }
+
+func TestAnswerEligibility(t *testing.T) {
+	waiting := &beadtype.Bead{Status: beadtype.StatusBlocked, Labels: []string{beadtype.NeedsHuman}}
+	reopened := &beadtype.Bead{Status: beadtype.StatusOpen, Labels: []string{beadtype.NeedsHuman}}
+	taken := &beadtype.Bead{Status: beadtype.StatusBlocked}
+	current := State{Question: &contract.Question{ID: "2", Proposal: "Keep it."}}
+	noProposal := State{Question: &contract.Question{ID: "2"}}
+	const (
+		open    = "not waiting on you (status open)"
+		blocked = "not waiting on you (status blocked)"
+		stale   = "that question was already answered"
+		missing = "no question was recorded; reply with what to do"
+	)
+	cases := []struct {
+		name                                  string
+		bead                                  *beadtype.Bead
+		state                                 State
+		qid                                   string
+		wantWaiting, wantButton, wantProposal string
+	}{
+		{"blocked and needs human", waiting, current, "2", "", "", ""},
+		{"reopened", reopened, current, "2", open, open, ""},
+		{"taken over by lead", taken, current, "2", blocked, blocked, ""},
+		{"stale button after reopening", reopened, current, "1", open, stale, ""},
+		{"missing question and empty ID", waiting, State{}, "", "", "", missing},
+		{"missing question and old ID", waiting, State{}, "1", "", stale, missing},
+		{"matching question without proposal", waiting, noProposal, "2", "", "", missing},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			check := func(name string, err error, want string) {
+				t.Helper()
+				if err == nil && want != "" || err != nil && err.Error() != want {
+					t.Errorf("%s = %v, want %q", name, err, want)
+				}
+			}
+			check("CheckWaiting", CheckWaiting(c.bead), c.wantWaiting)
+			check("CheckButton", CheckButton(c.bead, c.state, c.qid), c.wantButton)
+			check("CheckProposal", CheckProposal(c.state), c.wantProposal)
+		})
+	}
+}
