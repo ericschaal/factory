@@ -25,7 +25,7 @@ func (d *Dispatcher) noChecks(ctx context.Context, r *Repo, v pipeline.View) {
 			d.restarted(ctx, r, v, a, newHead)
 			return
 		}
-		switch pipeline.AfterRestartFailure(a.Method, false, isConflict(err), github.Transient(err)) {
+		switch pipeline.AfterRestartFailure(a.Method, false, github.Conflict(err), github.Transient(err)) {
 		case pipeline.RestartToAuthor:
 			d.updateConflicts(ctx, r, v)
 			return
@@ -68,7 +68,7 @@ func (d *Dispatcher) restartChecks(ctx context.Context, r *Repo, v pipeline.View
 		what = "empty commit"
 		failHandoff = "adding an empty commit"
 	}
-	switch pipeline.AfterRestartFailure(a.Method, true, isConflict(err), github.Transient(err)) {
+	switch pipeline.AfterRestartFailure(a.Method, true, github.Conflict(err), github.Transient(err)) {
 	case pipeline.RestartRetry:
 		d.logf("%s %s: %s to restart CI: no answer from GitHub, trying again next tick: %v", r.Name, b.ID, what, err)
 	case pipeline.RestartToAuthor:
