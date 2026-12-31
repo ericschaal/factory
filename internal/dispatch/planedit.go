@@ -47,7 +47,7 @@ func (d *Dispatcher) recoverPlanEdits(ctx context.Context, r *Repo, all []beads.
 		unlock, err := r.lockBacklog(ctx)
 		if err == nil {
 			err = resumePlanEdit(ctx, r, b.ID, d.Now(), func(err error) {
-				d.logf("%s %s: plan edit committed, record comment: %v", r.Name, b.ID, err)
+				d.logf("%s %s: plan edit committed, %v", r.Name, b.ID, err)
 			})
 			unlock()
 		}
@@ -118,15 +118,21 @@ func finishPlanEdit(ctx context.Context, r *Repo, b *beads.Bead, s pipeline.Stat
 		return err
 	}
 	u.Remove = append(u.Remove, pipeline.PlanEditPending)
-	if _, err := r.commit(ctx, b.ID, actorDispatcher, s, &edit.Record, u, now, warn); err != nil {
-		return err
-	}
-	logRespec(r, b.ID, edit.Spec.Title, respec)
-	return nil
+	return commitPlanEdit(ctx, r, b.ID, s, &edit.Record, u, respec, now, warn)
 }
 
-func logRespec(r *Repo, id, title string, respec []string) {
-	if len(respec) > 0 {
-		_ = r.Log.Add(events.Event{Bead: id, Title: title, Event: events.BeadRespecced, Detail: strings.Join(respec, " ")})
+// commitPlanEdit commits planEditUpdate's update u of bead id and logs the
+// labels respec it took off. warn hears each history write that failed after
+// the commit, named by what it was to record.
+func commitPlanEdit(ctx context.Context, r *Repo, id string, s pipeline.State, w *runrec.Write, u beads.Update, respec []string, now time.Time, warn func(error)) error {
+	_, err := r.commit(ctx, id, actorDispatcher, s, w, u, now, func(err error) {
+		warn(fmt.Errorf("record comment: %w", err))
+	})
+	if err != nil || len(respec) == 0 {
+		return err
 	}
+	if err := r.Log.Add(events.Event{Bead: id, Title: u.Text.Title, Event: events.BeadRespecced, Detail: strings.Join(respec, " ")}); err != nil {
+		warn(fmt.Errorf("record %s: %w", events.BeadRespecced, err))
+	}
+	return nil
 }

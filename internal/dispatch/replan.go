@@ -88,7 +88,7 @@ func RequestReplan(ctx context.Context, r *Repo, id, seen string, answers []pipe
 		text = "Sent to the planner, to plan it."
 	}
 	r.leadComment(ctx, id, text)
-	_ = r.Log.Add(events.Event{Bead: id, Title: b.Title, Event: events.ReplanAsked, Detail: pipeline.OneLine(text, 120)})
+	r.leadEvent(events.Event{Bead: id, Title: b.Title, Event: events.ReplanAsked, Detail: pipeline.OneLine(text, 120)})
 	return id + " went to the planner: it starts when the dispatcher has a free run slot.", nil
 }
 
@@ -215,7 +215,12 @@ func (d *Dispatcher) replanRound(ctx context.Context, r *Repo, run, ws, id, mode
 		}
 		// A change whose guarded write did not hold leaves the mark on,
 		// and the next tick would plan it again.
-		if b, err := r.BD.Show(ctx, id); err == nil && b.Has(beads.Replan) {
+		b, err := r.BD.Show(ctx, id)
+		if err != nil {
+			d.logf("%s %s: run %s: confirm replan: %v", r.Name, id, run, err)
+			return true, nil
+		}
+		if b.Has(beads.Replan) {
 			return true, fmt.Errorf("its plan was filed, but the bead changed meanwhile: %s", pipeline.OneLine(planReport(table, warnings), 300))
 		}
 		return true, nil
@@ -308,6 +313,6 @@ func CancelReplan(ctx context.Context, r *Repo, id string) (string, error) {
 	} else if err != nil {
 		return "", err
 	}
-	_ = r.Log.Add(events.Event{Bead: id, Title: b.Title, Event: events.ReplanEnded, Detail: "taken back"})
+	r.leadEvent(events.Event{Bead: id, Title: b.Title, Event: events.ReplanEnded, Detail: "taken back"})
 	return id + " is back with you; a replan already running still files its plan.", nil
 }
