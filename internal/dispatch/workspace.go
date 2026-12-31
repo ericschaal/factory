@@ -225,17 +225,12 @@ func (d *Dispatcher) sweepWorkspaces(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	var prefixes, gone []string
+	var prefixes []string
 	for _, r := range d.Repos {
 		prefixes = append(prefixes, wsPrefix(r))
-		for _, id := range own {
-			if strings.HasPrefix(id, wsPrefix(r)+pipeline.WorkspaceReview) || strings.HasPrefix(id, wsPrefix(r)+pipeline.WorkspaceProbe) || id == planningWS(r) {
-				gone = append(gone, id)
-			}
-		}
 	}
 	var errs []error
-	for _, id := range gone {
+	for _, id := range pipeline.WorkspacesToSweep(own, prefixes) {
 		errs = append(errs, d.Workspace.Remove(ctx, id))
 	}
 	if left := pipeline.UnregisteredWorkspaces(homes, d.Workspace.Owner(), prefixes); len(left) > 0 {
