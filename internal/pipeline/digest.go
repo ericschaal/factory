@@ -12,9 +12,39 @@ import (
 	"github.com/ericschaal/factory/internal/github/ghtype"
 )
 
-// DigestStuckAfter is how long a pipeline bead may go without a run record
-// before the digest calls it stuck.
-const DigestStuckAfter = 24 * time.Hour
+const (
+	// DigestStuckAfter is how long a pipeline bead may go without a run record
+	// before the digest calls it stuck.
+	DigestStuckAfter = 24 * time.Hour
+
+	// DigestRetry is how long a failed digest attempt waits before trying again.
+	DigestRetry = time.Hour
+)
+
+// DigestNow is what decides whether a repo's daily digest should be attempted.
+type DigestNow struct {
+	Enabled bool      // digest scheduling is enabled
+	At      time.Time // today's scheduled digest time
+	Exists  bool      // today's digest file already exists
+	Last    time.Time // last digest attempt for the repo; zero if none
+	Now     time.Time
+}
+
+// Scheduled reports whether today's digest window has opened at d.Now:
+// false means no repo's digest is due, so the caller can skip checking files.
+func (d DigestNow) Scheduled() bool {
+	return d.Enabled && !d.At.IsZero() && !d.Now.Before(d.At)
+}
+
+// DigestDue reports whether a repo's daily digest is eligible now: the
+// schedule is open, today's file does not exist, and no attempt ran within
+// DigestRetry.
+func DigestDue(d DigestNow) bool {
+	if !d.Scheduled() || d.Exists {
+		return false
+	}
+	return d.Last.IsZero() || d.Now.Sub(d.Last) >= DigestRetry
+}
 
 // DigestBead is one open bead as the digest sees it: read from bd now, not
 // from the event log, so old escalations and silent beads are not missed.

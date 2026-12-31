@@ -46,6 +46,62 @@ func TestScopeLimits(t *testing.T) {
 	}
 }
 
+func TestConfirmedLimit(t *testing.T) {
+	t.Parallel()
+	incoming := config.Limit{Until: t0, Model: "agy:new", Models: []string{"new"}, Confirmation: "incoming"}
+	held := config.Limit{Until: t0, Model: "agy:old", Models: []string{"old", "other"}, Confirmation: "held"}
+	earlier, later := held, held
+	earlier.Until = t0.Add(-time.Hour)
+	later.Until = t0.Add(time.Hour)
+
+	for _, c := range []struct {
+		name     string
+		held     config.Limit
+		incoming config.Limit
+		want     config.Limit
+	}{
+		{name: "earlier held limit", held: earlier, incoming: incoming, want: incoming},
+		{name: "equal deadlines", held: held, incoming: incoming, want: held},
+		{name: "later held limit", held: later, incoming: incoming, want: later},
+		{name: "missing held limit", incoming: incoming, want: incoming},
+		{name: "missing held limit ties zero deadline", incoming: config.Limit{Model: "agy:new"}},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			want := c.want
+			want.Confirmation = "fresh"
+			if got := ConfirmedLimit(c.held, c.incoming, "fresh"); !reflect.DeepEqual(got, want) {
+				t.Errorf("ConfirmedLimit = %+v, want %+v", got, want)
+			}
+		})
+	}
+}
+
+func TestProbeCanLift(t *testing.T) {
+	t.Parallel()
+	probed := config.Limit{Until: t0, Confirmation: "original"}
+	for _, c := range []struct {
+		name string
+		held config.Limit
+		want bool
+	}{
+		{name: "exact match", held: probed, want: true},
+		{
+			name: "same instant in another zone",
+			held: config.Limit{Until: t0.In(time.FixedZone("east", 3600)), Confirmation: "original"},
+			want: true,
+		},
+		{name: "deadline changed", held: config.Limit{Until: t0.Add(time.Hour), Confirmation: "original"}},
+		{name: "reconfirmed", held: config.Limit{Until: t0, Confirmation: "fresh"}},
+		{name: "scope removed"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			if got := ProbeCanLift(c.held, probed); got != c.want {
+				t.Errorf("ProbeCanLift = %v, want %v", got, c.want)
+			}
+		})
+	}
+}
+
 func TestExpiredLimits(t *testing.T) {
 	for _, c := range []struct {
 		name   string

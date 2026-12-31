@@ -44,11 +44,7 @@ func recordLimits(control config.ControlFile, set map[string]config.Limit, repos
 			c.Limits = map[string]config.Limit{}
 		}
 		for s, l := range set {
-			if held := c.Limits[s]; !held.Until.Before(l.Until) {
-				l = held
-			}
-			l.Confirmation = rand.Text()
-			c.Limits[s] = l
+			c.Limits[s] = pipeline.ConfirmedLimit(c.Limits[s], l, rand.Text())
 		}
 	})
 	if err != nil {
@@ -182,7 +178,7 @@ func (d *Dispatcher) probeLimit(ctx context.Context, scope, model string, probed
 	}
 	lifted := false
 	if _, err := d.Control.UpdateContext(ctx, func(c *config.Control) {
-		if held := c.Limits[scope]; held.Until.Equal(probed.Until) && held.Confirmation == probed.Confirmation {
+		if pipeline.ProbeCanLift(c.Limits[scope], probed) {
 			delete(c.Limits, scope)
 			lifted = true
 		}
