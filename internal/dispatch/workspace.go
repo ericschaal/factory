@@ -243,21 +243,3 @@ func (d *Dispatcher) sweepWorkspaces(ctx context.Context) error {
 	}
 	return errors.Join(errs...)
 }
-
-// leftoverWorkspaces is pipeline.LeftoverWorkspaces of the repo's bead
-// workspaces. lookUp reads a bead's status into status.
-func (d *Dispatcher) leftoverWorkspaces(ctx context.Context, r *Repo, status map[string]string, lookUp func(string)) []string {
-	prefix := wsPrefix(r) + pipeline.WorkspaceBead
-	ids, err := d.Workspace.List(ctx, prefix)
-	if err != nil {
-		d.logf("%s: list workspaces: %v", r.Name, err)
-		return nil
-	}
-	var beadsWith []string
-	for _, id := range ids {
-		b := strings.TrimPrefix(id, prefix)
-		lookUp(b)
-		beadsWith = append(beadsWith, b)
-	}
-	return pipeline.LeftoverWorkspaces(beadsWith, status)
-}
