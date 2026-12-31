@@ -183,6 +183,9 @@ func (d *Dispatcher) maybeRefine(ctx context.Context, r *Repo, due *dueRound, to
 			c.Refine = slices.DeleteFunc(c.Refine, func(s string) bool { return s == controlKey(r) })
 		}); err != nil {
 			d.logf("%s: refinement waits: clear the forced refinement request: %v", r.Name, err)
+			if took == pipeline.TurnRefine {
+				d.passTurn(r)
+			}
 			d.removePlanningWS(ctx, r, ws)
 			return
 		}
@@ -203,6 +206,18 @@ func (d *Dispatcher) maybeRefine(ctx context.Context, r *Repo, due *dueRound, to
 	d.startPlanning(ctx, r, func(ctx context.Context) {
 		d.refine(ctx, r, clock, id, ws, due.model, due.brief, due.all, due.queue)
 	})
+}
+
+// passTurn gives the next contested slot to a build, after a round that
+// displaced one for its turn could not start: a round that waits must not
+// hold the builds back with it. The turn is kept in memory only, as the
+// journal has no event for a round that did not start.
+func (d *Dispatcher) passTurn(r *Repo) {
+	d.refineMu.Lock()
+	defer d.refineMu.Unlock()
+	if l, ok := d.refineLast[r.Name]; ok {
+		d.refineLast[r.Name] = l.TookTurn()
+	}
 }
 
 // restoreRefineRequest puts back the request a round cleared and then could

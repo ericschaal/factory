@@ -1177,3 +1177,31 @@ func TestE2ERefineRestoresItsRequestWhenTheStartIsNotRecorded(t *testing.T) {
 		})
 	}
 }
+
+// A round that displaced a build for its turn and then cannot clear its
+// request gives the turn back: the build starts while the request waits.
+func TestE2ERefineThatCannotClearItsRequestLetsBuildsStart(t *testing.T) {
+	h := newHarness(t, 1, false)
+	id := h.bead("Build", "a.txt", "a\n")
+	if err := h.r.Log.Add(events.Event{Event: events.RefineWaited}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := RequestRefine(h.d.Control, h.r); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(string(h.d.Control)+".tmp", 0o755); err != nil {
+		t.Fatal(err)
+	}
+	h.tick()
+	h.waitRefine()
+	if n := len(h.records(id)); n != 0 {
+		t.Fatalf("%d runs of the build on the round's turn, want it displaced", n)
+	}
+	h.until("the displaced build", 3, func() bool { h.waitRefine(); return len(h.records(id)) > 0 })
+	if n := len(h.refineEvents(events.RefineStarted)); n != 0 {
+		t.Errorf("%d rounds started with the request not cleared, want 0", n)
+	}
+	if c, _ := h.d.Control.Load(); !slices.Equal(c.Refine, []string{controlKey(h.r)}) {
+		t.Errorf("requests = %v, want the one still pending", c.Refine)
+	}
+}
