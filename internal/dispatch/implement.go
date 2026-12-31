@@ -316,9 +316,9 @@ func (d *Dispatcher) fileDiscovered(ctx context.Context, r *Repo, from string, s
 		ids = append(ids, id)
 		filed = append(filed, runrec.Filed{Title: s.Title, ID: id})
 		have[key] = id
-		_ = r.Log.Add(eventFiled(id, s.Title, from))
+		d.recordBeadEvent(r, eventFiled(id, s.Title, from))
 		if escape != nil {
-			_ = r.Log.Add(pipeline.EscapeEvent(id, s.Title, *escape))
+			d.recordBeadEvent(r, pipeline.EscapeEvent(id, s.Title, *escape))
 		}
 	}
 	return ids, filed, nil
