@@ -18,7 +18,7 @@ import (
 // leadItem is one thing that needs the lead, with the one action it needs.
 type leadItem struct {
 	Bead, Title string
-	Action      string // what to do or look at; a goal's Bead is the goal's id
+	Action      string // what to do or look at; a goal's Bead is the goal's id, a repo's its name
 	Detail      string // the question's first line, for an answer
 	Link        string
 }
@@ -53,6 +53,13 @@ func renderNeedsYou(items []leadItem) string {
 func uncheckedMerge(b *beads.Bead, pr string, err error) leadItem {
 	return leadItem{Bead: b.ID, Title: b.Title, Action: "not checked",
 		Detail: "could not check whether it is ready to merge: " + pipeline.OneLine(err.Error(), 160), Link: pr}
+}
+
+// uncheckedRepo is the item for what repo name may have waiting on the lead,
+// its beads or its goals, which err kept status from finding out.
+func uncheckedRepo(name, what string, err error) leadItem {
+	return leadItem{Bead: name, Title: what, Action: "not checked",
+		Detail: "could not check whether any need you: " + pipeline.OneLine(err.Error(), 160)}
 }
 
 // needsYou lists what waits on the lead in one repo: what pipeline.NeedOf
@@ -130,6 +137,7 @@ func Status(ctx context.Context, g *config.Global, ctrl config.ControlFile, repo
 		its, err := r.status(ctx, &rest, g, now)
 		if err != nil {
 			fmt.Fprintf(&rest, "  bd unavailable: %v\n", err)
+			items = append(items, uncheckedRepo(r.Name, "beads", err))
 			continue
 		}
 		items = append(items, its...)
@@ -179,8 +187,10 @@ func (r *Repo) status(ctx context.Context, w *strings.Builder, g *config.Global,
 	}
 	all = append(all, deferred...)
 	items := r.needsYou(ctx, all, g.AutoMerge, now)
-	// A goal the brief can no longer be read for is asked about on the next status.
-	idle, _ := IdleGoals(ctx, r, now)
+	idle, err := IdleGoals(ctx, r, now)
+	if err != nil {
+		items = append(items, uncheckedRepo(r.Name, "goals", err))
+	}
 	for _, g := range idle {
 		items = append(items, leadItem{Bead: g.ID, Title: g.Goal, Action: "goal done?",
 			Detail: fmt.Sprintf("its work has all closed, none for a week; factory goal done %s, or factory goal not-yet %s", g.ID, g.ID)})
