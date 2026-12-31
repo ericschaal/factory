@@ -3,7 +3,7 @@ import json
 import re
 import sys
 from collections import deque
-from itertools import groupby, islice
+from itertools import groupby
 
 
 TEST_LINES = 40
@@ -83,14 +83,13 @@ def output_lines(events):
 
 
 def collect_output(lines, output):
-    # A test may print a child's panic and continue. Keep that output with
-    # its test unless a Go stack follows before the next test frame.
     candidate = []
     pending = deque(maxlen=TEST_LINES)
     running = []
     listing = False
+    stack = False
     for line in lines:
-        if line.startswith(CRASH):
+        if not stack and line.startswith(CRASH):
             output.extend(pending)
             pending.clear()
             candidate.clear()
@@ -103,9 +102,10 @@ def collect_output(lines, output):
         pending.append(line)
         if len(candidate) < TRACE_LINES:
             candidate.append(line)
+        if stack:
+            continue
         if re.match(r"^goroutine \d+ \[", line):
-            candidate.extend(islice(lines, TRACE_LINES - len(candidate)))
-            return candidate, running
+            stack = True
 
         if line.strip() == "running tests:":
             listing = True
@@ -116,8 +116,10 @@ def collect_output(lines, output):
             else:
                 listing = False
 
+    if stack:
+        return candidate, running, pending
     output.extend(pending)
-    return [], []
+    return [], [], ()
 
 
 def failures(events):
@@ -133,7 +135,7 @@ def failures(events):
                 failed.append((name, output))
         elif action == "output":
             output = active.get(name, deque(maxlen=0))
-            crash, running = collect_output(output_lines(group), output)
+            crash, running, _ = collect_output(output_lines(group), output)
             trace.extend(crash)
             for test in running:
                 if test in active:
