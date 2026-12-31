@@ -64,9 +64,10 @@ func (d *Dispatcher) tickRepo(ctx context.Context, r *Repo, ctrl *config.Control
 		return
 	}
 	open, blocked := pipeline.WithStatus(pending, beads.StatusOpen), pipeline.WithStatus(pending, beads.StatusBlocked)
-	fetched := r.fetch(ctx) == nil
+	fetchErr := r.fetch(ctx)
+	fetched := fetchErr == nil
 	if !fetched {
-		d.logf("%s: git fetch failed; PR checks and new runs wait for the next tick", r.Name)
+		d.logf("%s: git fetch failed; PR checks and new runs wait for the next tick: %v", r.Name, fetchErr)
 	}
 
 	// Work reservations: a live run's, and those with a PR in flight, including
