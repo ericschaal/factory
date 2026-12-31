@@ -496,3 +496,109 @@ rm sample_test.go
 check_failure
 grep -q '^panic: init failure' messages
 if grep -Eq '^(ok|\?)[[:space:]]' messages; then exit 1; fi
+
+{
+  cat <<'LOG'
+=== RUN   TestHang
+    sample_test.go:5: hang message
+=== RUN   TestOther
+    sample_test.go:9: other message
+=== RUN   TestOwner
+    sample_test.go:14: owner message
+panic: test timed out after 25m0s
+	running tests:
+		TestHang (25m0s)
+		TestOther (25m0s)
+LOG
+  for i in {1..30}; do
+    printf 'goroutine %d [running]:\nsample.TestOther()\n' "$i"
+  done
+  cat <<'LOG'
+panic: child broken pipe
+goroutine 31 [running]:
+child.main()
+FAIL	sample	1500.000s
+FAIL
+LOG
+} > test.log
+summarize_log
+grep -qx 'panic: test timed out after 25m0s' messages
+grep -qx 'panic: child broken pipe' messages
+grep -q '^TestHang: .*hang message' messages
+grep -q '^TestOther: .*other message' messages
+grep -q '^TestOwner: .*owner message' messages
+
+cat > test.log <<'LOG'
+ok created schema
+? child started
+panic: init failed
+goroutine 1 [running]:
+sample.init()
+ok child finished
+FAIL	sample	0.004s
+FAIL
+LOG
+summarize_log
+grep -qx 'ok created schema' messages
+grep -qx '? child started' messages
+grep -qx 'panic: init failed' messages
+grep -qx 'ok child finished' messages
+
+printf 'panic: %01017dok \tsplit\t0.003s\ngoroutine 1 [running]:\nsample.init()\nFAIL\tsample\t0.004s\nFAIL\n' > test.log
+summarize_log
+grep -q '^panic: 0.*\.\.\.$' messages
+grep -qx 'sample.init()' messages
+
+{
+  printf '=== RUN   TestX\npanic: child\ngoroutine 1 [running]:\nchild.main()\n'
+  for i in {1..20}; do echo 'noise'; done
+  printf 'REAL MESSAGE\nfatal error: real\nFAIL\tsample\t0.004s\nFAIL\n'
+} > test.log
+summarize_log
+grep -qx 'panic: child' messages
+grep -qx 'fatal error: real' messages
+grep -qx 'TestX: REAL MESSAGE' messages
+
+cat > test.log <<'LOG'
+=== RUN   TestX
+panic: child
+running tests:
+noise
+REAL MESSAGE
+fatal error: real
+goroutine 1 [running]:
+sample.TestX()
+FAIL	sample	0.004s
+FAIL
+LOG
+summarize_log
+grep -qx 'panic: child' messages
+grep -qx 'fatal error: real' messages
+grep -qx 'TestX: REAL MESSAGE' messages
+
+{
+  cat <<'LOG'
+=== RUN   TestOne
+    sample_test.go:1: first message
+=== RUN   TestTwo
+    sample_test.go:2: second message
+=== RUN   TestWriter
+    sample_test.go:3: writer message
+panic: timeout one
+	running tests:
+		TestOne (1s)
+goroutine 1 [running]:
+panic: timeout two
+	running tests:
+		TestTwo (2s)
+LOG
+  for i in {2..60}; do printf 'goroutine %d [running]:\n' "$i"; done
+  printf 'after final excerpt\nFAIL\tsample\t2.004s\nFAIL\n'
+} > test.log
+summarize_log
+grep -qx 'panic: timeout one' messages
+grep -qx 'panic: timeout two' messages
+grep -q '^TestOne: .*first message' messages
+grep -q '^TestTwo: .*second message' messages
+grep -q '^TestWriter: .*writer message' messages
+grep -qx 'TestWriter: after final excerpt' messages

@@ -74,7 +74,7 @@ def event_key(event):
     if not name and action in ("frame", "output"):
         if action == "frame" and event["Output"].startswith("FAIL"):
             action = "package-fail"
-        elif re.match(r"^(?:ok|\?)\s", event["Output"]):
+        elif re.match(r"^(?:ok +\t\S+\t|\? +\t\S+\t\[no test files\])", event["Output"]):
             action = "frame"
     return action, name
 
@@ -101,31 +101,36 @@ def complete_events(events):
 
 
 def collect_output(lines, output):
-    confirmed = ([], [], None)
-    before = None
-    awaiting_timeout_stack = False
+    excerpts = []
+    running = []
+    listing = False
+    context = None
     for line in lines:
-        # A timeout's running-test list can be interrupted before its stack.
-        if not awaiting_timeout_stack and line.startswith(CRASH):
-            before = output.copy()
-            candidate = []
-            running = []
-            listing = stack = False
+        if line.startswith(CRASH):
+            if not excerpts:
+                context = output.copy()
+                # A long stack must not evict all the diagnostics preceding it.
+                tail = deque(maxlen=TEST_LINES - min(len(context), TEST_LINES // 2))
+            else:
+                # Lines between headers can include the owner's failure message.
+                tail.extend(excerpts[-1])
+                tail.extend(overflow)
+                if not any(row.startswith("goroutine ") or row.strip() == "running tests:"
+                           for row in excerpts[-1]):
+                    del excerpts[-1][1:]
+            overflow = deque(maxlen=TEST_LINES)
+            excerpts.append([])
+
         output.append(line)
-        if before is None:
+        if not excerpts:
             continue
-        if len(candidate) < TRACE_LINES:
-            candidate.append(line)
-        if stack:
-            continue
-        if re.match(r"^goroutine \d+ (?:.* )?\[", line):
-            confirmed = candidate, running, before
-            stack = True
-            awaiting_timeout_stack = False
-            continue
+        if len(excerpts[-1]) < TRACE_LINES:
+            excerpts[-1].append(line)
+        else:
+            overflow.append(line)
 
         if line.strip() == "running tests:":
-            awaiting_timeout_stack = listing = True
+            listing = True
         elif listing:
             match = re.match(r"^\t\t(\S+) \([^)]+\)$", line)
             if match:
@@ -133,7 +138,10 @@ def collect_output(lines, output):
             else:
                 listing = False
 
-    return confirmed
+    if excerpts:
+        tail.extend(overflow)
+        context.extend(tail)
+    return excerpts, running, context
 
 
 def failures(events):
@@ -145,12 +153,12 @@ def failures(events):
         # test2json can emit deferred test results between a panic and
         # the package result. A new test frame means the process continued.
         if candidate and action not in RESULTS:
-            owner, output, crash, running, before = candidate
+            owner, output, excerpts, running, context = candidate
             if action == "package-fail":
                 output.clear()
-                output.extend(before)
-                traces.append(crash)
-                for test in running or [owner]:
+                output.extend(context)
+                traces.extend(excerpts)
+                for test in [owner, *running]:
                     if test in active:
                         failed.append((test, active.pop(test)))
                 if not owner and output:
@@ -168,9 +176,9 @@ def failures(events):
         elif action == "output":
             output = active.get(name, deque(maxlen=TEST_LINES))
             lines = (event["Output"].removesuffix("\n") for event in group)
-            crash, running, before = collect_output(lines, output)
-            if crash:
-                candidate = name, output, crash, running, before
+            excerpts, running, context = collect_output(lines, output)
+            if excerpts:
+                candidate = name, output, excerpts, running, context
     return failed, traces
 
 
