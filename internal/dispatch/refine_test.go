@@ -1105,7 +1105,7 @@ func TestE2ERefineRestoresItsRequestWhenTheStartIsNotRecorded(t *testing.T) {
 	}{
 		{name: "restored", cleared: func(*testing.T) {}, wantRefine: []string{elsewhere, own}},
 		{name: "a fresh request is kept once", cleared: func(t *testing.T) {
-			if _, err := h.d.Control.Update(func(c *config.Control) { addRefineRequest(c, h.r) }); err != nil {
+			if _, err := h.d.Control.Update(func(c *config.Control) { refineRequests.add(c, h.r) }); err != nil {
 				t.Error(err)
 			}
 		}, wantRefine: []string{elsewhere, own}},

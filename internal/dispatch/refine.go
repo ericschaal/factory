@@ -194,9 +194,7 @@ func (d *Dispatcher) startRefine(ctx context.Context, r *Repo, due *dueRound, to
 	// cleared, so a control file the dispatcher cannot write does not spend
 	// a run every tick.
 	if due.forced {
-		if _, err := d.Control.UpdateContext(ctx, func(c *config.Control) {
-			c.Refine = slices.DeleteFunc(c.Refine, func(s string) bool { return s == controlKey(r) })
-		}); err != nil {
+		if err := refineRequests.clear(ctx, d.Control, r); err != nil {
 			d.logf("%s: refinement waits: clear the forced refinement request: %v", r.Name, err)
 			d.removePlanningWS(ctx, r, ws)
 			return false
@@ -209,7 +207,7 @@ func (d *Dispatcher) startRefine(ctx context.Context, r *Repo, due *dueRound, to
 	}
 	if !d.noteRefine(r, ev) {
 		if due.forced {
-			d.restoreRefineRequest(ctx, r)
+			d.restoreRequest(ctx, refineRequests, r)
 		}
 		d.removePlanningWS(ctx, r, ws)
 		return false
@@ -228,26 +226,6 @@ func (d *Dispatcher) passTurn(r *Repo) {
 	defer d.refineMu.Unlock()
 	if l, ok := d.refineLast[r.Name]; ok {
 		d.refineLast[r.Name] = l.TookTurn()
-	}
-}
-
-// restoreRefineRequest puts back the request a round cleared and then could
-// not record its start for, so the lead's request is tried again instead of
-// lost. It outlives ctx: a dispatcher that is stopping still keeps the
-// request.
-func (d *Dispatcher) restoreRefineRequest(ctx context.Context, r *Repo) {
-	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
-	defer cancel()
-	if _, err := d.Control.UpdateContext(ctx, func(c *config.Control) { addRefineRequest(c, r) }); err != nil {
-		d.logf("%s: restore the forced refinement request: %v; ask again with factory refine", r.Name, err)
-	}
-}
-
-// addRefineRequest asks for a manual round in r, once however often it is
-// called.
-func addRefineRequest(c *config.Control, r *Repo) {
-	if !slices.Contains(c.Refine, controlKey(r)) {
-		c.Refine = append(c.Refine, controlKey(r))
 	}
 }
 
@@ -341,7 +319,7 @@ func RequestRefine(ctrl config.ControlFile, r *Repo) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	if _, err := ctrl.Update(func(c *config.Control) { addRefineRequest(c, r) }); err != nil {
+	if _, err := ctrl.Update(func(c *config.Control) { refineRequests.add(c, r) }); err != nil {
 		return "", err
 	}
 	msg := "Refinement asked for " + r.Name + ": it starts at the dispatcher's next tick with a free run slot, and reports on Telegram."
