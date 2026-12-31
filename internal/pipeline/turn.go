@@ -57,13 +57,20 @@ func (t SlotTurn) Settle(freeSlot bool) SlotTurn {
 	return t
 }
 
+// TookTurn is l after the round used up its turn at a contested slot,
+// whether it started or not: the next contested slot is a build's.
+func (l LastRefine) TookTurn() LastRefine {
+	l.Turn = TurnRefine
+	return l
+}
+
 // Next is l after the refinement event e, as the event log records it.
 func (l LastRefine) Next(e events.Event) LastRefine {
 	switch e.Event {
 	case events.RefineStarted:
 		l = LastRefine{Run: e.Run, Started: e.Time, Fails: l.Fails, Turn: l.Turn}
 		if e.Detail == RefineTurn {
-			l.Turn = TurnRefine
+			l = l.TookTurn()
 		}
 	case events.RefineEnded:
 		if e.Run == l.Run {

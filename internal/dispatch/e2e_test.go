@@ -2222,48 +2222,86 @@ func TestE2EFreshSessionNotFoundIsBounded(t *testing.T) {
 // Changes mode resumes the author's session; when it is gone, the run starts
 // again with a fresh session, still holding the claim.
 func TestE2EResumeFailedStartsFresh(t *testing.T) {
-	h := newHarness(t, 1, false)
-	fixed := false
-	h.gh.ci = func(string, int) string {
-		if fixed {
-			return "pass"
-		}
-		return "fail"
-	}
-	h.be.script = func(s agent.Spec) script {
-		if s.Resume {
-			return func(context.Context, agent.Spec, <-chan struct{}) agentrun.Result {
-				return agentrun.Result{Err: agentrun.ErrSessionNotFound, IsError: true}
+	const setAside = "cannot set aside the failed resume's log"
+	cases := []struct {
+		name string
+		// leave writes what the failed resume leaves behind, given its log's
+		// path and the path that log is set aside at.
+		leave   func(t *testing.T, log, aside string)
+		wantLog bool
+	}{
+		{"no log", func(*testing.T, string, string) {}, false},
+		{"log cannot be set aside", func(t *testing.T, log, aside string) {
+			writeFile(t, log, "session not found\n")
+			// A directory in the way fails the rename for root too.
+			if err := os.Mkdir(aside, 0o755); err != nil {
+				t.Error(err)
 			}
-		}
-		if s.JSONSchema == reviewSchema {
-			return h.review
-		}
-		return func(ctx context.Context, s agent.Spec, k <-chan struct{}) agentrun.Result {
-			if h.job(s).Implement.In.Mode == "changes" {
-				fixed = true
+		}, true},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			h := newHarness(t, 1, false)
+			fixed := false
+			h.gh.ci = func(string, int) string {
+				if fixed {
+					return "pass"
+				}
+				return "fail"
 			}
-			return h.implement(ctx, s, k)
-		}
-	}
-	id := h.bead("Resume", "r.txt", "r\n")
-	h.until("at merge", 20, func() bool { return h.show(id).Stage() == beads.StageMerge })
-	var resumed, fresh int
-	for _, s := range h.be.specs {
-		if s.Resume {
-			resumed++
-		} else if s.Skill == "implement-bead" {
-			fresh++
-		}
-	}
-	if resumed != 1 || fresh != 2 {
-		t.Fatalf("resumed %d, fresh %d; want 1 and 2", resumed, fresh)
-	}
-	if !h.r.Log.Seen(id, events.RunRetried, "author session not found, fresh session") {
-		t.Fatal("no run.retried event")
-	}
-	if n := count(h.records(id), failed); n != 0 {
-		t.Fatalf("a gone session counted as %d failures", n)
+			h.be.script = func(s agent.Spec) script {
+				if s.Resume {
+					return func(context.Context, agent.Spec, <-chan struct{}) agentrun.Result {
+						tc.leave(t, s.LogPath, strings.TrimSuffix(s.LogPath, ".log")+".resume-failed.log")
+						return agentrun.Result{Err: agentrun.ErrSessionNotFound, IsError: true}
+					}
+				}
+				if s.JSONSchema == reviewSchema {
+					return h.review
+				}
+				return func(ctx context.Context, s agent.Spec, k <-chan struct{}) agentrun.Result {
+					if h.job(s).Implement.In.Mode == "changes" {
+						fixed = true
+					}
+					return h.implement(ctx, s, k)
+				}
+			}
+			id := h.bead("Resume", "r.txt", "r\n")
+			h.until("at merge", 20, func() bool { return h.show(id).Stage() == beads.StageMerge })
+			var resumed, fresh []agent.Spec
+			for _, s := range h.be.specs {
+				if s.Resume {
+					resumed = append(resumed, s)
+				} else if s.Skill == "implement-bead" {
+					fresh = append(fresh, s)
+				}
+			}
+			if len(resumed) != 1 || len(fresh) != 2 {
+				t.Fatalf("resumed %d, fresh %d; want 1 and 2", len(resumed), len(fresh))
+			}
+			log := resumed[0].LogPath
+			if fresh[1].LogPath != log {
+				t.Errorf("fresh run logs to %s, want the resumed run's %s: it keeps the claim", fresh[1].LogPath, log)
+			}
+			if !h.r.Log.Seen(id, events.RunRetried, "author session not found, fresh session") {
+				t.Error("no run.retried event")
+			}
+			if n := count(h.records(id), failed); n != 0 {
+				t.Errorf("a gone session counted as %d failures", n)
+			}
+			out := h.out.String()
+			if !tc.wantLog {
+				if strings.Contains(out, setAside) {
+					t.Errorf("a missing log is reported\n--- dispatcher output\n%s", out)
+				}
+				return
+			}
+			run := strings.TrimSuffix(filepath.Base(log), ".log")
+			want := fmt.Sprintf("%s %s: %s of run %s: rename %s ", h.r.Name, id, setAside, run, log)
+			if strings.Count(out, setAside) != 1 || !strings.Contains(out, want) {
+				t.Errorf("want one line with %q\n--- dispatcher output\n%s", want, out)
+			}
+		})
 	}
 }
 
