@@ -733,3 +733,45 @@ func TestFileFoundEventWrite(t *testing.T) {
 		t.Errorf("event = %+v, want %+v", evs[0], wantEv)
 	}
 }
+
+func TestFileDiscoveredEventWrite(t *testing.T) {
+	t.Parallel()
+	src := beads.Bead{ID: "demo-1", Title: "Source task", Type: "task", Status: beads.StatusOpen}
+	r := NewRepo(filepath.Join(t.TempDir(), "demo"), nil)
+	r.BD = newMemBeadStore(src)
+	var out strings.Builder
+	d := New(&config.Global{}, []*Repo{r}, nil, nil, &out)
+
+	merge := events.Event{Event: events.PRMerged, Detail: strings.Repeat("a", 40), Link: "https://github.com/org/demo/pull/42"}
+	if err := r.Log.Add(merge); err != nil {
+		t.Fatal(err)
+	}
+	// Block appends while keeping the merge record readable for tracing.
+	lock := events.Path(r.Path) + ".lock"
+	if err := os.Remove(lock); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(lock, 0o700); err != nil {
+		t.Fatal(err)
+	}
+
+	spec := contract.BeadSpec{Title: "Discovered bug", Type: "bug", Commit: merge.Detail}
+	ids, filed, err := d.fileDiscovered(t.Context(), r, src.ID, []contract.BeadSpec{spec}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	const id = "demo-2"
+	if !slices.Equal(ids, []string{id}) || !slices.Equal(filed, []runrec.Filed{{ID: id, Title: spec.Title}}) {
+		t.Fatalf("fileDiscovered returned ids %v and records %+v, want %s for %q", ids, filed, id, spec.Title)
+	}
+	b, err := r.BD.Show(t.Context(), id)
+	if err != nil || b.Title != spec.Title || !strings.Contains(b.Description, merge.Link) {
+		t.Fatalf("filed follow-up = %+v, %v, want %q traced to %s", b, err, spec.Title, merge.Link)
+	}
+	for _, event := range []string{events.BeadFiled, events.BugEscaped} {
+		want := "demo " + id + ": record " + event + ": lock event journal:"
+		if strings.Count(out.String(), want) != 1 {
+			t.Errorf("want %q exactly once in %q", want, out.String())
+		}
+	}
+}

@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -816,5 +817,150 @@ func TestE2EReplanListFails(t *testing.T) {
 	h.waitRefine()
 	if got := h.refineEvents(events.ReplanStarted); len(got) != 1 || got[0].Bead != id {
 		t.Errorf("replan starts after the list succeeded: %+v, want one on %s", got, id)
+	}
+}
+
+// replanConfirmStore wraps memBeadStore to fail the post-plan Show once the
+// plan's Update removes beads.Replan, or to reject that guarded Update so the
+// replan mark stays on.
+type replanConfirmStore struct {
+	*memBeadStore
+	showErr        error
+	guardPlanWrite bool
+	planUpdated    bool
+}
+
+func (s *replanConfirmStore) Update(ctx context.Context, id, actor string, u beads.Update) error {
+	if slices.Contains(u.Remove, beads.Replan) {
+		if s.guardPlanWrite {
+			s.guardPlanWrite = false
+			return beads.ErrGuard
+		}
+		if err := s.memBeadStore.Update(ctx, id, actor, u); err != nil {
+			return err
+		}
+		s.planUpdated = true
+		return nil
+	}
+	return s.memBeadStore.Update(ctx, id, actor, u)
+}
+
+func (s *replanConfirmStore) Show(ctx context.Context, id string) (*beads.Bead, error) {
+	if s.planUpdated && s.showErr != nil {
+		return nil, s.showErr
+	}
+	return s.memBeadStore.Show(ctx, id)
+}
+
+func TestReplanConfirmReadBack(t *testing.T) {
+	t.Parallel()
+	const (
+		id     = "demo-1"
+		runID  = "factory-replan-confirm"
+		prefix = "12:00:00 demo " + id + ": run " + runID + ": "
+	)
+	change := readyBead("x", "Export run history")
+	change.ID, change.Description = id, "You get: run history as JSON."
+	raw, err := json.Marshal(contract.Plan{Beads: []contract.PlannedBead{change}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	readErr := errors.New("bead store unavailable")
+
+	for _, tt := range []struct {
+		name           string
+		showErr        error
+		guardPlanWrite bool
+		wantLog        string
+		wantEnded      string
+		wantFailed     bool
+		wantReady      bool
+	}{
+		{
+			name:      "read fails after plan applied",
+			showErr:   readErr,
+			wantLog:   prefix + "confirm replan: " + readErr.Error() + "\n",
+			wantEnded: "replanned",
+			wantReady: true,
+		},
+		{
+			name:      "read succeeds and mark is gone",
+			wantLog:   "",
+			wantEnded: "replanned",
+			wantReady: true,
+		},
+		{
+			name:           "read succeeds and mark stayed on",
+			guardPlanWrite: true,
+			wantLog:        prefix + id + ": the bead changed, so the plan change was skipped\n",
+			wantEnded:      "failed: its plan was filed, but the bead changed meanwhile:",
+			wantFailed:     true,
+		},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			mem := newMemBeadStore(beads.Bead{
+				ID:          id,
+				Title:       "Export run history",
+				Type:        "task",
+				Status:      beads.StatusOpen,
+				Labels:      []string{beads.Replan},
+				Description: "Export run history.",
+			})
+			store := &replanConfirmStore{
+				memBeadStore:   mem,
+				showErr:        tt.showErr,
+				guardPlanWrite: tt.guardPlanWrite,
+			}
+			r := NewRepo(filepath.Join(t.TempDir(), "demo"), &config.Repo{Models: config.Models{Plan: config.ModelList{"claude:sonnet"}}})
+			r.BD = store
+			var calls int
+			be := planningStartFunc{start: func(context.Context, agent.Spec) (agent.Run, error) {
+				calls++
+				return completionRun{result: agentrun.Result{Structured: raw, SessionID: "sess-1"}}, nil
+			}}
+			var out strings.Builder
+			d := New(&config.Global{Cap: 1, RepoCap: 1}, []*Repo{r}, map[string]agent.Backend{"claude": be}, nil, &out)
+			d.SetNow(func() time.Time { return time.Date(2026, 12, 31, 12, 0, 0, 0, time.UTC) })
+			d.Workspace = newFakeWorkspace(t.TempDir())
+
+			d.replan(t.Context(), r, runID, "ws-confirm", id, "claude:sonnet")
+
+			if calls != 1 {
+				t.Errorf("planner calls = %d, want 1", calls)
+			}
+			if got := out.String(); got != tt.wantLog {
+				t.Errorf("log = %q, want %q", got, tt.wantLog)
+			}
+			evs, err := events.Read(events.Path(r.Path))
+			if err != nil {
+				t.Fatal(err)
+			}
+			i := slices.IndexFunc(evs, func(e events.Event) bool { return e.Event == events.ReplanEnded })
+			if i < 0 {
+				t.Fatalf("events %+v lack %s", evs, events.ReplanEnded)
+			}
+			if tt.wantFailed {
+				if !strings.HasPrefix(evs[i].Detail, tt.wantEnded) {
+					t.Errorf("%s detail = %q, want prefix %q", events.ReplanEnded, evs[i].Detail, tt.wantEnded)
+				}
+			} else if evs[i].Detail != tt.wantEnded {
+				t.Errorf("%s detail = %q, want %q", events.ReplanEnded, evs[i].Detail, tt.wantEnded)
+			}
+			b, err := mem.Show(t.Context(), id)
+			if err != nil {
+				t.Fatal(err)
+			}
+			s, _, err := pipeline.LoadState(b)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if (s.ReplanFailed != "") != tt.wantFailed {
+				t.Errorf("ReplanFailed = %q, wantFailed = %v", s.ReplanFailed, tt.wantFailed)
+			}
+			if b.Has(beads.Ready) != tt.wantReady || b.Has(beads.Replan) {
+				t.Errorf("bead labels = %v, want ready=%v and no replan label", b.Labels, tt.wantReady)
+			}
+		})
 	}
 }
