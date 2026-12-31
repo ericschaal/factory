@@ -271,6 +271,8 @@ func TestRefineDue(t *testing.T) {
 		{"fetch failed, forced", func(r *RefineNow) { r.Fetched, r.Forced = false, true }, false},
 		{"paused", func(r *RefineNow) { r.Paused, r.Forced = true, true }, false},
 		{"no free slot", func(r *RefineNow) { r.FreeSlot, r.Forced = false, true }, false},
+		{"a planning round holds the repo", func(r *RefineNow) { r.Planning = true }, false},
+		{"a planning round holds the repo, forced", func(r *RefineNow) { r.Planning, r.Forced = true, true }, false},
 		{"one is going", func(r *RefineNow) { r.Last, r.Forced = live, true }, false},
 		{"the last was lost, not yet ended", func(r *RefineNow) { r.Last = lost }, true},
 		{"the last applied nothing, 9 minutes ago", func(r *RefineNow) { r.Last = failed(1, 9*time.Minute, NotApplied) }, false},
@@ -288,6 +290,9 @@ func TestRefineDue(t *testing.T) {
 			c.edit(&r)
 			if got := RefineDue(r); got != c.want {
 				t.Errorf("got %v, want %v", got, c.want)
+			}
+			if r.Planning && r.Possible() {
+				t.Errorf("Possible = true while a planning round holds the repo")
 			}
 		})
 	}
