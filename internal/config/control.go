@@ -63,9 +63,6 @@ type ControlFile string
 // DefaultControl is state.json in Home.
 func DefaultControl() ControlFile { return ControlFile(filepath.Join(Home(), "state.json")) }
 
-// LoadControl reads the control state from DefaultControl.
-func LoadControl() (*Control, error) { return DefaultControl().Load() }
-
 // Load reads the control state. Missing: running. The cap key that files
 // written before the cap moved to the config hold is ignored.
 func (p ControlFile) Load() (*Control, error) {
