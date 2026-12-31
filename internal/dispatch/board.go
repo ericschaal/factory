@@ -205,39 +205,19 @@ func (b boardRepo) Bead(ctx context.Context, id string, seen *pipeline.BoardBead
 	if err := errors.Join(readErr, listErr, kidErr); err != nil {
 		return pipeline.BeadDetail{}, err
 	}
-	// The panel names a parent and lists children in bd's built-in statuses
-	// only.
-	builtin := strings.Split(beads.StatusAll, ",")
-	parent := ""
-	if x.Parent != "" {
-		i := slices.IndexFunc(open, func(o beads.Bead) bool { return o.ID == x.Parent })
-		switch {
-		case seen != nil && seen.Parent == x.Parent && seen.Epic != "":
-			parent = seen.Epic
-		case i >= 0:
-			parent = open[i].Title
-		default:
-			switch p, err := b.BD.Show(ctx, x.Parent); {
-			case err == nil && slices.Contains(builtin, p.Status):
-				parent = p.Title
-			case err != nil && !errors.Is(err, beads.ErrNotFound):
-				return pipeline.BeadDetail{}, err
-			}
+	parent, resolved := pipeline.DetailParent(x.Parent, seen, open, nil)
+	if !resolved {
+		p, err := b.BD.Show(ctx, x.Parent)
+		if err != nil && !errors.Is(err, beads.ErrNotFound) {
+			return pipeline.BeadDetail{}, err
 		}
-	}
-	var children []pipeline.Ref
-	for _, o := range kids {
-		if !slices.Contains(builtin, o.Status) {
-			continue
+		if err == nil {
+			parent, _ = pipeline.DetailParent(x.Parent, seen, open, p)
 		}
-		children = append(children, pipeline.Ref{ID: o.ID, Title: o.Title})
 	}
 	now := time.Now()
 	dropFailed := x.Has(beads.DropRequested) && b.Log.SeenEvent(id, events.DropFailed)
-	col := pipeline.Column(x, s, dropFailed, now)
-	if col == "" {
-		col = pipeline.ColDone
-	}
+	col := pipeline.DetailColumn(x, s, dropFailed, now)
 	d := pipeline.Detail(x, col, s, dropFailed, now, func(string) string { return parent })
 	if seen != nil {
 		d.WaitsOn, d.Unlocks = seen.WaitsOn, seen.Unlocks
@@ -245,7 +225,7 @@ func (b boardRepo) Bead(ctx context.Context, id string, seen *pipeline.BoardBead
 		d.WaitsOn, d.Unlocks = pipeline.BeadLinks(id, open)
 	}
 	b.readOrigin(ctx, &d.BoardBead, seen, open)
-	d.Children = children
+	d.Children = pipeline.DetailChildren(kids)
 	d.History = pipeline.History(es, nil)
 	if len(runs) > 0 {
 		u := pipeline.TotalUsage(runs)
