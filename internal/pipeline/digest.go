@@ -51,6 +51,7 @@ func DigestDue(d DigestNow) bool {
 type DigestBead struct {
 	Bead     beadtype.Bead
 	State    State
+	StateErr string     // why the state could not be read, if it could not
 	PR       *ghtype.PR // for a stuck bead at stage:ci; nil otherwise
 	PRErr    string     // why the PR could not be read, if it could not
 	Required []string   // the repo's required checks
@@ -200,15 +201,21 @@ func BuildDigest(open []DigestBead, evs []events.Event, day, now time.Time) Dige
 		if b.Has(beadtype.TierAdvanced) {
 			d.Advanced++
 		}
-		since, _ := lastActivity(b, db.State)
+		state := db.State
+		if db.StateErr != "" {
+			state = State{}
+		}
+		since, _ := lastActivity(b, state)
 		switch {
 		case b.Has(beadtype.NeedsHuman):
 			q := ""
-			if db.State.Question != nil {
-				q = db.State.Question.Proposal
+			if db.StateErr != "" {
+				q = stateErrReason(db.StateErr)
+			} else if state.Question != nil {
+				q = state.Question.Proposal
 			}
 			d.Waiting = append(d.Waiting, Waiting{ID: b.ID, Title: b.Title, Stage: b.Stage(), Question: q, Since: since})
-		case DigestStuck(b, db.State, now):
+		case DigestStuck(b, state, now):
 			d.Stuck = append(d.Stuck, StuckBead{ID: b.ID, Title: b.Title, Stage: b.Stage(), Since: since, Reason: stuckReason(db)})
 		}
 	}
@@ -254,7 +261,17 @@ func Unplanned(b *beadtype.Bead) bool {
 	return b.Stage() == "" && !b.Has(beadtype.NeedsHuman) && !b.Has(beadtype.Ready) && b.Type != "epic" && b.Status == beadtype.StatusOpen
 }
 
+func stateErrReason(err string) string {
+	if msg := strings.Join(strings.Fields(err), " "); msg != "" {
+		return "could not read the state: " + msg
+	}
+	return "could not read the state"
+}
+
 func stuckReason(db DigestBead) string {
+	if db.StateErr != "" {
+		return stateErrReason(db.StateErr)
+	}
 	switch s := db.Bead.Stage(); s {
 	case beadtype.StageCI:
 		if db.PRErr != "" {
