@@ -35,6 +35,8 @@ def bounded(lines, count, budget):
         if len(kept) < count and size(notice) <= budget:
             kept.append(notice)
             break
+        if not kept:
+            break
         budget += size(kept.pop())
     return kept
 
@@ -68,9 +70,13 @@ def print_lists(log):
 
 def event_key(event):
     action = "frame" if event.get("OutputType") == "frame" else event["Action"]
-    if action == "frame" and not event.get("Test") and event["Output"].startswith("FAIL"):
-        action = "package-fail"
-    return action, event.get("Test")
+    name = event.get("Test")
+    if not name and action in ("frame", "output"):
+        if action == "frame" and event["Output"].startswith("FAIL"):
+            action = "package-fail"
+        elif re.match(r"^(?:ok|\?)\s", event["Output"]):
+            action = "frame"
+    return action, name
 
 
 def output_lines(events):
@@ -86,17 +92,16 @@ def output_lines(events):
 
 
 def collect_output(lines, output):
-    candidate = []
+    confirmed = ([], [], None)
     before = None
-    running = []
-    listing = False
-    stack = timeout = False
+    awaiting_timeout_stack = False
     for line in lines:
-        if not timeout and line.startswith(CRASH):
+        # A timeout's running-test list can be interrupted before its stack.
+        if not awaiting_timeout_stack and line.startswith(CRASH):
             before = output.copy()
-            candidate.clear()
-            running.clear()
-            stack = listing = False
+            candidate = []
+            running = []
+            listing = stack = False
         output.append(line)
         if before is None:
             continue
@@ -105,10 +110,13 @@ def collect_output(lines, output):
         if stack:
             continue
         if re.match(r"^goroutine \d+ (?:.* )?\[", line):
+            confirmed = candidate, running, before
             stack = True
+            awaiting_timeout_stack = False
+            continue
 
         if line.strip() == "running tests:":
-            timeout = listing = True
+            awaiting_timeout_stack = listing = True
         elif listing:
             match = re.match(r"^\t\t(\S+) \([^)]+\)$", line)
             if match:
@@ -116,9 +124,7 @@ def collect_output(lines, output):
             else:
                 listing = False
 
-    if stack:
-        return candidate, running, before
-    return [], [], None
+    return confirmed
 
 
 def failures(events):
@@ -179,10 +185,10 @@ def trace_lines(traces):
     budgets = shares([sum(map(size, group)) for group in groups], 3072)
     lines = []
     for group, budget in zip(groups, budgets):
-        if size(group[0]) > budget:
-            lines.append(shorten(group[0], budget))
-        else:
-            lines.extend(bounded(group, len(group), budget))
+        header = shorten(group[0], budget)
+        lines.append(header)
+        remaining = budget - size(header)
+        lines.extend(bounded(group[1:], len(group) - 1, remaining))
     return lines
 
 

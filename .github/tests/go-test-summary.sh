@@ -393,6 +393,13 @@ GO
 check_failure
 grep -qx 'fatal error: stack overflow' messages
 
+summarize_log() {
+  go tool test2json < test.log | python3 .github/go-test-summary.py test.log > summary
+  test "$(wc -l < summary)" -lt 150
+  test "$(wc -c < summary)" -lt 16384
+  sed -n '/^=== failed test output ===/,$p' summary > messages
+}
+
 cat > test.log <<'LOG'
 === RUN   TestHang
     sample_test.go:5: early msg
@@ -405,8 +412,7 @@ testing.(*M).startAlarm.func1()
 FAIL	sample	1500.000s
 FAIL
 LOG
-go tool test2json < test.log | python3 .github/go-test-summary.py test.log |
-  sed -n '/^=== failed test output ===/,$p' > messages
+summarize_log
 grep -q '^panic: test timed out' messages
 grep -q 'TestHang (25m0s)' messages
 grep -q '^TestHang: .*early msg' messages
@@ -423,9 +429,70 @@ sample.init()
 FAIL	sample	0.004s
 FAIL
 LOG
-go tool test2json < test.log | python3 .github/go-test-summary.py test.log |
-  sed -n '/^=== failed test output ===/,$p' > messages
+summarize_log
 grep -qx 'package context' messages
 grep -qx 'before real crash' messages
 grep -qx 'fatal error: package crash' messages
 grep -qx 'sample.init()' messages
+
+for i in {1..6}; do
+  printf 'panic: package%d %0500d\ngoroutine 1 [running]:\npkg.init()\n' "$i" 0
+  printf 'FAIL\tsample/pkg%d\t0.004s\n' "$i"
+done > test.log
+summarize_log
+for i in {1..6}; do
+  grep -q "^panic: package$i " messages
+done
+
+cat > sample_test.go <<'GO'
+package sample
+import (
+    "fmt"
+    "sync"
+    "testing"
+)
+func TestOuter(t *testing.T) {
+    fmt.Println("panic: test timed out after 1s\n\trunning tests:\n\t\tTestChild (1s)")
+    fmt.Println("goroutine 1 [running]:\nchild.main()")
+    t.Error("outer message")
+    var mu sync.Mutex
+    mu.Unlock()
+}
+GO
+check_failure
+grep -q '^fatal error: .*unlock of unlocked mutex' messages
+grep -q '^TestOuter: .*outer message' messages
+
+cat > test.log <<'LOG'
+=== RUN   TestLate
+    sample_test.go:5: before crash
+fatal error: real crash
+goroutine 1 [running]:
+sample.TestLate()
+panic: straggler
+FAIL	sample	0.004s
+FAIL
+LOG
+summarize_log
+grep -qx 'fatal error: real crash' messages
+grep -qx 'sample.TestLate()' messages
+grep -q '^TestLate: .*before crash' messages
+
+cat > sample_test.go <<'GO'
+package sample
+import "testing"
+func TestPass(t *testing.T) {}
+GO
+cat > second/second_test.go <<'GO'
+package second
+func init() { panic("init failure") }
+GO
+check_failure
+grep -q '^panic: init failure' messages
+if grep -Eq '^(ok|\?)[[:space:]]' messages; then exit 1; fi
+
+echo 'package empty' > empty.go
+rm sample_test.go
+check_failure
+grep -q '^panic: init failure' messages
+if grep -Eq '^(ok|\?)[[:space:]]' messages; then exit 1; fi
