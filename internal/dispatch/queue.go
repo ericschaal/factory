@@ -10,7 +10,6 @@ import (
 	"time"
 
 	"github.com/ericschaal/factory/internal/beads"
-	"github.com/ericschaal/factory/internal/beads/beadtype"
 	"github.com/ericschaal/factory/internal/events"
 	"github.com/ericschaal/factory/internal/github"
 	"github.com/ericschaal/factory/internal/pipeline"
@@ -94,7 +93,7 @@ func requestQueue(ctx context.Context, r *Repo, b *beads.Bead, s pipeline.State)
 		return "", err
 	}
 	recordEvent(r.logf, r, events.Event{Bead: b.ID, Title: b.Title, Event: events.QueueAsked})
-	return fmt.Sprintf("%s goes to be shaped: %s.\nIt joins the queue once refinement has shaped it; a risk it names waits for your Approve.", b.ID, b.Title), nil
+	return pipeline.QueueRequestReply(b), nil
 }
 
 // Approve is the lead's yes to the risks shaped bead id names
@@ -126,9 +125,8 @@ func Approve(ctx context.Context, r *Repo, id, seen string) (string, error) {
 	} else if err != nil {
 		return "", err
 	}
-	words := beadtype.RiskWords(b.Labels)
 	recordEvent(r.logf, r, events.Event{Bead: id, Title: b.Title, Event: events.BeadApproved, Detail: strings.Join(risks, ", ")})
-	return fmt.Sprintf("%s approved: %s.\nAllowed: it %s.\nIt joins the queue on its turn.", id, b.Title, strings.Join(words, "; it ")), nil
+	return pipeline.ApprovedReply(id, b), nil
 }
 
 // giveStage gives Backlog bead b, with state s, its stage by move kind
@@ -163,11 +161,7 @@ func giveStage(ctx context.Context, r *Repo, b *beads.Bead, s pipeline.State, ki
 		return "", err
 	}
 	recordEvent(r.logf, r, events.Event{Bead: id, Title: b.Title, Event: ev, Detail: stage})
-	out := fmt.Sprintf("%s queued: %s, at %s.", id, b.Title, stage)
-	if risks := beadtype.RiskWords(b.Labels); len(risks) > 0 {
-		out += "\nAllowed: it " + strings.Join(risks, "; it ") + "."
-	}
-	return out, nil
+	return pipeline.QueuedReply(b, stage), nil
 }
 
 // errPRNotOpen is adopt's error when the branch's PR is closed or merged: a
