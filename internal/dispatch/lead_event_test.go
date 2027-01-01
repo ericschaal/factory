@@ -140,7 +140,11 @@ func TestPauseEventWriteFailure(t *testing.T) {
 		{true, events.FactoryPaused, "Paused: no new runs. Running agents finish their current bead."},
 		{false, events.FactoryResumed, "Resumed: new runs start again."},
 	} {
-		if got := Pause(ctrl, []*Repo{bad, good}, tt.on); got != tt.reply {
+		got, err := Pause(ctrl, []*Repo{bad, good}, tt.on)
+		if err != nil {
+			t.Fatalf("Pause(%v) = %v, want nil", tt.on, err)
+		}
+		if got != tt.reply {
 			t.Errorf("reply = %q, want %q", got, tt.reply)
 		}
 		if c, err := ctrl.Load(); err != nil || c.Paused != tt.on {

@@ -1,6 +1,8 @@
 package dispatch
 
 import (
+	"os"
+	"path/filepath"
 	"reflect"
 	"slices"
 	"strings"
@@ -9,6 +11,7 @@ import (
 
 	"github.com/ericschaal/factory/internal/beads"
 	"github.com/ericschaal/factory/internal/beads/beadtype"
+	"github.com/ericschaal/factory/internal/config"
 	"github.com/ericschaal/factory/internal/contract"
 	"github.com/ericschaal/factory/internal/notify"
 	"github.com/ericschaal/factory/internal/pipeline"
@@ -19,6 +22,127 @@ func TestHandleReplyIgnoresEmptyText(t *testing.T) {
 	d := &Dispatcher{}
 	for _, text := range []string{"", " \t\n"} {
 		d.HandleReply(t.Context(), notify.Reply{Text: text})
+	}
+}
+
+func TestPauseMalformedControl(t *testing.T) {
+	t.Parallel()
+	const malformed = "{broken"
+	for _, tc := range []struct {
+		name string
+		on   bool
+	}{
+		{"pause", true},
+		{"resume", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			ctrl := config.ControlFile(filepath.Join(t.TempDir(), "state.json"))
+			if err := os.WriteFile(string(ctrl), []byte(malformed), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			r := NewRepo(filepath.Join(t.TempDir(), "sample"), nil)
+
+			msg, err := Pause(ctrl, []*Repo{r}, tc.on)
+			if err == nil {
+				t.Fatalf("Pause(%v) = (%q, nil), want error", tc.on, msg)
+			}
+			if msg != "" {
+				t.Errorf("Pause(%v) msg = %q, want empty", tc.on, msg)
+			}
+			got, readErr := os.ReadFile(string(ctrl))
+			if readErr != nil {
+				t.Fatal(readErr)
+			}
+			if string(got) != malformed {
+				t.Errorf("control file = %q, want untouched %q", string(got), malformed)
+			}
+			evs, evErr := r.Log.Read()
+			if evErr != nil {
+				t.Fatal(evErr)
+			}
+			if len(evs) != 0 {
+				t.Errorf("recorded events = %+v, want none", evs)
+			}
+		})
+	}
+}
+
+func TestHandleReplyPauseAndResume(t *testing.T) {
+	t.Parallel()
+	const malformed = "{broken"
+	for _, tc := range []struct {
+		name       string
+		cmd        string
+		initial    string
+		wantFail   string
+		wantOK     string
+		wantPaused bool
+		wantWake   bool
+	}{
+		{
+			name:       "pause",
+			cmd:        "/pause",
+			initial:    `{"paused":false}`,
+			wantFail:   "Could not pause: ",
+			wantOK:     "Paused: no new runs. Running agents finish their current bead.",
+			wantPaused: true,
+			wantWake:   false,
+		},
+		{
+			name:       "resume",
+			cmd:        "/resume",
+			initial:    `{"paused":true}`,
+			wantFail:   "Could not resume: ",
+			wantOK:     "Resumed: new runs start again.",
+			wantPaused: false,
+			wantWake:   true,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			r := NewRepo(filepath.Join(t.TempDir(), "sample"), nil)
+			n := &fakeNotifier{}
+			d := New(&config.Global{}, []*Repo{r}, nil, n, nil)
+			d.Control = config.ControlFile(filepath.Join(t.TempDir(), "state.json"))
+			if err := os.WriteFile(string(d.Control), []byte(malformed), 0o644); err != nil {
+				t.Fatal(err)
+			}
+
+			d.HandleReply(t.Context(), notify.Reply{Text: tc.cmd})
+			msgs := n.messages()
+			if len(msgs) != 1 {
+				t.Fatalf("after failed %s: %d replies, want 1", tc.cmd, len(msgs))
+			}
+			if !strings.HasPrefix(msgs[0].Text, tc.wantFail) || !strings.Contains(msgs[0].Text, string(d.Control)) || !strings.Contains(msgs[0].Text, "invalid character") {
+				t.Errorf("failed %s reply = %q, want prefix %q with control-file cause", tc.cmd, msgs[0].Text, tc.wantFail)
+			}
+			if len(d.tickNow) != 0 {
+				t.Errorf("failed %s woke dispatcher, want no wake", tc.cmd)
+			}
+
+			if err := os.WriteFile(string(d.Control), []byte(tc.initial), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			d.HandleReply(t.Context(), notify.Reply{Text: tc.cmd})
+			msgs = n.messages()
+			if len(msgs) != 2 {
+				t.Fatalf("after successful %s: %d replies, want 2", tc.cmd, len(msgs))
+			}
+			if msgs[1].Text != tc.wantOK {
+				t.Errorf("successful %s reply = %q, want %q", tc.cmd, msgs[1].Text, tc.wantOK)
+			}
+			if got := len(d.tickNow) == 1; got != tc.wantWake {
+				t.Errorf("successful %s woke dispatcher = %v, want %v", tc.cmd, got, tc.wantWake)
+			}
+			c, err := d.Control.Load()
+			if err != nil {
+				t.Fatal(err)
+			}
+			if c.Paused != tc.wantPaused {
+				t.Errorf("after %s: paused = %v, want %v", tc.cmd, c.Paused, tc.wantPaused)
+			}
+		})
 	}
 }
 
