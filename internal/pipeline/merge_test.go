@@ -7,6 +7,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/ericschaal/factory/internal/beads/beadtype"
 	"github.com/ericschaal/factory/internal/github/ghtype"
 	"github.com/ericschaal/factory/internal/runrec"
 )
@@ -198,6 +199,54 @@ func TestMergeHeldNotice(t *testing.T) {
 		t.Run(c.name, func(t *testing.T) {
 			if got := MergeHeldNotice(c.err, c.failedBefore); got != c.want {
 				t.Errorf("MergeHeldNotice(%v, %v) = %v, want %v", c.err, c.failedBefore, got, c.want)
+			}
+		})
+	}
+}
+
+func TestMergeHeldText(t *testing.T) {
+	b := &beadtype.Bead{ID: "t-1", Labels: []string{beadtype.StageMerge}}
+	const prefix = "It cannot be observed, so no PR in demo merges until it is fixed: "
+	const drop = "Fix the cause, or drop it: factory drop t-1"
+	cases := []struct {
+		name   string
+		err    error
+		detail string
+		fix    string
+	}{
+		{
+			name:   "wrapped unreadable state",
+			err:    fmt.Errorf("t-1: %w: bad json", ErrStateUnreadable),
+			detail: "t-1: unreadable state: bad json",
+			fix: "If this bead adopted an existing branch, do not reset it. Drop the bead, which leaves the branch and its PR open, " +
+				"then plan a new bead that adopts the branch. " +
+				"A reset loses the saved PR reference, so the factory then looks up the PR by the bead's own branch name. " +
+				"To reset: bd update t-1 --unset-metadata factory, or drop it: factory drop t-1",
+		},
+		{
+			name:   "another observation error",
+			err:    errors.New("git merge-base: exit status 128"),
+			detail: "git merge-base: exit status 128",
+			fix:    drop,
+		},
+		{
+			name:   "multiline error clipped after collapsing whitespace",
+			err:    errors.New("git:\n\t" + strings.Repeat("x", 170)),
+			detail: "git: " + strings.Repeat("x", 155) + "…",
+			fix:    drop,
+		},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			detail, line, fix := MergeHeldText("demo", b, c.err)
+			if detail != c.detail {
+				t.Errorf("detail = %q, want %q", detail, c.detail)
+			}
+			if want := prefix + c.detail; line != want {
+				t.Errorf("line = %q, want %q", line, want)
+			}
+			if fix != c.fix {
+				t.Errorf("fix = %q, want %q", fix, c.fix)
 			}
 		})
 	}
