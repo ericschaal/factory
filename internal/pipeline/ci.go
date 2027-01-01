@@ -65,6 +65,32 @@ func RerunFacts(r Rerun) *runrec.Rerun {
 	return &runrec.Rerun{Kind: r.Kind, Checks: checkNames(r.Checks), Links: links}
 }
 
+// RerunHandoff is the handoff of the rerun's record.
+func RerunHandoff(r Rerun) string {
+	why := "the jobs stopped before the checks could finish"
+	if r.Kind == RerunFlaky {
+		why = "the author judged the failure flaky and unrelated to the change"
+	}
+	return "reran " + strings.Join(checkNames(r.Checks), ", ") + ": " + why
+}
+
+// RerunDetail is the detail of the rerun's event.
+func RerunDetail(r Rerun) string {
+	return r.Kind + ": " + strings.Join(checkNames(r.Checks), ", ")
+}
+
+// RerunRunIDs is the workflow runs to rerun, each once, in the order of the
+// checks. A check that is not an Actions job has none.
+func RerunRunIDs(r Rerun) []int64 {
+	var ids []int64
+	for _, c := range r.Checks {
+		if id := c.RunID(); id != 0 && !slices.Contains(ids, id) {
+			ids = append(ids, id)
+		}
+	}
+	return ids
+}
+
 func checkNames(cs []ghtype.Check) []string {
 	var out []string
 	for _, c := range cs {
