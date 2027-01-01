@@ -9,8 +9,12 @@ import (
 )
 
 func TestFiledDiscoveredLookup(t *testing.T) {
+	linkedTo := func(source string) []beadtype.Dep {
+		return []beadtype.Dep{{Type: "discovered-from", DependsOn: source}}
+	}
 	cases := []struct {
 		name   string
+		from   string
 		all    []beadtype.Bead
 		known  map[string]string
 		title  string
@@ -19,27 +23,120 @@ func TestFiledDiscoveredLookup(t *testing.T) {
 	}{
 		{
 			name:  "empty index misses",
+			from:  "source-a",
 			title: "Fix lint",
 		},
 		{
 			name:   "open repository bead matches case-insensitively",
+			from:   "source-a",
 			all:    []beadtype.Bead{{ID: "repo-1", Title: "Fix Lint", Status: beadtype.StatusOpen}},
 			title:  "fix lint",
 			wantID: "repo-1",
 			wantOK: true,
 		},
 		{
-			name:   "closed repository bead satisfies repository match",
-			all:    []beadtype.Bead{{ID: "repo-2", Title: "Drop legacy flag", Status: beadtype.StatusClosed}},
+			name: "open repository bead is reused across sources",
+			from: "source-a",
+			all: []beadtype.Bead{{
+				ID:           "repo-open-other",
+				Title:        "Fix Lint",
+				Status:       beadtype.StatusOpen,
+				Dependencies: linkedTo("source-b"),
+			}},
+			title:  "FIX LINT",
+			wantID: "repo-open-other",
+			wantOK: true,
+		},
+		{
+			name: "in-progress repository bead is reused across sources",
+			from: "source-a",
+			all: []beadtype.Bead{{
+				ID:           "repo-wip",
+				Title:        "Fix Lint",
+				Status:       beadtype.StatusInProgress,
+				Dependencies: linkedTo("source-b"),
+			}},
+			title:  "fix lint",
+			wantID: "repo-wip",
+			wantOK: true,
+		},
+		{
+			name: "closed repository bead linked to current source is reused",
+			from: "source-a",
+			all: []beadtype.Bead{{
+				ID:           "repo-2",
+				Title:        "Drop legacy flag",
+				Status:       beadtype.StatusClosed,
+				Dependencies: linkedTo("source-a"),
+			}},
 			title:  "DROP LEGACY FLAG",
 			wantID: "repo-2",
 			wantOK: true,
 		},
 		{
-			name: "colliding repository titles keep last match in list order",
+			name:   "closed repository bead without discovery link is ignored",
+			from:   "source-a",
+			all:    []beadtype.Bead{{ID: "repo-closed", Title: "Drop legacy flag", Status: beadtype.StatusClosed}},
+			title:  "DROP LEGACY FLAG",
+			wantID: "",
+			wantOK: false,
+		},
+		{
+			name: "closed repository bead linked to another source is ignored",
+			from: "source-a",
+			all: []beadtype.Bead{{
+				ID:           "repo-closed-other",
+				Title:        "Drop legacy flag",
+				Status:       beadtype.StatusClosed,
+				Dependencies: linkedTo("source-b"),
+			}},
+			title:  "drop legacy flag",
+			wantID: "",
+			wantOK: false,
+		},
+		{
+			name: "closed repository bead with non-discovery link to current source is ignored",
+			from: "source-a",
+			all: []beadtype.Bead{{
+				ID:           "repo-closed-blocks",
+				Title:        "Drop legacy flag",
+				Status:       beadtype.StatusClosed,
+				Dependencies: []beadtype.Dep{{Type: "blocks", DependsOn: "source-a"}},
+			}},
+			title:  "drop legacy flag",
+			wantID: "",
+			wantOK: false,
+		},
+		{
+			name: "closed repository bead is ignored when source is empty",
+			from: "",
+			all: []beadtype.Bead{{
+				ID:           "repo-closed-empty",
+				Title:        "Drop legacy flag",
+				Status:       beadtype.StatusClosed,
+				Dependencies: linkedTo(""),
+			}},
+			title:  "drop legacy flag",
+			wantID: "",
+			wantOK: false,
+		},
+		{
+			name: "unrelated closed bead does not overwrite earlier open match",
+			from: "source-a",
+			all: []beadtype.Bead{
+				{ID: "repo-open", Title: "Fix Lint", Status: beadtype.StatusOpen},
+				{ID: "repo-closed", Title: "fix lint", Status: beadtype.StatusClosed},
+			},
+			title:  "FIX LINT",
+			wantID: "repo-open",
+			wantOK: true,
+		},
+		{
+			name: "colliding matching repository titles keep last match in list order",
+			from: "source-a",
 			all: []beadtype.Bead{
 				{ID: "repo-first", Title: "Fix Lint", Status: beadtype.StatusOpen},
-				{ID: "repo-second", Title: "fix lint", Status: beadtype.StatusClosed},
+				{ID: "repo-second", Title: "fix lint", Status: beadtype.StatusClosed, Dependencies: linkedTo("source-a")},
 			},
 			title:  "FIX LINT",
 			wantID: "repo-second",
@@ -47,6 +144,7 @@ func TestFiledDiscoveredLookup(t *testing.T) {
 		},
 		{
 			name: "earlier-round ID wins over repository match",
+			from: "source-a",
 			all: []beadtype.Bead{
 				{ID: "repo-open", Title: "Rename the helper", Status: beadtype.StatusOpen},
 			},
@@ -57,6 +155,7 @@ func TestFiledDiscoveredLookup(t *testing.T) {
 		},
 		{
 			name: "earlier-round ID matches case-insensitively after repository bead is renamed",
+			from: "source-a",
 			all: []beadtype.Bead{
 				{ID: "earlier-1", Title: "Rename the helper to what it does", Status: beadtype.StatusOpen},
 			},
@@ -67,6 +166,7 @@ func TestFiledDiscoveredLookup(t *testing.T) {
 		},
 		{
 			name:   "different title misses",
+			from:   "source-a",
 			all:    []beadtype.Bead{{ID: "repo-1", Title: "Fix lint", Status: beadtype.StatusOpen}},
 			known:  map[string]string{"drop flag": "earlier-2"},
 			title:  "Add timeout",
@@ -77,7 +177,7 @@ func TestFiledDiscoveredLookup(t *testing.T) {
 
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
-			idx := NewFiledDiscovered(c.all, c.known)
+			idx := NewFiledDiscovered(c.from, c.all, c.known)
 			gotID, gotOK := idx.Lookup(c.title)
 			if gotID != c.wantID || gotOK != c.wantOK {
 				t.Errorf("Lookup(%q) = (%q, %v), want (%q, %v)", c.title, gotID, gotOK, c.wantID, c.wantOK)
@@ -87,8 +187,11 @@ func TestFiledDiscoveredLookup(t *testing.T) {
 }
 
 func TestFiledDiscoveredRecord(t *testing.T) {
+	all := []beadtype.Bead{
+		{ID: "repo-closed", Title: "New Bug", Status: beadtype.StatusClosed},
+	}
 	known := map[string]string{"earlier item": "earlier-1"}
-	idx := NewFiledDiscovered(nil, known)
+	idx := NewFiledDiscovered("source-a", all, known)
 	if id, ok := idx.Lookup("New Bug"); ok || id != "" {
 		t.Fatalf("before Record: Lookup = (%q, %v), want miss", id, ok)
 	}
