@@ -19,13 +19,64 @@ const (
 
 // NoticeRetryAt is when sending may be tried again after a send failed at
 // now: after NoticeRetrySpacing, or after the longer delay the channel asked
-// for.
+// for. It is a wall-clock time, for the reason NoticeAge gives.
 func NoticeRetryAt(now time.Time, asked time.Duration) time.Time {
-	return now.Add(max(asked, NoticeRetrySpacing))
+	return now.Round(0).Add(max(asked, NoticeRetrySpacing))
+}
+
+// NoticeAge is how long a notice queued at queued has waited at now, by the
+// wall clock: the monotonic clock stops while the host sleeps on some
+// systems, and a notice must not outlive a night's sleep.
+func NoticeAge(queued, now time.Time) time.Duration {
+	return now.Round(0).Sub(queued.Round(0))
 }
 
 // NoticeExpired reports whether a notice waiting since queued is given up
 // at now.
 func NoticeExpired(queued, now time.Time) bool {
-	return now.Sub(queued) >= NoticeRetryMaxAge
+	return NoticeAge(queued, now) >= NoticeRetryMaxAge
+}
+
+// NoticesExpired is how many of the waiting notices, queued at those times
+// oldest first, are given up at now.
+func NoticesExpired(queued []time.Time, now time.Time) int {
+	n := 0
+	for n < len(queued) && NoticeExpired(queued[n], now) {
+		n++
+	}
+	return n
+}
+
+// NoticeAdmit is what happens to a new notice.
+type NoticeAdmit int
+
+const (
+	// NoticeSend sends it at once.
+	NoticeSend NoticeAdmit = iota + 1
+	// NoticeHold makes it wait behind the others for a tick to send.
+	NoticeHold
+	// NoticeDrop gives it up: no room is left.
+	NoticeDrop
+)
+
+// NoticeAdmission decides what happens to a new notice at now, given the
+// times the waiting ones were queued, oldest first, whether one more is
+// being sent, and the time before which nothing may be sent (NoticeRetryAt).
+// The expired ones among the waiting are given up first, so they never cost
+// a fresh notice its place; expired is how many. The new notice waits while
+// any other does, so the lead reads them in order, and while sending is
+// held off, so it does not meet the same refusal.
+func NoticeAdmission(queued []time.Time, inFlight bool, retryAt, now time.Time) (expired int, admit NoticeAdmit) {
+	expired = NoticesExpired(queued, now)
+	waiting := len(queued) - expired
+	if inFlight {
+		waiting++
+	}
+	switch {
+	case waiting == 0 && !now.Round(0).Before(retryAt.Round(0)):
+		return expired, NoticeSend
+	case waiting >= NoticeRetryCapacity:
+		return expired, NoticeDrop
+	}
+	return expired, NoticeHold
 }

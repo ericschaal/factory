@@ -409,3 +409,120 @@ func TestNoticeRetryConcurrentSendsAndTicks(t *testing.T) {
 		}
 	}
 }
+
+// When every waiting message expires before the delay the channel asked for
+// ends, a new message still waits for that delay instead of going out at
+// once into the same refusal.
+func TestNoticeWaitsForRetryDelayAfterQueueExpires(t *testing.T) {
+	d, n, clock, out := retryEnv(t)
+	ctx := context.Background()
+	const asked = pipeline.NoticeRetryMaxAge + 30*time.Minute
+	n.failWith(&notify.RetryableError{Err: errors.New("too many requests"), After: asked})
+	d.send(ctx, notify.Message{Text: "old news"})
+
+	n.failWith(nil)
+	clock.Add(pipeline.NoticeRetryMaxAge)
+	d.Tick(ctx)
+	if want := "notify: gave up after 1h0m0s: old news"; !strings.Contains(out.String(), want) {
+		t.Fatalf("log lacks %q:\n%s", want, out)
+	}
+
+	d.send(ctx, notify.Message{Text: "fresh news"})
+	d.Tick(ctx)
+	clock.Add(asked - pipeline.NoticeRetryMaxAge - time.Second)
+	d.Tick(ctx)
+	if got := n.messages(); len(got) != 0 {
+		t.Fatalf("delivered %q before the delay the channel asked for passed", texts(got))
+	}
+	clock.Add(time.Second)
+	d.Tick(ctx)
+	if got, want := texts(n.messages()), []string{"fresh news"}; !reflect.DeepEqual(got, want) {
+		t.Errorf("delivered %q, want %q", got, want)
+	}
+	if strings.Contains(out.String(), "fresh news") {
+		t.Errorf("log reports the delivered message as lost:\n%s", out)
+	}
+}
+
+// A fresh message that arrives at a queue full of expired ones, before any
+// tick gave them up, takes their place: each expiry is logged and the fresh
+// message is delivered.
+func TestNoticeFreshMessageReplacesExpiredFullQueue(t *testing.T) {
+	for _, tt := range []struct {
+		name      string
+		recovered bool
+	}{
+		{"channel recovered", true},
+		{"channel still failing", false},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			d, n, clock, out := retryEnv(t)
+			ctx := context.Background()
+			n.failWith(errOutage)
+			for i := range pipeline.NoticeRetryCapacity {
+				d.send(ctx, notify.Message{Text: fmt.Sprintf("held %d", i)})
+			}
+			clock.Add(pipeline.NoticeRetryMaxAge)
+			if tt.recovered {
+				n.failWith(nil)
+			}
+			d.send(ctx, notify.Message{Text: "fresh escalation"})
+
+			log := out.String()
+			if got := strings.Count(log, "notify: gave up after 1h0m0s: held "); got != pipeline.NoticeRetryCapacity {
+				t.Errorf("%d expiry log entries, want %d:\n%s", got, pipeline.NoticeRetryCapacity, log)
+			}
+			if strings.Contains(log, "dropped") {
+				t.Errorf("the fresh message was dropped:\n%s", log)
+			}
+			n.failWith(nil)
+			clock.Add(pipeline.NoticeRetrySpacing)
+			d.Tick(ctx)
+			if got, want := texts(n.messages()), []string{"fresh escalation"}; !reflect.DeepEqual(got, want) {
+				t.Errorf("delivered %q, want %q", got, want)
+			}
+		})
+	}
+}
+
+// A fresh message arriving while a tick is sending the head of a full queue
+// whose messages have all expired gives up the waiting ones, never the one
+// being sent, and is delivered after it.
+func TestNoticeExpiryKeepsMessageBeingSent(t *testing.T) {
+	d, n, clock, out := retryEnv(t)
+	ctx := context.Background()
+	n.failWith(errOutage)
+	for i := range pipeline.NoticeRetryCapacity {
+		d.send(ctx, notify.Message{Text: fmt.Sprintf("held %d", i)})
+	}
+	entered, release := make(chan struct{}), make(chan struct{})
+	n.mu.Lock()
+	n.fail = func(m notify.Message) error {
+		if m.Text == "held 0" {
+			close(entered)
+			<-release
+		}
+		return nil
+	}
+	n.mu.Unlock()
+
+	clock.Add(pipeline.NoticeRetrySpacing)
+	ticked := make(chan struct{})
+	go func() { d.Tick(ctx); close(ticked) }()
+	<-entered
+	clock.Add(pipeline.NoticeRetryMaxAge)
+	d.send(ctx, notify.Message{Text: "fresh escalation"})
+	close(release)
+	<-ticked
+
+	if got, want := texts(n.messages()), []string{"held 0", "fresh escalation"}; !reflect.DeepEqual(got, want) {
+		t.Errorf("delivered %q, want %q", got, want)
+	}
+	log := out.String()
+	if got := strings.Count(log, "notify: gave up after "); got != pipeline.NoticeRetryCapacity-1 {
+		t.Errorf("%d expiry log entries, want %d:\n%s", got, pipeline.NoticeRetryCapacity-1, log)
+	}
+	if strings.Contains(log, ": held 0\n") || strings.Contains(log, "dropped") {
+		t.Errorf("the message being sent or the fresh one was lost:\n%s", log)
+	}
+}
