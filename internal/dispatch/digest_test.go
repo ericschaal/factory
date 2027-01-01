@@ -131,7 +131,7 @@ func TestWriteDigestBeadsError(t *testing.T) {
 			t.Errorf("digest file lacks %q:\n%s", want, body)
 		}
 	}
-	notice := digestNotice([]repoDigest{{r.Name, *dg}}, now).Message().Text
+	notice := digestNotice([]pipeline.RepoDigest{{Repo: r.Name, Digest: *dg}}, now).Message().Text
 	if !strings.Contains(notice, "demo: 1 closed, $0.05 in tokens, could not read beads") || strings.Contains(notice, "Retro") {
 		t.Errorf("digest notice:\n%s", notice)
 	}

@@ -34,6 +34,15 @@ func Reviews(s State, prURL string, budget int) ReviewHistory {
 	return ReviewHistory{Round: r.Changes + 1, MaxRounds: r.Answered + budget, LastReviewed: r.Head, Earlier: r.Items, NextItem: r.LastItem + 1}
 }
 
+// ReviewCriteria returns the criteria to check and whether they came from the PR.
+func ReviewCriteria(beadCriteria, prBody string) ([]contract.Criterion, bool) {
+	if criteria := contract.ParseCriteria(beadCriteria); len(criteria) > 0 {
+		return criteria, false
+	}
+	derived := contract.ParseCriteria(contract.Section(prBody, contract.DerivedCriteriaTitle))
+	return derived, len(derived) > 0
+}
+
 // ReviewCheckNames names the checks that gate the review: the required ones,
 // or every check on the PR when none is required.
 func ReviewCheckNames(checks []ghtype.Check, required []string) []string {

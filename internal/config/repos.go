@@ -17,13 +17,22 @@ func WorkspaceName(name string) string {
 	return strings.Trim(wsName.ReplaceAllString(name, "-"), "-.")
 }
 
+// RepoEntry returns the registered repo entry matching path after cleaning.
+func (g *Global) RepoEntry(path string) (RepoEntry, bool) {
+	want := filepath.Clean(path)
+	for _, e := range g.Repos {
+		if filepath.Clean(e.Path) == want {
+			return e, true
+		}
+	}
+	return RepoEntry{}, false
+}
+
 // CheckRepoPath checks a prospective registration against the current
 // checkouts. It reports whether the path is already registered.
 func (g *Global) CheckRepoPath(path string) (bool, error) {
-	for _, repo := range g.Repos {
-		if filepath.Clean(repo.Path) == filepath.Clean(path) {
-			return true, nil
-		}
+	if _, ok := g.RepoEntry(path); ok {
+		return true, nil
 	}
 	repos := slices.Clone(g.Repos)
 	return false, validateRepoPaths(append(repos, RepoEntry{Path: path}))
