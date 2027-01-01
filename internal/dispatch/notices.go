@@ -199,6 +199,18 @@ func (d *Dispatcher) unreadable(ctx context.Context, r *Repo, b *beads.Bead, err
 			Body: []string{pipeline.StateRecoveryHint(b)}})
 }
 
+// dropHeld tells the lead, once per distinct error, that b's drop waits
+// because its PR merged first and the state its close-out needs cannot be
+// read. The detail's prefix keeps an earlier unreadable notice for the same
+// error from suppressing this one.
+func (d *Dispatcher) dropHeld(ctx context.Context, r *Repo, b *beads.Bead, err error) {
+	d.noticeOnce(ctx, r,
+		events.Event{Bead: b.ID, Title: b.Title, Event: events.StateUnreadable, Detail: "drop held: " + pipeline.OneLine(err.Error(), 160)},
+		notify.Notice{Kind: notify.Failed, Repo: r.Name, Bead: b.ID, Title: b.Title,
+			Line: "Your drop is on hold: its PR merged first, and its saved progress cannot be read.",
+			Body: []string{pipeline.StateRecoveryHint(b)}})
+}
+
 // mergeHeld tells the lead, once per distinct error, that a stage:merge bead
 // could not be observed and so holds the repo's merge line
 // (pipeline.MergeLine). It stands in for unreadable on such a bead, so the
