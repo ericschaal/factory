@@ -540,7 +540,6 @@ func (f *fakeBackend) Probe(ctx context.Context, s agent.Spec) error {
 }
 
 func (r *fakeRun) Wait() agentrun.Result { <-r.done; return r.res }
-func (r *fakeRun) PID() int              { return 0 }
 func (r *fakeRun) Kill() {
 	r.kills.Add(1)
 	r.once.Do(func() { close(r.killed) })
