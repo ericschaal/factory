@@ -127,8 +127,7 @@ type Event struct {
 	// Usage is what the run used, on the one event that ends it.
 	Usage   *agentrun.Usage   `json:"usage,omitempty"`
 	Pricing *agentrun.Pricing `json:"pricing,omitempty"`
-	// Stop is set on an end event whose Detail cannot say why the run
-	// stopped, because something else reads it.
+	// Stop lets reports read why a run stopped without parsing Detail.
 	Stop StopCause `json:"stop,omitempty"`
 	// Version is the factory build that wrote the event (Build), so friction
 	// can be traced to the revision that caused it.

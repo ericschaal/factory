@@ -193,6 +193,30 @@ func listed(o beadtype.Bead) string {
 	return o.ID + " — " + o.Title
 }
 
+// ReplanOutcome is how a finished replan is recorded.
+type ReplanOutcome struct {
+	Detail string
+	Stop   events.StopCause
+	// RecordFailure puts the failure on the bead, for the lead to send it
+	// again. Without it a replan that did not finish stays marked and restarts.
+	RecordFailure bool
+}
+
+// EndReplan decides how to record a replan that failed with failure ("" when
+// it applied its plan), given whether it hit a usage limit and whether the
+// dispatcher is shutting down.
+func EndReplan(failure string, limited, canceled bool) ReplanOutcome {
+	switch {
+	case limited:
+		return ReplanOutcome{Detail: "usage limit", Stop: events.StopUsageLimit}
+	case failure == "":
+		return ReplanOutcome{Detail: "replanned"}
+	case canceled:
+		return ReplanOutcome{Detail: "interrupted", Stop: events.StopInterrupted}
+	}
+	return ReplanOutcome{Detail: "failed: " + OneLine(failure, 200), RecordFailure: true}
+}
+
 // PlannerSince is when the planner started on the lead's latest answers,
 // from a bead's events oldest first; zero when it has not started, or has
 // ended.
