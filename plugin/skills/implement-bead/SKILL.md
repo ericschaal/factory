@@ -84,6 +84,12 @@ If you cannot reproduce the bug, do not guess a fix: return
   symptom the reviewer or the test pointed at.
 - Test the changed behaviour. A bug fix comes with a test that fails without
   it. Never weaken, skip or delete a test to get green.
+- When a message describes what happens or tells the reader what to do
+  next, or a condition mirrors a rule elsewhere, find the code that
+  implements that behaviour. Check the claim against it in every state
+  where the message appears or the condition applies. Run any command the
+  message prints when the container can. If a reviewer finds one state
+  wrong, recheck the others before handing over.
 - Before you write or rely on a doc or a comment, read
   `../../shared/source-of-truth.md` (relative to this skill's base
   directory): code is the one source of truth, so prose that restates it or
