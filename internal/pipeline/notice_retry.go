@@ -19,9 +19,11 @@ const (
 
 // NoticeRetryAt is when sending may be tried again after a send failed at
 // now: after NoticeRetrySpacing, or after the longer delay the channel asked
-// for. It is a wall-clock time, for the reason NoticeAge gives.
+// for, up to NoticeRetryMaxAge. A longer wait would outlast every waiting
+// notice and, on a wild value, keep fresh ones from the lead for good. It is
+// a wall-clock time, for the reason NoticeAge gives.
 func NoticeRetryAt(now time.Time, asked time.Duration) time.Time {
-	return now.Round(0).Add(max(asked, NoticeRetrySpacing))
+	return now.Round(0).Add(min(max(asked, NoticeRetrySpacing), NoticeRetryMaxAge))
 }
 
 // NoticeAge is how long a notice queued at queued has waited at now, by the
@@ -37,14 +39,18 @@ func NoticeExpired(queued, now time.Time) bool {
 	return NoticeAge(queued, now) >= NoticeRetryMaxAge
 }
 
-// NoticesExpired is how many of the waiting notices, queued at those times
-// oldest first, are given up at now.
-func NoticesExpired(queued []time.Time, now time.Time) int {
-	n := 0
-	for n < len(queued) && NoticeExpired(queued[n], now) {
-		n++
+// NoticesExpired is which of the waiting notices, queued at those times,
+// are given up at now, as their indexes in ascending order. It looks at
+// every one: after the clock was set back, a notice behind a younger one can
+// be the expired one.
+func NoticesExpired(queued []time.Time, now time.Time) []int {
+	var expired []int
+	for i, at := range queued {
+		if NoticeExpired(at, now) {
+			expired = append(expired, i)
+		}
 	}
-	return n
+	return expired
 }
 
 // NoticeAdmit is what happens to a new notice.
@@ -60,15 +66,16 @@ const (
 )
 
 // NoticeAdmission decides what happens to a new notice at now, given the
-// times the waiting ones were queued, oldest first, whether one more is
-// being sent, and the time before which nothing may be sent (NoticeRetryAt).
-// The expired ones among the waiting are given up first, so they never cost
-// a fresh notice its place; expired is how many. The new notice waits while
-// any other does, so the lead reads them in order, and while sending is
-// held off, so it does not meet the same refusal.
-func NoticeAdmission(queued []time.Time, inFlight bool, retryAt, now time.Time) (expired int, admit NoticeAdmit) {
+// times the waiting ones were queued, whether one more is being sent, and
+// the time before which nothing may be sent (NoticeRetryAt). The expired
+// ones among the waiting (NoticesExpired) are given up first, so they never
+// cost a fresh notice its place. The new notice waits while any other waits
+// or is being sent, so the lead reads them in order and one refusal holds
+// off them all, and while sending is held off, so it does not meet the same
+// refusal.
+func NoticeAdmission(queued []time.Time, inFlight bool, retryAt, now time.Time) (expired []int, admit NoticeAdmit) {
 	expired = NoticesExpired(queued, now)
-	waiting := len(queued) - expired
+	waiting := len(queued) - len(expired)
 	if inFlight {
 		waiting++
 	}

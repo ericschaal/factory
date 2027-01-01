@@ -416,12 +416,17 @@ func TestNoticeRetryConcurrentSendsAndTicks(t *testing.T) {
 func TestNoticeWaitsForRetryDelayAfterQueueExpires(t *testing.T) {
 	d, n, clock, out := retryEnv(t)
 	ctx := context.Background()
-	const asked = pipeline.NoticeRetryMaxAge + 30*time.Minute
-	n.failWith(&notify.RetryableError{Err: errors.New("too many requests"), After: asked})
+	n.failWith(errOutage)
 	d.send(ctx, notify.Message{Text: "old news"})
 
+	// A retry halfway through the message's life is told to wait longer
+	// than the message has left.
+	const asked = 45 * time.Minute
+	n.failWith(&notify.RetryableError{Err: errors.New("too many requests"), After: asked})
+	clock.Add(pipeline.NoticeRetryMaxAge / 2)
+	d.Tick(ctx)
 	n.failWith(nil)
-	clock.Add(pipeline.NoticeRetryMaxAge)
+	clock.Add(pipeline.NoticeRetryMaxAge / 2)
 	d.Tick(ctx)
 	if want := "notify: gave up after 1h0m0s: old news"; !strings.Contains(out.String(), want) {
 		t.Fatalf("log lacks %q:\n%s", want, out)
@@ -429,7 +434,7 @@ func TestNoticeWaitsForRetryDelayAfterQueueExpires(t *testing.T) {
 
 	d.send(ctx, notify.Message{Text: "fresh news"})
 	d.Tick(ctx)
-	clock.Add(asked - pipeline.NoticeRetryMaxAge - time.Second)
+	clock.Add(asked - pipeline.NoticeRetryMaxAge/2 - time.Second)
 	d.Tick(ctx)
 	if got := n.messages(); len(got) != 0 {
 		t.Fatalf("delivered %q before the delay the channel asked for passed", texts(got))
@@ -524,5 +529,158 @@ func TestNoticeExpiryKeepsMessageBeingSent(t *testing.T) {
 	}
 	if strings.Contains(log, ": held 0\n") || strings.Contains(log, "dropped") {
 		t.Errorf("the message being sent or the fresh one was lost:\n%s", log)
+	}
+}
+
+// hookedLog is a log that calls onWrite with each entry, outside any lock.
+type hookedLog struct {
+	lockedBuffer
+	onWrite func(entry string)
+}
+
+func (l *hookedLog) Write(p []byte) (int, error) {
+	n, err := l.lockedBuffer.Write(p)
+	if l.onWrite != nil {
+		l.onWrite(string(p))
+	}
+	return n, err
+}
+
+// A sender that gave up the last waiting message has its send reserved
+// before it logs the expiry: a message arriving during that logging waits
+// behind it instead of sending beside it, so the rate limit the first send
+// then meets holds off both, in order.
+func TestNoticeSendReservedWhileExpiryIsLogged(t *testing.T) {
+	d, n, clock, _ := retryEnv(t)
+	ctx := context.Background()
+	out := &hookedLog{}
+	d.Out = out
+	n.failWith(errOutage)
+	d.send(ctx, notify.Message{Text: "old news"})
+
+	const asked = 5 * time.Minute
+	var tried []string
+	var failure error = &notify.RetryableError{Err: errors.New("too many requests"), After: asked}
+	n.mu.Lock()
+	n.fail = func(m notify.Message) error {
+		tried = append(tried, m.Text)
+		return failure
+	}
+	n.mu.Unlock()
+	clock.Add(pipeline.NoticeRetryMaxAge)
+	arrived := false
+	out.onWrite = func(entry string) {
+		if strings.Contains(entry, "gave up") && !arrived {
+			arrived = true
+			d.send(ctx, notify.Message{Text: "second"})
+		}
+	}
+	d.send(ctx, notify.Message{Text: "first"})
+
+	if !arrived {
+		t.Fatalf("no message arrived during the expiry logging:\n%s", out.String())
+	}
+	n.mu.Lock()
+	got := tried
+	failure = nil
+	n.mu.Unlock()
+	if want := []string{"first"}; !reflect.DeepEqual(got, want) {
+		t.Fatalf("tried %q, want %q: the second waits behind the reserved send", got, want)
+	}
+
+	clock.Add(asked - time.Second)
+	d.Tick(ctx)
+	if got := n.messages(); len(got) != 0 {
+		t.Fatalf("delivered %q before the delay the channel asked for passed", texts(got))
+	}
+	clock.Add(time.Second)
+	d.Tick(ctx)
+	if got, want := texts(n.messages()), []string{"first", "second"}; !reflect.DeepEqual(got, want) {
+		t.Errorf("delivered %q, want %q", got, want)
+	}
+	if log := out.String(); !strings.Contains(log, "notify: gave up after 1h0m0s: old news") || strings.Contains(log, "dropped") {
+		t.Errorf("log lacks the expiry or reports a drop:\n%s", log)
+	}
+}
+
+// A message that arrives while another is being sent waits, and the sender
+// asks for a tick when its send ends so the wait is short.
+func TestNoticeHeldDuringSendWakesTick(t *testing.T) {
+	d, n, _, _ := retryEnv(t)
+	ctx := context.Background()
+	entered, release := make(chan struct{}), make(chan struct{})
+	n.mu.Lock()
+	n.fail = func(m notify.Message) error {
+		if m.Text == "first" {
+			close(entered)
+			<-release
+		}
+		return nil
+	}
+	n.mu.Unlock()
+	sent := make(chan struct{})
+	go func() { d.send(ctx, notify.Message{Text: "first"}); close(sent) }()
+	<-entered
+	d.send(ctx, notify.Message{Text: "second"})
+	close(release)
+	<-sent
+
+	select {
+	case <-d.tickNow:
+	default:
+		t.Fatal("no tick asked for with a message waiting")
+	}
+	d.Tick(ctx)
+	if got, want := texts(n.messages()), []string{"first", "second"}; !reflect.DeepEqual(got, want) {
+		t.Errorf("delivered %q, want %q", got, want)
+	}
+}
+
+// After the clock is set back, the expired messages sit behind a head that
+// is not: they are given up all the same, by a fresh message's arrival at
+// the full queue and by a tick, and the survivors keep their order.
+func TestNoticeExpiryBehindUnexpiredHeadAfterClockCorrection(t *testing.T) {
+	for _, tt := range []struct {
+		name  string
+		fresh bool
+		want  []string
+	}{
+		{"a fresh message arrives at the full queue", true, []string{"head", "fresh escalation"}},
+		{"a tick drains", false, []string{"head"}},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			d, n, clock, out := retryEnv(t)
+			ctx := context.Background()
+			n.failWith(errOutage)
+			const skew = 10 * time.Minute
+			clock.Add(skew)
+			d.send(ctx, notify.Message{Text: "head"})
+			clock.Add(-skew)
+			for i := range pipeline.NoticeRetryCapacity - 1 {
+				d.send(ctx, notify.Message{Text: fmt.Sprintf("held %d", i)})
+			}
+
+			clock.Add(pipeline.NoticeRetryMaxAge)
+			if tt.fresh {
+				d.send(ctx, notify.Message{Text: "fresh escalation"})
+				log := out.String()
+				if got := strings.Count(log, "notify: gave up after 1h0m0s: held "); got != pipeline.NoticeRetryCapacity-1 {
+					t.Errorf("%d expiry log entries on arrival, want %d:\n%s", got, pipeline.NoticeRetryCapacity-1, log)
+				}
+			}
+			n.failWith(nil)
+			d.Tick(ctx)
+
+			if got := texts(n.messages()); !reflect.DeepEqual(got, tt.want) {
+				t.Errorf("delivered %q, want %q", got, tt.want)
+			}
+			log := out.String()
+			if got := strings.Count(log, "notify: gave up after 1h0m0s: held "); got != pipeline.NoticeRetryCapacity-1 {
+				t.Errorf("%d expiry log entries, want %d:\n%s", got, pipeline.NoticeRetryCapacity-1, log)
+			}
+			if strings.Contains(log, "dropped") || strings.Contains(log, ": head\n") {
+				t.Errorf("a surviving message was lost:\n%s", log)
+			}
+		})
 	}
 }

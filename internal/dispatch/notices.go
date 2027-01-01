@@ -17,16 +17,17 @@ import (
 )
 
 // pendingNotices holds, oldest first, the messages whose send failed for a
-// reason that may pass (notify.RetryableError), until a tick delivers them
-// or gives them up. They live in memory only: a restart loses them.
+// reason that may pass (notify.RetryableError), or that arrived while another
+// waited or was being sent, until a tick delivers them or gives them up. They
+// live in memory only: a restart loses them.
 type pendingNotices struct {
 	mu    sync.Mutex
 	queue []pendingNotice
-	// inFlight is the message a drain took off the queue for its send, so
-	// nothing else can remove it meanwhile.
-	inFlight *pendingNotice
-	retryAt  time.Time // no send before this, after a failed one
-	draining bool
+	// sending reserves the one send going at a time, a new message's or a
+	// tick's: its message is off the queue, and what arrives meanwhile
+	// waits, so the send's failure holds off everything behind it.
+	sending bool
+	retryAt time.Time // no send before this, after a failed one
 }
 
 type pendingNotice struct {
@@ -42,18 +43,29 @@ func (p *pendingNotices) queuedTimes() []time.Time {
 	return at
 }
 
-// take removes and returns the n oldest waiting messages.
-func (p *pendingNotices) take(n int) []pendingNotice {
-	taken := p.queue[:n:n]
-	p.queue = p.queue[n:]
-	return taken
+// remove takes the messages at the ascending indexes off the queue and
+// returns them; the others keep their order.
+func (p *pendingNotices) remove(indexes []int) []pendingNotice {
+	if len(indexes) == 0 {
+		return nil
+	}
+	var removed, kept []pendingNotice
+	for i, n := range p.queue {
+		if len(removed) < len(indexes) && indexes[len(removed)] == i {
+			removed = append(removed, n)
+			continue
+		}
+		kept = append(kept, n)
+	}
+	p.queue = kept
+	return removed
 }
 
-// admit gives up the expired messages, which it returns, and says what
-// happens to a new one at now.
-func (p *pendingNotices) admit(now time.Time) ([]pendingNotice, pipeline.NoticeAdmit) {
-	n, admit := pipeline.NoticeAdmission(p.queuedTimes(), p.inFlight != nil, p.retryAt, now)
-	return p.take(n), admit
+// failed puts m, whose reserved send failed for a reason that may pass,
+// back at the head of the queue and holds sending off as retry asks.
+func (p *pendingNotices) failed(m pendingNotice, retry *notify.RetryableError, now time.Time) {
+	p.retryAt = pipeline.NoticeRetryAt(now, retry.After)
+	p.queue = append([]pendingNotice{m}, p.queue...)
 }
 
 // send delivers m to the lead, at once or on a later tick
@@ -63,8 +75,12 @@ func (d *Dispatcher) send(ctx context.Context, m notify.Message) {
 	p := &d.pending
 	now := d.Now()
 	p.mu.Lock()
-	expired, admit := p.admit(now)
-	if admit == pipeline.NoticeHold {
+	indexes, admit := pipeline.NoticeAdmission(p.queuedTimes(), p.sending, p.retryAt, now)
+	expired := p.remove(indexes)
+	switch admit {
+	case pipeline.NoticeSend:
+		p.sending = true
+	case pipeline.NoticeHold:
 		p.queue = append(p.queue, pendingNotice{m: m, queued: now})
 	}
 	p.mu.Unlock()
@@ -73,39 +89,28 @@ func (d *Dispatcher) send(ctx context.Context, m notify.Message) {
 	case pipeline.NoticeHold:
 		return
 	case pipeline.NoticeDrop:
-		d.logNoticeOverflow(m)
+		d.logf("notify: dropped, %d messages already wait for another try: %s", pipeline.NoticeRetryCapacity, pipeline.OneLine(m.Text, 160))
 		return
 	}
 
 	err := d.Notifier.Send(ctx, m)
-	if err == nil {
-		return
-	}
 	var retry *notify.RetryableError
-	if !errors.As(err, &retry) {
-		d.logf("notify: %v", err)
-		return
-	}
-	now = d.Now()
 	p.mu.Lock()
-	if at := pipeline.NoticeRetryAt(now, retry.After); at.After(p.retryAt) {
-		p.retryAt = at
+	p.sending = false
+	if errors.As(err, &retry) {
+		p.failed(pendingNotice{m: m, queued: now}, retry, d.Now())
 	}
-	expired, admit = p.admit(now)
-	if admit != pipeline.NoticeDrop {
-		p.queue = append(p.queue, pendingNotice{m: m, queued: now})
-	}
+	waiting := len(p.queue)
 	p.mu.Unlock()
-	d.logNoticesExpired(expired, now)
-	if admit == pipeline.NoticeDrop {
-		d.logNoticeOverflow(m)
-		return
+	switch {
+	case retry != nil:
+		d.logf("notify: will try again: %v", err)
+	case err != nil:
+		d.logf("notify: %v", err)
 	}
-	d.logf("notify: will try again: %v", err)
-}
-
-func (d *Dispatcher) logNoticeOverflow(m notify.Message) {
-	d.logf("notify: dropped, %d messages already wait for another try: %s", pipeline.NoticeRetryCapacity, pipeline.OneLine(m.Text, 160))
+	if retry == nil && waiting > 0 {
+		d.wake() // what arrived during the send need not wait out the interval
+	}
 }
 
 func (d *Dispatcher) logNoticesExpired(expired []pendingNotice, now time.Time) {
@@ -115,35 +120,22 @@ func (d *Dispatcher) logNoticesExpired(expired []pendingNotice, now time.Time) {
 }
 
 // retryNotices sends the waiting messages, oldest first, until one fails, the
-// queue is empty or the tick's share is used. The lock is never held across
-// a send.
+// queue is empty, another send is going or the tick's share is used. The
+// lock is never held across a send.
 func (d *Dispatcher) retryNotices(ctx context.Context) {
 	p := &d.pending
-	p.mu.Lock()
-	if p.draining {
-		p.mu.Unlock()
-		return
-	}
-	p.draining = true
-	p.mu.Unlock()
-	defer func() {
-		p.mu.Lock()
-		p.draining = false
-		p.mu.Unlock()
-	}()
-
 	for range pipeline.NoticeRetryPerTick {
 		if ctx.Err() != nil {
 			return
 		}
 		now := d.Now()
 		p.mu.Lock()
-		expired := p.take(pipeline.NoticesExpired(p.queuedTimes(), now))
-		due := len(p.queue) > 0 && !now.Before(p.retryAt)
+		expired := p.remove(pipeline.NoticesExpired(p.queuedTimes(), now))
+		due := !p.sending && len(p.queue) > 0 && !now.Before(p.retryAt)
 		var head pendingNotice
 		if due {
-			head = p.take(1)[0]
-			p.inFlight = &head
+			head, p.queue = p.queue[0], p.queue[1:]
+			p.sending = true
 		}
 		p.mu.Unlock()
 		d.logNoticesExpired(expired, now)
@@ -154,10 +146,9 @@ func (d *Dispatcher) retryNotices(ctx context.Context) {
 		err := d.Notifier.Send(ctx, head.m)
 		var retry *notify.RetryableError
 		p.mu.Lock()
-		p.inFlight = nil
+		p.sending = false
 		if errors.As(err, &retry) {
-			p.retryAt = pipeline.NoticeRetryAt(d.Now(), retry.After)
-			p.queue = append([]pendingNotice{head}, p.queue...)
+			p.failed(head, retry, d.Now())
 			waiting := len(p.queue)
 			p.mu.Unlock()
 			d.logf("notify: will try again, %d waiting: %v", waiting, err)
