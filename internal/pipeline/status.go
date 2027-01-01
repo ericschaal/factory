@@ -49,7 +49,8 @@ func NeedOf(b *beadtype.Bead, dropFailed, autoMerge bool) Need {
 
 // QuestionRecoveryHint explains what resetting the bead loses and how to resume or drop it.
 func QuestionRecoveryHint(b *beadtype.Bead) string {
-	const prWarning = "A reset clears the PR link. For an adopted branch, the factory leaves the original PR open and rebuilds the work in a new PR. "
+	const prWarning = "If this bead adopted an existing branch, do not reset it. Drop the bead, which leaves the branch and its PR open, " +
+		"then plan a new bead that adopts the branch. Otherwise the factory looks up the PR by branch after a reset. "
 	prompt := "To start it over: "
 	switch b.Stage() {
 	case beadtype.StageChanges:

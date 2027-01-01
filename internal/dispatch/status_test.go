@@ -137,7 +137,8 @@ func TestStatusNeedsYouFailedReads(t *testing.T) {
 	const commands = "bd update t-1 --unset-metadata " + beads.MetaKey +
 		`, then factory answer t-1 "<what to do>", or drop it: factory drop t-1` + "\n"
 	const hint = ". To start it over: " + commands
-	const resetPR = ". A reset clears the PR link. For an adopted branch, the factory leaves the original PR open and rebuilds the work in a new PR. "
+	const resetPR = ". If this bead adopted an existing branch, do not reset it. Drop the bead, which leaves the branch and its PR open, " +
+		"then plan a new bead that adopts the branch. Otherwise the factory looks up the PR by branch after a reset. "
 	const resetChanges = "A reset also clears review and CI requests. Say what to change in your answer. "
 	version := unread + fmt.Sprintf("t-1: metadata %s: unreadable state: version -1, this dispatcher reads %d", beads.MetaKey, pipeline.StateVersion)
 	goals := map[string]string{BriefKey: `{"purpose":"p","goals":[{"id":"export","goal":"Export to CSV.","done":"d"}]}`}
