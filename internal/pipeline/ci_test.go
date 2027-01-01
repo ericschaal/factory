@@ -1,6 +1,7 @@
 package pipeline
 
 import (
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -47,6 +48,50 @@ func TestCIObservations(t *testing.T) {
 		if base := NeedsBase(v); base != tt.base || inspect != tt.log {
 			t.Errorf("%s %s %s: read base=%t, log=%t", tt.stage, tt.changes, tt.status, base, inspect)
 		}
+	}
+}
+
+func TestRerunWording(t *testing.T) {
+	t.Parallel()
+	checks := []ghtype.Check{{Name: "lint"}, {Context: "ci/external"}}
+	for _, tt := range []struct{ kind, handoff, detail string }{
+		{RerunInfra, "reran lint, ci/external: the jobs stopped before the checks could finish", "infra: lint, ci/external"},
+		{RerunFlaky, "reran lint, ci/external: the author judged the failure flaky and unrelated to the change", "flaky: lint, ci/external"},
+	} {
+		t.Run(tt.kind, func(t *testing.T) {
+			t.Parallel()
+			r := Rerun{Head: "h1", Kind: tt.kind, Checks: checks}
+			if got := RerunHandoff(r); got != tt.handoff {
+				t.Errorf("handoff = %q, want %q", got, tt.handoff)
+			}
+			if got := RerunDetail(r); got != tt.detail {
+				t.Errorf("detail = %q, want %q", got, tt.detail)
+			}
+		})
+	}
+}
+
+func TestRerunRunIDs(t *testing.T) {
+	t.Parallel()
+	job := func(run string) ghtype.Check {
+		return ghtype.Check{DetailsURL: "https://github.com/o/r/actions/runs/" + run + "/job/1"}
+	}
+	external := ghtype.Check{TargetURL: "https://ci.example.com/1"}
+	for _, tt := range []struct {
+		name   string
+		checks []ghtype.Check
+		want   []int64
+	}{
+		{"no checks", nil, nil},
+		{"not an Actions job", []ghtype.Check{external}, nil},
+		{"first-seen order, each once", []ghtype.Check{job("9"), external, job("3"), job("9"), job("5"), job("3")}, []int64{9, 3, 5}},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			if got := RerunRunIDs(Rerun{Checks: tt.checks}); !slices.Equal(got, tt.want) {
+				t.Errorf("got %v, want %v", got, tt.want)
+			}
+		})
 	}
 }
 

@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -17,21 +18,39 @@ import (
 	"github.com/ericschaal/factory/internal/beads/beadtype"
 	"github.com/ericschaal/factory/internal/contract"
 	"github.com/ericschaal/factory/internal/events"
+	"github.com/ericschaal/factory/internal/filelock"
 	"github.com/ericschaal/factory/internal/pipeline"
 )
 
 type briefKVStore struct {
 	beadStore
+	mu   sync.Mutex
 	kv   map[string]string
 	list []beads.Bead
+	// Each hook, when set, runs outside mu: afterGet once a read of key has
+	// its value, beforeSet ahead of a write of key, beforeList ahead of a
+	// listing.
+	afterGet   func(key string)
+	beforeSet  func(key string)
+	beforeList func()
 }
 
 func (s *briefKVStore) KVGet(_ context.Context, key string) (string, bool, error) {
+	s.mu.Lock()
 	v, ok := s.kv[key]
+	s.mu.Unlock()
+	if s.afterGet != nil {
+		s.afterGet(key)
+	}
 	return v, ok, nil
 }
 
 func (s *briefKVStore) KVSet(_ context.Context, key, value string) error {
+	if s.beforeSet != nil {
+		s.beforeSet(key)
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
 	if s.kv == nil {
 		s.kv = map[string]string{}
 	}
@@ -40,7 +59,16 @@ func (s *briefKVStore) KVSet(_ context.Context, key, value string) error {
 }
 
 func (s *briefKVStore) List(_ context.Context, _, _ string) ([]beads.Bead, error) {
+	if s.beforeList != nil {
+		s.beforeList()
+	}
 	return slices.Clone(s.list), nil
+}
+
+func (s *briefKVStore) stored(key string) string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.kv[key]
 }
 
 func migrationEvents(t *testing.T, log *events.Log) int {
@@ -663,5 +691,256 @@ func TestBriefEventWrite(t *testing.T) {
 				t.Errorf("unwritable stderr = %q, want %q", got, want)
 			}
 		})
+	}
+}
+
+// idleGoalsRepo is a repo whose stored brief has the idle goals export and
+// docs, and the goal never, which had no work, at the time it returns.
+func idleGoalsRepo(t *testing.T) (*Repo, *briefKVStore, contract.Brief, time.Time) {
+	t.Helper()
+	now := time.Date(2026, 12, 31, 12, 0, 0, 0, time.UTC)
+	brief := contract.Brief{
+		Purpose: "A CLI.",
+		Goals: []contract.Goal{
+			{ID: "export", Goal: "Export CSV.", Done: "CSV works."},
+			{ID: "docs", Goal: "Keep docs short.", Done: "Docs are short."},
+			{ID: "never", Goal: "Stay small.", Done: "It is small."},
+		},
+	}
+	out, err := json.Marshal(brief)
+	if err != nil {
+		t.Fatal(err)
+	}
+	store := &briefKVStore{kv: map[string]string{BriefKey: string(out)}}
+	for i, goal := range []string{"export", "docs"} {
+		store.list = append(store.list, beads.Bead{
+			ID:       "demo-" + string(rune('1'+i)),
+			Status:   beads.StatusClosed,
+			Labels:   []string{pipeline.GoalPrefix + goal},
+			ClosedAt: now.Add(-pipeline.GoalIdleFor - time.Hour),
+		})
+	}
+	dir := filepath.Join(t.TempDir(), "demo")
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	r := NewRepo(dir, nil)
+	r.BD = store
+	return r, store, brief, now
+}
+
+// meet returns a hook that holds each writer of key until two have arrived,
+// or until the first has waited long enough to show the second is kept out.
+func meet(key string) func(string) {
+	var arrived atomic.Int32
+	both := make(chan struct{})
+	return func(k string) {
+		if k != key {
+			return
+		}
+		if arrived.Add(1) == 2 {
+			close(both)
+		}
+		select {
+		case <-both:
+		case <-time.After(200 * time.Millisecond):
+		}
+	}
+}
+
+// Two answers on two idle goals, given at once, both take effect: the second
+// starts from what the first wrote.
+func TestGoalAnswersConcurrent(t *testing.T) {
+	t.Parallel()
+	answerBoth := func(t *testing.T, r *Repo, now time.Time, answer func(context.Context, *Repo, string, time.Time) (string, error)) {
+		t.Helper()
+		var wg sync.WaitGroup
+		for _, id := range []string{"export", "docs"} {
+			wg.Go(func() {
+				if _, err := answer(t.Context(), r, id, now); err != nil {
+					t.Errorf("answer on %s: %v", id, err)
+				}
+			})
+		}
+		wg.Wait()
+	}
+
+	t.Run("done", func(t *testing.T) {
+		t.Parallel()
+		r, store, brief, now := idleGoalsRepo(t)
+		store.beforeSet = meet(BriefKey)
+		answerBoth(t, r, now, GoalDone)
+		var got contract.Brief
+		if err := json.Unmarshal([]byte(store.stored(BriefKey)), &got); err != nil {
+			t.Fatal(err)
+		}
+		if got.Purpose != brief.Purpose || !slices.Equal(got.Goals, brief.Goals[2:]) {
+			t.Errorf("stored brief = %+v, want purpose %q and only goal never", got, brief.Purpose)
+		}
+	})
+
+	t.Run("not yet", func(t *testing.T) {
+		t.Parallel()
+		r, store, brief, now := idleGoalsRepo(t)
+		store.beforeSet = meet(NotYetKey)
+		answerBoth(t, r, now, GoalNotYet)
+		var got map[string]time.Time
+		if err := json.Unmarshal([]byte(store.stored(NotYetKey)), &got); err != nil {
+			t.Fatal(err)
+		}
+		if want := map[string]time.Time{"export": now, "docs": now}; !maps.Equal(got, want) {
+			t.Errorf("stored answers = %v, want %v", got, want)
+		}
+		want, _ := json.Marshal(brief)
+		if got := store.stored(BriefKey); got != string(want) {
+			t.Errorf("stored brief = %s, want it unchanged: %s", got, want)
+		}
+	})
+}
+
+// A planner save and a Done answer never overlap: whichever starts second
+// waits and sees what the first left.
+func TestSaveBriefSerializesWithGoalAnswer(t *testing.T) {
+	t.Parallel()
+	saved := contract.Brief{
+		Purpose: "A CLI.",
+		Goals:   []contract.Goal{{ID: "docs", Goal: "Keep docs short.", Done: "Docs are short."}},
+	}
+	savedJSON, err := json.Marshal(saved)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// pause returns a hook that stops its first caller until release, and
+	// entered, closed once that caller is stopped. The test's end releases
+	// a caller still stopped.
+	pause := func(t *testing.T) (hook func(), entered <-chan struct{}, release func()) {
+		in, out := make(chan struct{}), make(chan struct{})
+		var enter, leave sync.Once
+		release = func() { leave.Do(func() { close(out) }) }
+		t.Cleanup(release)
+		return func() {
+			enter.Do(func() {
+				close(in)
+				<-out
+			})
+		}, in, release
+	}
+	// paused waits for the first operation to stop in its hook, and fails
+	// the test if it ends instead.
+	paused := func(t *testing.T, entered <-chan struct{}, first <-chan error) {
+		t.Helper()
+		select {
+		case <-entered:
+		case err := <-first:
+			t.Fatalf("the first operation ended (%v) before it reached the hook", err)
+		}
+	}
+	start := func(f func() (string, error)) <-chan error {
+		done := make(chan error, 1)
+		go func() {
+			_, err := f()
+			done <- err
+		}()
+		return done
+	}
+	// waits fails the test unless the second operation is still waiting
+	// for the first, which holds the brief lock.
+	waits := func(t *testing.T, r *Repo, second <-chan error) {
+		t.Helper()
+		if !filelock.Held(filepath.Join(runsDir(r), "brief.lock")) {
+			t.Error("the first operation does not hold the brief lock")
+		}
+		select {
+		case err := <-second:
+			t.Fatalf("the second operation ended (%v) while the first was in progress", err)
+		case <-time.After(100 * time.Millisecond):
+		}
+	}
+
+	t.Run("answer first", func(t *testing.T) {
+		t.Parallel()
+		r, store, brief, now := idleGoalsRepo(t)
+		hook, entered, release := pause(t)
+		store.beforeList = hook
+		answer := start(func() (string, error) { return GoalDone(t.Context(), r, "export", now) })
+		paused(t, entered, answer)
+		save := start(func() (string, error) { return SaveBrief(t.Context(), r, savedJSON) })
+		waits(t, r, save)
+		release()
+		if err := <-answer; err != nil {
+			t.Errorf("GoalDone: %v", err)
+		}
+		if err := <-save; err != nil {
+			t.Errorf("SaveBrief: %v", err)
+		}
+		if got := store.stored(BriefKey); got != string(savedJSON) {
+			t.Errorf("stored brief = %s, want the saved one: %s", got, savedJSON)
+		}
+		afterDone, _ := json.Marshal(contract.Brief{Purpose: brief.Purpose, Goals: brief.Goals[1:]})
+		evs, err := r.Log.Read()
+		if err != nil || len(evs) != 2 || evs[0].Detail != string(afterDone) || evs[1].Detail != string(savedJSON) {
+			t.Errorf("events = %+v, %v; want the answer's brief, then the saved one", evs, err)
+		}
+	})
+
+	t.Run("save first", func(t *testing.T) {
+		t.Parallel()
+		r, store, _, now := idleGoalsRepo(t)
+		hook, entered, release := pause(t)
+		store.beforeSet = func(string) { hook() }
+		save := start(func() (string, error) { return SaveBrief(t.Context(), r, savedJSON) })
+		paused(t, entered, save)
+		answer := start(func() (string, error) { return GoalDone(t.Context(), r, "export", now) })
+		waits(t, r, answer)
+		release()
+		if err := <-save; err != nil {
+			t.Errorf("SaveBrief: %v", err)
+		}
+		if err := <-answer; err == nil || !strings.Contains(err.Error(), "goal export is not waiting on you") {
+			t.Errorf("GoalDone on a goal the save removed: %v, want it refused", err)
+		}
+		if got := store.stored(BriefKey); got != string(savedJSON) {
+			t.Errorf("stored brief = %s, want the saved one: %s", got, savedJSON)
+		}
+	})
+}
+
+// A reader that found no brief and is about to store the legacy charter
+// leaves a brief saved in the meantime as it is.
+func TestLoadBriefMigrationKeepsSavedBrief(t *testing.T) {
+	t.Parallel()
+	dir := filepath.Join(t.TempDir(), "demo")
+	store := &briefKVStore{}
+	r := NewRepo(dir, nil)
+	r.BD = store
+	writeFile(t, charterPath(r.Path), "Legacy purpose")
+	saved := contract.Brief{Purpose: "A CLI.", Goals: []contract.Goal{}}
+	savedJSON, err := json.Marshal(saved)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var once sync.Once
+	store.afterGet = func(key string) {
+		if key != BriefKey {
+			return
+		}
+		once.Do(func() {
+			if _, err := SaveBrief(t.Context(), r, savedJSON); err != nil {
+				t.Errorf("SaveBrief: %v", err)
+			}
+		})
+	}
+	got, err := LoadBrief(t.Context(), r)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.Purpose != saved.Purpose {
+		t.Errorf("LoadBrief() = %+v, want the saved brief", got)
+	}
+	if got := store.stored(BriefKey); got != string(savedJSON) {
+		t.Errorf("stored brief = %s, want the saved one: %s", got, savedJSON)
+	}
+	if n := migrationEvents(t, r.Log); n != 0 {
+		t.Errorf("%d migration events, want none", n)
 	}
 }
