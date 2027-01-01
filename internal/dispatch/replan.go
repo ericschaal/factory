@@ -246,33 +246,8 @@ func replanInput(ctx context.Context, r *Repo, id string) (contract.ReplanInput,
 	if err != nil {
 		return in, err
 	}
-	in.Epic, in.Siblings, in.Children = family(b, all)
+	in.Epic, in.Siblings, in.Children = pipeline.Family(b, all)
 	return in, nil
-}
-
-// family is bead b's epic, the other beads in it and b's own children,
-// found among all, as the replan brief lists them.
-func family(b *beads.Bead, all []beads.Bead) (epic string, siblings, children []string) {
-	for _, o := range all {
-		switch {
-		case o.ID == b.ID:
-		case b.Parent != "" && o.ID == b.Parent:
-			epic = o.ID + " — " + o.Title
-		case b.Parent != "" && o.Parent == b.Parent:
-			siblings = append(siblings, listed(o))
-		case o.Parent == b.ID:
-			children = append(children, listed(o))
-		}
-	}
-	return epic, siblings, children
-}
-
-// listed is bead o as the replan brief lists it.
-func listed(o beads.Bead) string {
-	if o.Status == beads.StatusClosed {
-		return o.ID + " — " + o.Title + " (closed)"
-	}
-	return o.ID + " — " + o.Title
 }
 
 // CancelReplan takes bead id back from the planner into Later, as Not now
