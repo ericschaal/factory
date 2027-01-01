@@ -8,6 +8,7 @@ import (
 	"html"
 	"regexp"
 	"strings"
+	"time"
 )
 
 // Option is a reply button.
@@ -39,6 +40,18 @@ type Notifier interface {
 	// Replies delivers the lead's messages until ctx ends.
 	Replies(ctx context.Context) <-chan Reply
 }
+
+// RetryableError is a failed Send that may work when tried again later: the
+// channel could not be reached or refused for now. The channel may already
+// hold the message when its answer was lost, so a retry can show it twice.
+type RetryableError struct {
+	Err error
+	// After is how long the channel asked to wait first; 0 when it did not say.
+	After time.Duration
+}
+
+func (e *RetryableError) Error() string { return e.Err.Error() }
+func (e *RetryableError) Unwrap() error { return e.Err }
 
 // Noop drops messages: no channel is configured.
 type Noop struct{}

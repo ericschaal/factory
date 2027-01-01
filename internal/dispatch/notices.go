@@ -4,7 +4,10 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
+	"sync"
+	"time"
 
 	"github.com/ericschaal/factory/internal/beads"
 	"github.com/ericschaal/factory/internal/contract"
@@ -14,9 +17,163 @@ import (
 	"github.com/ericschaal/factory/internal/pipeline"
 )
 
+// pendingNotices holds, oldest first, the messages whose send failed for a
+// reason that may pass (notify.RetryableError), or that arrived while another
+// waited or was being sent, until a tick delivers them or gives them up. They
+// live in memory only: a restart loses them.
+type pendingNotices struct {
+	mu    sync.Mutex
+	queue []pendingNotice
+	// sending reserves the one send going at a time, a new message's or a
+	// tick's: its message is off the queue, and what arrives meanwhile
+	// waits, so the send's failure holds off everything behind it.
+	sending bool
+	retryAt time.Time // holds sending off after a failed one (pipeline.NoticeHeldOff)
+}
+
+type pendingNotice struct {
+	m      notify.Message
+	queued time.Time
+}
+
+func (p *pendingNotices) queuedTimes() []time.Time {
+	at := make([]time.Time, len(p.queue))
+	for i, n := range p.queue {
+		at[i] = n.queued
+	}
+	return at
+}
+
+// remove takes the messages at indexes off the queue and returns them; the
+// others keep their order.
+func (p *pendingNotices) remove(indexes []int) []pendingNotice {
+	if len(indexes) == 0 {
+		return nil
+	}
+	var removed, kept []pendingNotice
+	for i, n := range p.queue {
+		if slices.Contains(indexes, i) {
+			removed = append(removed, n)
+		} else {
+			kept = append(kept, n)
+		}
+	}
+	p.queue = kept
+	return removed
+}
+
+// heldOff reports whether a failed send still holds sending off at now
+// (pipeline.NoticeHeldOff), and forgets the retry time once it does not, so
+// a time the clock was set back from cannot hold sending off again later.
+func (p *pendingNotices) heldOff(now time.Time) bool {
+	if !pipeline.NoticeHeldOff(p.retryAt, now) {
+		p.retryAt = time.Time{}
+		return false
+	}
+	return true
+}
+
+// failed puts m, whose reserved send failed for a reason that may pass,
+// back at the head of the queue and holds sending off as retry asks.
+func (p *pendingNotices) failed(m pendingNotice, retry *notify.RetryableError, now time.Time) {
+	p.retryAt = pipeline.NoticeRetryAt(now, retry.After)
+	p.queue = append([]pendingNotice{m}, p.queue...)
+}
+
+// send delivers m to the lead, at once or on a later tick
+// (pipeline.NoticeAdmission); a send that fails for a reason that may pass
+// makes m wait for one too.
 func (d *Dispatcher) send(ctx context.Context, m notify.Message) {
-	if err := d.Notifier.Send(ctx, m); err != nil {
+	p := &d.pending
+	// The clock is read under the lock, here and in retryNotices: a reading
+	// from before another send set the retry time would make that time look
+	// too far ahead to be real.
+	p.mu.Lock()
+	now := d.Now()
+	p.heldOff(now)
+	indexes, admit := pipeline.NoticeAdmission(p.queuedTimes(), p.sending, p.retryAt, now)
+	expired := p.remove(indexes)
+	switch admit {
+	case pipeline.NoticeSend:
+		p.sending = true
+	case pipeline.NoticeHold:
+		p.queue = append(p.queue, pendingNotice{m: m, queued: now})
+	}
+	p.mu.Unlock()
+	d.logNoticesExpired(expired, now)
+	switch admit {
+	case pipeline.NoticeHold:
+		return
+	case pipeline.NoticeDrop:
+		d.logf("notify: dropped, %d messages already wait for another try: %s", pipeline.NoticeRetryCapacity, pipeline.OneLine(m.Text, 160))
+		return
+	}
+
+	err := d.Notifier.Send(ctx, m)
+	var retry *notify.RetryableError
+	p.mu.Lock()
+	p.sending = false
+	if errors.As(err, &retry) {
+		p.failed(pendingNotice{m: m, queued: now}, retry, d.Now())
+	}
+	waiting := len(p.queue)
+	p.mu.Unlock()
+	switch {
+	case retry != nil:
+		d.logf("notify: will try again: %v", err)
+	case err != nil:
 		d.logf("notify: %v", err)
+	}
+	if retry == nil && waiting > 0 {
+		d.wake() // what arrived during the send need not wait out the interval
+	}
+}
+
+func (d *Dispatcher) logNoticesExpired(expired []pendingNotice, now time.Time) {
+	for _, e := range expired {
+		d.logf("notify: gave up after %s: %s", pipeline.NoticeAge(e.queued, now).Round(time.Second), pipeline.OneLine(e.m.Text, 160))
+	}
+}
+
+// retryNotices sends the waiting messages, oldest first, until one fails, the
+// queue is empty, another send is going or the tick's share is used. The
+// lock is never held across a send.
+func (d *Dispatcher) retryNotices(ctx context.Context) {
+	p := &d.pending
+	for range pipeline.NoticeRetryPerTick {
+		if ctx.Err() != nil {
+			return
+		}
+		p.mu.Lock()
+		now := d.Now()
+		expired := p.remove(pipeline.NoticesExpired(p.queuedTimes(), now))
+		due := !p.heldOff(now) && !p.sending && len(p.queue) > 0
+		var head pendingNotice
+		if due {
+			head, p.queue = p.queue[0], p.queue[1:]
+			p.sending = true
+		}
+		p.mu.Unlock()
+		d.logNoticesExpired(expired, now)
+		if !due {
+			return
+		}
+
+		err := d.Notifier.Send(ctx, head.m)
+		var retry *notify.RetryableError
+		p.mu.Lock()
+		p.sending = false
+		if errors.As(err, &retry) {
+			p.failed(head, retry, d.Now())
+			waiting := len(p.queue)
+			p.mu.Unlock()
+			d.logf("notify: will try again, %d waiting: %v", waiting, err)
+			return
+		}
+		p.mu.Unlock()
+		if err != nil {
+			d.logf("notify: %v", err)
+		}
 	}
 }
 

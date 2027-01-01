@@ -307,3 +307,138 @@ func TestPollClientOutlastsPoll(t *testing.T) {
 		t.Errorf("pollClientMargin = %s, want at least 10s", pollClientMargin)
 	}
 }
+
+// TestSendClassifiesFailures checks which failed sends are worth another
+// try: only those where Telegram could not be reached or refused for now.
+func TestSendClassifiesFailures(t *testing.T) {
+	answerAfter := func(status int, retryAfter, body string) http.HandlerFunc {
+		return func(w http.ResponseWriter, _ *http.Request) {
+			if retryAfter != "" {
+				w.Header().Set("Retry-After", retryAfter)
+			}
+			w.WriteHeader(status)
+			w.Write([]byte(body))
+		}
+	}
+	answer := func(status int, body string) http.HandlerFunc { return answerAfter(status, "", body) }
+	tests := []struct {
+		name    string
+		handler http.HandlerFunc
+		retry   bool
+		after   time.Duration
+	}{
+		{name: "connection dropped", retry: true,
+			handler: func(w http.ResponseWriter, _ *http.Request) {
+				conn, _, err := w.(http.Hijacker).Hijack()
+				if err == nil {
+					conn.Close()
+				}
+			}},
+		{name: "rate limit with a delay", retry: true, after: 7 * time.Second,
+			handler: answer(429, `{"ok":false,"error_code":429,"description":"Too Many Requests: retry after 7","parameters":{"retry_after":7}}`)},
+		{name: "rate limit with a negative delay", retry: true,
+			handler: answer(429, `{"ok":false,"error_code":429,"description":"Too Many Requests","parameters":{"retry_after":-10000000000}}`)},
+		{name: "rate limit with a negative delay and one in the header", retry: true, after: 5 * time.Minute,
+			handler: answerAfter(429, "300", `{"ok":false,"error_code":429,"description":"Too Many Requests","parameters":{"retry_after":-10000000000}}`)},
+		{name: "rate limit with the longest delay", retry: true, after: 9223372036 * time.Second,
+			handler: answer(429, `{"ok":false,"error_code":429,"description":"Too Many Requests","parameters":{"retry_after":9223372036}}`)},
+		{name: "rate limit with a delay past the longest", retry: true,
+			handler: answer(429, `{"ok":false,"error_code":429,"description":"Too Many Requests","parameters":{"retry_after":9223372037}}`)},
+		{name: "rate limit with a delay that would wrap and one in the header", retry: true, after: 5 * time.Minute,
+			handler: answerAfter(429, "300", `{"ok":false,"error_code":429,"description":"Too Many Requests","parameters":{"retry_after":9223372036854775807}}`)},
+		{name: "rate limit from a proxy", retry: true,
+			handler: answer(429, "slow down SECRET")},
+		{name: "rate limit from a proxy with a delay", retry: true, after: 5 * time.Minute,
+			handler: answerAfter(429, "300", "slow down SECRET")},
+		{name: "unavailable behind a proxy with a delay", retry: true, after: 5 * time.Minute,
+			handler: answerAfter(503, "300", "<html>Service Unavailable SECRET</html>")},
+		{name: "unavailable behind a proxy with an unreadable delay", retry: true,
+			handler: answerAfter(503, "soon", "<html>Service Unavailable SECRET</html>")},
+		{name: "rate limit with a longer delay in the header", retry: true, after: 5 * time.Minute,
+			handler: answerAfter(429, "300", `{"ok":false,"error_code":429,"description":"Too Many Requests: retry after 7","parameters":{"retry_after":7}}`)},
+		{name: "rejection with a delay in the header",
+			handler: answerAfter(400, "300", `{"ok":false,"error_code":400,"description":"Bad Request"}`)},
+		{name: "server error", retry: true,
+			handler: answer(500, `{"ok":false,"error_code":500,"description":"Internal Server Error SECRET"}`)},
+		{name: "gateway error page", retry: true,
+			handler: answer(502, "<html>Bad Gateway SECRET</html>")},
+		{name: "bad request",
+			handler: answer(400, `{"ok":false,"error_code":400,"description":"Bad Request: can't parse entities SECRET"}`)},
+		{name: "unauthorized",
+			handler: answer(401, `{"ok":false,"error_code":401,"description":"Unauthorized"}`)},
+		{name: "forbidden",
+			handler: answer(403, `{"ok":false,"error_code":403,"description":"Forbidden: bot was blocked by the user"}`)},
+		{name: "chat not found",
+			handler: answer(404, `{"ok":false,"error_code":404,"description":"Not Found"}`)},
+		{name: "unreadable answer to a delivered request",
+			handler: answer(200, "gateway says SECRET")},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			srv := httptest.NewServer(tt.handler)
+			defer srv.Close()
+			tg := &Telegram{Token: "SECRET", ChatID: 42, BaseURL: srv.URL}
+			err := tg.Send(context.Background(), Message{Text: "x"})
+			if err == nil {
+				t.Fatal("no error")
+			}
+			if strings.Contains(err.Error(), "SECRET") {
+				t.Errorf("token leaked: %v", err)
+			}
+			if !strings.HasPrefix(err.Error(), "telegram sendMessage: ") {
+				t.Errorf("prefix lost: %q", err.Error())
+			}
+			var retry *RetryableError
+			if got := errors.As(err, &retry); got != tt.retry {
+				t.Fatalf("retryable = %v, want %v: %v", got, tt.retry, err)
+			}
+			if tt.retry && retry.After != tt.after {
+				t.Errorf("After = %s, want %s", retry.After, tt.after)
+			}
+		})
+	}
+}
+
+// A send that gets no answer because its context ended is not retried: the
+// caller gave up, the channel did not fail.
+func TestSendCanceledIsNotRetryable(t *testing.T) {
+	release := make(chan struct{})
+	srv := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { <-release }))
+	defer srv.Close()
+	defer close(release)
+	tg := &Telegram{Token: "SECRET", ChatID: 42, BaseURL: srv.URL}
+	ctx, cancel := context.WithCancel(context.Background())
+	time.AfterFunc(50*time.Millisecond, cancel)
+	err := tg.Send(ctx, Message{Text: "x"})
+	var retry *RetryableError
+	if err == nil || errors.As(err, &retry) {
+		t.Fatalf("err = %v, want a failure that is not retryable", err)
+	}
+	if !errors.Is(err, context.Canceled) || strings.Contains(err.Error(), "SECRET") {
+		t.Errorf("err = %v, want context.Canceled without the token", err)
+	}
+}
+
+// Telegram took the message and only saving its thread failed: sending it
+// again would show it twice, so the error is not retryable.
+func TestThreadSaveErrorIsNotRetryable(t *testing.T) {
+	sends := 0
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		sends++
+		w.Write([]byte(`{"ok":true,"result":{"message_id":1,"date":1,"chat":{"id":42}}}`))
+	}))
+	defer srv.Close()
+	tg := &Telegram{Token: "TOKEN", ChatID: 42, BaseURL: srv.URL,
+		ThreadsPath: filepath.Join(t.TempDir(), "missing-dir", "threads.json")}
+	err := tg.Send(context.Background(), Message{Text: "x", Thread: "[prysm] prysm-a"})
+	if err == nil || !strings.Contains(err.Error(), "sent, but its thread was not saved") {
+		t.Fatalf("err = %v, want the thread-save error", err)
+	}
+	var retry *RetryableError
+	if errors.As(err, &retry) {
+		t.Errorf("thread-save error is retryable: %v", err)
+	}
+	if sends != 1 {
+		t.Errorf("sendMessage called %d times, want 1", sends)
+	}
+}

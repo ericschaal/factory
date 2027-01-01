@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net/http"
 	"strings"
 	"testing"
 	"time"
@@ -194,6 +195,37 @@ func TestWithoutUpdate(t *testing.T) {
 			}
 			if !errors.Is(got, errDecode) {
 				t.Errorf("errors.Is(%v, %v) = false", got, errDecode)
+			}
+		})
+	}
+}
+
+func TestRetryAfter(t *testing.T) {
+	now := time.Date(2027, 1, 1, 10, 0, 0, 0, time.UTC)
+	tests := []struct {
+		name, header string
+		want         time.Duration
+	}{
+		{"none", "", 0},
+		{"seconds", "300", 5 * time.Minute},
+		{"seconds with spaces", " 30 ", 30 * time.Second},
+		{"zero", "0", 0},
+		{"negative seconds", "-5", 0},
+		{"negative seconds that would wrap to a positive delay", "-10000000000", 0},
+		{"signed seconds", "+5", 0},
+		{"longest delay in seconds", "9223372036", 9223372036 * time.Second},
+		{"seconds past the longest delay", "9223372037", 0},
+		{"seconds that would wrap to a small delay", "18446744073709551615", 0},
+		{"seconds past 64 bits", "99999999999999999999999", 0},
+		{"date ahead", now.Add(10 * time.Minute).Format(http.TimeFormat), 10 * time.Minute},
+		{"date behind", now.Add(-time.Minute).Format(http.TimeFormat), 0},
+		{"not a delay", "soon", 0},
+		{"fraction", "1.5", 0},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if got := retryAfter(tt.header, now); got != tt.want {
+				t.Errorf("retryAfter(%q) = %s, want %s", tt.header, got, tt.want)
 			}
 		})
 	}
