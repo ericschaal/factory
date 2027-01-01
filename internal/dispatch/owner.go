@@ -27,7 +27,7 @@ import (
 // (OpenPlanSession) with every permission. It reads beads and GitHub, files
 // beads into the Backlog, and reads and sets the product brief, only through
 // the door: the MCP server on the host, reached through the container's
-// relay (ServeDoor). A Claude Code session has investigators, subagents that
+// relay (door.ServeDoor). A Claude Code session has investigators, subagents that
 // report back to it and are kept from the door. The CLI's own subagents are
 // not: they have the session's tools, so its prompt keeps filing to the
 // session itself.

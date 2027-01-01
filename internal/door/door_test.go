@@ -75,12 +75,16 @@ func (fakeGitHub) IssueView(context.Context, int) (*github.Issue, error) {
 	return &github.Issue{Number: 9, Body: "issue body"}, nil
 }
 
+const (
+	testPlanSchema  = `{"type":"object","properties":{"beads":{"type":"array"}}}`
+	testBriefSchema = `{"type":"object","properties":{"purpose":{"type":"string"}}}`
+)
+
 // connect starts the door for b over in-memory pipes and returns a client
 // session to it.
 func connect(t *testing.T, b Backlog) *mcp.ClientSession {
 	t.Helper()
-	s, err := Server(b, fakeGitHub{}, `{"type":"object","properties":{"beads":{"type":"array"}}}`,
-		`{"type":"object","properties":{"purpose":{"type":"string"}}}`)
+	s, err := Server(b, fakeGitHub{}, testPlanSchema, testBriefSchema)
 	if err != nil {
 		t.Fatal(err)
 	}
