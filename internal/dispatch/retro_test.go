@@ -185,7 +185,11 @@ func TestRetroUnreadableControl(t *testing.T) {
 		t.Errorf("retro asked %q with unreadable control, want no model call", be.models)
 	}
 
-	if err := d.Control.Save(&config.Control{}); err != nil {
+	// Update refuses to load the unreadable state, so remove it first.
+	if err := os.Remove(string(d.Control)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := d.Control.Update(func(c *config.Control) { *c = config.Control{} }); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := d.runRetro(t.Context()); err != nil {

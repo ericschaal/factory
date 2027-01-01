@@ -1,9 +1,9 @@
 <script lang="ts">
   import Button from "./Button.svelte";
-  import Confirm from "./Confirm.svelte";
+  import StaleDrop from "./StaleDrop.svelte";
   import Icon from "./Icon.svelte";
   import { onDestroy, onMount, tick, untrack } from "svelte";
-  import { answerGoal, board, dropMany, key, type Bead, type Goal, type Result, type View } from "./api";
+  import { answerGoal, board, key, type DropTarget, type Bead, type Goal, type Result, type View } from "./api";
   import {
     columnLabels,
     compareBeads,
@@ -84,7 +84,7 @@
   async function setSearch(text: string) {
     search = text;
     resetScroll();
-    droppingStale = false;
+    staleDrop?.reset();
     if (page && text.trim()) {
       await tick();
       boardEl?.querySelector(".hit")?.scrollIntoView?.({ block: "nearest", inline: "nearest" });
@@ -172,7 +172,7 @@
     const route = parse(location.hash);
     const previous = opened;
     opened = route.bead ?? null;
-    droppingStale = false;
+    staleDrop?.reset();
     if (previous && !opened) {
       writeRoute();
       restoreFocus(previous);
@@ -444,7 +444,7 @@
     picked = stage;
     page = target;
     resetScroll(false);
-    droppingStale = false;
+    staleDrop?.reset();
     writeRoute();
   }
 
@@ -471,7 +471,7 @@
   function setRepo(name: string) {
     requestedRepo = name === "all" ? undefined : name;
     resetScroll();
-    droppingStale = false;
+    staleDrop?.reset();
     writeRoute();
   }
 
@@ -479,25 +479,13 @@
     expanded = expanded.includes(key) ? expanded.filter((k) => k !== key) : [...expanded, key];
   }
 
-  let droppingStale = $state(false);
-  let busyStale = $state(false);
-  let staleError = $state("");
-  let staleButton = $state<HTMLButtonElement>();
-  async function dropStale(stale: Item[]) {
-    busyStale = true;
-    staleError = "";
-    for (const it of stale) moved(it.repo, it.bead.id, { act: "drop" });
-    let res: Result;
-    try {
-      res = await dropMany(stale.map((it) => ({ repo: it.repo, id: it.bead.id, seen: it.bead.seen ?? "" })));
-    } catch (e) {
-      res = { error: String(e) };
-    }
-    const refs = stale.map((it) => ({ repo: it.repo, id: it.bead.id }));
-    marks = answeredMany(marks, refs, res, many, readVersions);
-    staleError = res.error ?? (res.failed?.length || res.skipped?.length ? res.message ?? "" : "");
-    busyStale = false;
-    if (!staleError) droppingStale = false;
+  let staleDrop = $state<ReturnType<typeof StaleDrop>>();
+  function startDrop(targets: DropTarget[]) {
+    for (const { repo, id } of targets) moved(repo, id, { act: "drop" });
+  }
+
+  function finishDrop(targets: DropTarget[], res: Result) {
+    marks = answeredMany(marks, targets, res, many, readVersions);
     say(res.message ?? res.error ?? "", !!res.error || !!res.failed?.length);
   }
 
@@ -682,23 +670,8 @@
     {#each waiting as it (markKey(it.repo, it.bead.id))}{@render card(it)}{/each}
   {:else if stage === "later"}
     {@const ordered = orderLater(later)}
-    {@const n = ordered.stale.length}
-    {#if picked === "later" && n}
-      <div class="stale">
-        {#if droppingStale}
-          <Confirm
-            message={`This drops ${n} ${n === 1 ? "bead" : "beads"} untouched for 2 weeks. Reopen them in bd to bring them back.`}
-            label={`Drop ${n}`}
-            loading={busyStale}
-            error={staleError}
-            onconfirm={() => dropStale(ordered.stale)}
-            oncancel={() => (droppingStale = false)}
-            opener={() => staleButton}
-          />
-        {:else}
-          <Button variant="quiet" bind:element={staleButton} disabled={busyStale} onclick={() => { staleError = ""; droppingStale = true; }}>Drop {n} untouched for 2 weeks</Button>
-        {/if}
-      </div>
+    {#if picked === "later" && ordered.stale.length}
+      {@render staleDrop?.controls(ordered.stale)}
     {/if}
     {#each ordered.ordered as it (markKey(it.repo, it.bead.id))}{@render card(it)}{/each}
   {:else}
@@ -707,6 +680,7 @@
   {/if}
 {/snippet}
 
+<StaleDrop bind:this={staleDrop} onstart={startDrop} onresult={finishDrop} />
 <svelte:window onkeydown={windowKey} bind:innerWidth={viewportWidth} />
 
 {#snippet heading(col: Stage | "needs-you", title = columnLabels[col])}

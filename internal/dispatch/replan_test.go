@@ -8,6 +8,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -255,19 +256,45 @@ func TestE2EReplan(t *testing.T) {
 			t.Fatal(err)
 		}
 		id := ids["Retry flaky checks"]
-		d, _ := board.Bead(h.ctx, id, nil)
-		if _, err := RequestReplan(h.ctx, h.r, id, d.Hash, []pipeline.LeadAnswer{{Choice: "ok"}}, ""); err != nil {
-			t.Fatal(err)
-		}
-		if b := h.show(id); !b.Has(beads.DropRequested) || b.Has(beads.Replan) {
-			t.Errorf("closed by answer: labels %v", b.Labels)
-		}
-		notes, err := h.bd.Comments(h.ctx, id)
+		d, err := board.Bead(h.ctx, id, nil)
 		if err != nil {
 			t.Fatal(err)
 		}
-		if !slices.ContainsFunc(notes, func(n beads.Note) bool { return n.Text == "The lead closed it: Close it" }) {
-			t.Errorf("closed by answer: comments %+v, want the lead's close", notes)
+		comments := func() []beads.Note {
+			t.Helper()
+			notes, err := h.bd.Comments(h.ctx, id)
+			if err != nil {
+				t.Fatal(err)
+			}
+			return notes
+		}
+		answer := []pipeline.LeadAnswer{{Choice: "ok"}}
+		before, original := h.show(id), comments()
+		if _, err := RequestReplan(h.ctx, h.r, id, "stale", answer, ""); !errors.Is(err, pipeline.ErrStale) {
+			t.Fatalf("stale close: got %v, want ErrStale", err)
+		}
+		if !reflect.DeepEqual(h.show(id), before) || !slices.Equal(comments(), original) {
+			t.Fatal("stale close changed the bead or its comments")
+		}
+
+		if _, err := RequestReplan(h.ctx, h.r, id, d.Hash, answer, ""); err != nil {
+			t.Fatal(err)
+		}
+		pending := h.show(id)
+		if !pending.Has(beads.DropRequested) || pending.Has(beads.Replan) {
+			t.Fatalf("closed by answer: labels %v", pending.Labels)
+		}
+		notes := comments()
+		if len(notes) != len(original)+1 || !slices.ContainsFunc(notes, func(n beads.Note) bool {
+			return n.Text == "The lead closed it: Close it"
+		}) {
+			t.Fatalf("closed by answer: comments %+v, want one new comment with the lead's reason", notes)
+		}
+		if _, err := RequestReplan(h.ctx, h.r, id, pipeline.Hash(pending), answer, ""); err != nil {
+			t.Fatal(err)
+		}
+		if got := comments(); !slices.Equal(got, notes) {
+			t.Errorf("repeated close: comments %+v, want %+v", got, notes)
 		}
 		h.tick()
 		h.assertClosed(h.show(id))

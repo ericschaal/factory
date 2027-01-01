@@ -131,7 +131,7 @@ func TestE2EUnreadableControlHoldsNewRuns(t *testing.T) {
 		t.Fatal("the first bead did not start")
 	}
 	second := h.bead("Waiting to start", "second.txt", "second\n")
-	if err := h.d.Control.Save(&config.Control{Paused: true}); err != nil {
+	if _, err := h.d.Control.Update(func(c *config.Control) { *c = config.Control{Paused: true} }); err != nil {
 		t.Fatal(err)
 	}
 	for _, tc := range []struct {
@@ -156,7 +156,11 @@ func TestE2EUnreadableControlHoldsNewRuns(t *testing.T) {
 			}
 		})
 	}
-	if err := h.d.Control.Save(&config.Control{}); err != nil {
+	// Update refuses to load the unreadable state, so remove it first.
+	if err := os.Remove(string(h.d.Control)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := h.d.Control.Update(func(c *config.Control) { *c = config.Control{} }); err != nil {
 		t.Fatal(err)
 	}
 	h.until("second bead starts with readable control", 5, func() bool {

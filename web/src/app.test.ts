@@ -476,10 +476,7 @@ test("bead card and detail show the same estimate, duration and model attributio
   assert.match(panel.textContent!, /10 in · 8 out/);
 });
 
-// A board with one idle goal, whose reads and goal answers the test settles
-// one by one, in the order it chooses.
-async function showGoalAsk(t: TestContext) {
-  location.hash = "#key=test";
+async function controlledBoard(t: TestContext, endpoint: string) {
   t.mock.method(window, "matchMedia", (query: string) => ({ matches: query.includes("reduce"), media: query }));
   let stream: { onmessage: (e: MessageEvent) => void };
   class Events {
@@ -494,7 +491,7 @@ async function showGoalAsk(t: TestContext) {
   t.mock.method(globalThis, "fetch", (path: string, init?: RequestInit) => new Promise<Response>((resolve, reject) => {
     if (path === "/api/board") reads.push({ resolve, reject });
     else {
-      assert.equal(path, "/api/goal");
+      assert.equal(path, endpoint);
       answers.push({ resolve, reject, body: JSON.parse(String(init?.body)) });
     }
   }));
@@ -507,19 +504,33 @@ async function showGoalAsk(t: TestContext) {
     await setImmediate();
     flushSync();
   }
+  async function respond(version: number, settled: boolean, repos: RepoBeads[]) {
+    const read = reads.shift();
+    assert.ok(read, "no board read is out");
+    read.resolve(Response.json({ version, settled, revision: ++revision, columns: [], repos }));
+    await settle();
+  }
+  function refresh() {
+    stream!.onmessage(new MessageEvent("message"));
+  }
+  return { answers, reads, respond, refresh, settle };
+}
+
+// A board with one idle goal, whose reads and goal answers the test settles
+// one by one, in the order it chooses.
+async function showGoalAsk(t: TestContext) {
+  location.hash = "#key=test";
+  const { answers, reads, respond, refresh, settle } = await controlledBoard(t, "/api/goal");
   // Answers the oldest read still out with a board of that version, the
   // repo as its read of that version left it unless as says otherwise.
   type Repo = { idle?: boolean; read?: number; error?: string };
   async function snapshot(version: number, settled: boolean, as: Repo = {}) {
-    const read = reads.shift();
-    assert.ok(read, "no board read is out");
-    read.resolve(Response.json({ version, settled, revision: ++revision, columns: [], repos: [
+    await respond(version, settled, [
       { name: "alpha", read: as.read ?? version, goals: [{ id: "export", goal: "Export reports" }], idle: as.idle === false ? [] : ["export"], beads: [], error: as.error },
-    ] }));
-    await settle();
+    ]);
   }
   async function announce(version: number, settled: boolean, as: Repo = {}) {
-    stream!.onmessage(new MessageEvent("message"));
+    refresh();
     await snapshot(version, settled, as);
   }
   const button = (name: string) => {
@@ -641,3 +652,95 @@ for (const [chosen, other, done] of [["Done", "Not yet", true], ["Not yet", "Don
     assert.equal(document.querySelector('.toast [role="alert"]')?.textContent, "Error: network down");
   });
 }
+
+const laterRepos = pickerRepos.map((repo) => ({
+  ...repo,
+  beads: [
+    { ...repo.beads[0], column: "later", staleLater: true, seen: repo.name + "-seen" },
+    { ...repo.beads[0], column: "later", id: "fresh" },
+  ],
+}));
+
+function clickStale(selector = ".stale > button") {
+  const button = document.querySelector<HTMLButtonElement>(selector);
+  assert.ok(button, selector);
+  flushSync(() => button.click());
+}
+
+test("Later dismisses bulk confirmation on search, repo, stage and history changes", async (t) => {
+  location.hash = "#key=test&stage=later";
+  await showBoard(t, laterRepos);
+  function open(count: number) {
+    assert.equal(document.querySelector(".stale > button")?.textContent?.trim(), `Drop ${count} untouched for 2 weeks`);
+    clickStale();
+    assert.ok(document.querySelector(".stale .confirm"));
+  }
+  open(2);
+  const input = document.querySelector<HTMLInputElement>('input[type="search"]')!;
+  input.value = "Card";
+  flushSync(() => input.dispatchEvent(new Event("input")));
+  open(2);
+  const picker = document.querySelector<HTMLSelectElement>(".repo-picker")!;
+  picker.value = "alpha";
+  flushSync(() => picker.dispatchEvent(new Event("change", { bubbles: true })));
+  open(1);
+  const later = [...document.querySelectorAll("nav button")].find((b) => b.textContent?.includes("Later"))!;
+  flushSync(() => later.click());
+  assert.equal(document.querySelector(".stale"), null);
+  flushSync(() => later.click());
+  open(1);
+  location.hash = "#key=test&stage=later";
+  flushSync(() => window.dispatchEvent(new Event("popstate")));
+  open(2);
+});
+
+test("Later cancels without a request and reconciles a partial drop across refreshes", async (t) => {
+  location.hash = "#key=test&stage=later";
+  const { answers, refresh, respond, settle } = await controlledBoard(t, "/api/drop-many");
+  await respond(1, true, laterRepos);
+  clickStale();
+  clickStale(".stale .is-quiet");
+  await settle();
+  assert.equal(answers.length, 0);
+  assert.equal(document.activeElement, document.querySelector(".stale > button"));
+
+  clickStale();
+  clickStale(".stale .is-danger");
+  assert.equal(answers.length, 1);
+  assert.deepEqual(answers[0].body, { beads: [
+    { repo: "alpha", id: "alpha-card", seen: "alpha-seen" },
+    { repo: "beta", id: "beta-card", seen: "beta-seen" },
+  ] });
+  const marks = () => [...document.querySelectorAll(".bead .mark")].map((el) => el.textContent);
+  assert.deepEqual(marks(), ["Dropping…", "Dropping…"]);
+  async function reload(repos: RepoBeads[]) {
+    refresh();
+    await respond(1, true, repos);
+  }
+  await reload(laterRepos.map((repo) => ({ ...repo, beads: [] })));
+  assert.equal(document.querySelector(".stale"), null);
+  await reload(laterRepos);
+  assert.equal(document.querySelector(".stale .is-danger")?.getAttribute("aria-busy"), "true");
+  assert.deepEqual(marks(), ["Dropping…", "Dropping…"]);
+
+  const message = "Could not drop beta/beta-card";
+  answers[0].resolve(Response.json({ version: 2, dropped: ["alpha/alpha-card"], failed: ["beta/beta-card"], message }));
+  await settle();
+  assert.deepEqual(marks(), ["Dropped"]);
+  assert.ok(document.querySelector('[data-key="alpha/alpha-card"]')?.closest(".bead")?.querySelector(".mark"));
+  assert.equal(document.querySelector(".toast.bad [role=alert]")?.textContent, message);
+  assert.equal(document.querySelector(".stale [role=alert]")?.textContent, message);
+  refresh();
+  await respond(2, true, laterRepos.map((repo) => ({
+    ...repo, read: 2, beads: repo.beads.filter((b) => b.id !== "alpha-card"),
+  })));
+  assert.deepEqual(marks(), []);
+  assert.equal(document.querySelector(".stale [role=alert]")?.textContent, message);
+
+  clickStale(".stale .is-danger");
+  assert.deepEqual(answers[1].body, { beads: [{ repo: "beta", id: "beta-card", seen: "beta-seen" }] });
+  answers[1].resolve(Response.json({ version: 3, dropped: ["beta/beta-card"], message: "Dropped 1" }));
+  await settle();
+  assert.equal(document.querySelector(".stale .confirm"), null);
+  assert.equal(document.querySelector(".toast [role=status]")?.textContent, "Dropped 1");
+});

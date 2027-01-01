@@ -48,12 +48,7 @@ func RequestReplan(ctx context.Context, r *Repo, id, seen string, answers []pipe
 	}
 	switch send.Then {
 	case contract.ThenClose:
-		out, err := Drop(ctx, r, id, seen)
-		if err != nil {
-			return "", err
-		}
-		r.leadComment(ctx, id, "The lead closed it: "+send.Why)
-		return out, nil
+		return closeChoice(ctx, r, id, seen, send.Why)
 	case contract.ThenPark:
 		return setAside(ctx, r, b, s, "The lead set it for later: "+send.Why)
 	}
