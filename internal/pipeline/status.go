@@ -2,6 +2,7 @@ package pipeline
 
 import (
 	"cmp"
+	"fmt"
 	"slices"
 	"strings"
 
@@ -44,6 +45,20 @@ func NeedOf(b *beadtype.Bead, dropFailed, autoMerge bool) Need {
 		return NeedMergeLook
 	}
 	return NeedNothing
+}
+
+// QuestionRecoveryHint explains what resetting the bead loses and how to resume or drop it.
+func QuestionRecoveryHint(b *beadtype.Bead) string {
+	const prWarning = "A reset clears the PR link. For an adopted branch, the factory leaves the original PR open and rebuilds the work in a new PR. "
+	prompt := "To start it over: "
+	switch b.Stage() {
+	case beadtype.StageChanges:
+		prompt = prWarning + "A reset also clears review and CI requests. Say what to change in your answer. To reset: "
+	case beadtype.StageCI, beadtype.StageReview, beadtype.StageMerge:
+		prompt = prWarning + "To reset: "
+	}
+	return prompt + fmt.Sprintf(`bd update %s --unset-metadata %s, then factory answer %s "<what to do>", or drop it: factory drop %s`,
+		b.ID, beadtype.MetaKey, b.ID, b.ID)
 }
 
 // StatusRow is one bead listed in a repo's status output.

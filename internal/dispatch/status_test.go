@@ -122,8 +122,9 @@ func (s statusStore) KVGet(_ context.Context, key string) (string, bool, error) 
 func TestStatusNeedsYouFailedReads(t *testing.T) {
 	const active = "open,in_progress,blocked"
 	asks := []beads.Bead{{ID: "t-1", Title: "Asks", Status: beads.StatusBlocked, Labels: []string{beads.NeedsHuman}}}
-	withState := func(raw string) statusStore {
+	withState := func(raw string, stages ...string) statusStore {
 		b := asks[0]
+		b.Labels = append([]string{beads.NeedsHuman}, stages...)
 		b.Metadata = map[string]json.RawMessage{beads.MetaKey: json.RawMessage(raw)}
 		return statusStore{beads: []beads.Bead{b}}
 	}
@@ -133,8 +134,12 @@ func TestStatusNeedsYouFailedReads(t *testing.T) {
 		t.Fatalf("want a long decode error, got %v", decodeErr)
 	}
 	const unread = "Needs you\n  answer t-1 \"Asks\": could not read the question: "
-	const hint = ". To start it over: bd update t-1 --unset-metadata " + beads.MetaKey +
+	const commands = "bd update t-1 --unset-metadata " + beads.MetaKey +
 		`, then factory answer t-1 "<what to do>", or drop it: factory drop t-1` + "\n"
+	const hint = ". To start it over: " + commands
+	const resetPR = ". A reset clears the PR link. For an adopted branch, the factory leaves the original PR open and rebuilds the work in a new PR. "
+	const resetChanges = "A reset also clears review and CI requests. Say what to change in your answer. "
+	version := unread + fmt.Sprintf("t-1: metadata %s: unreadable state: version -1, this dispatcher reads %d", beads.MetaKey, pipeline.StateVersion)
 	goals := map[string]string{BriefKey: `{"purpose":"p","goals":[{"id":"export","goal":"Export to CSV.","done":"d"}]}`}
 	locked := errors.New("database is locked\n(bd: exit status 1)")
 	long := errors.New("locked " + strings.Repeat("x", 200))
@@ -166,7 +171,22 @@ func TestStatusNeedsYouFailedReads(t *testing.T) {
 			want: unread + pipeline.OneLine(decodeErr.Error(), 160) + hint},
 		{name: "question state version unsupported",
 			demo: withState(`{"v":-1}`),
-			want: unread + fmt.Sprintf("t-1: metadata %s: unreadable state: version -1, this dispatcher reads %d", beads.MetaKey, pipeline.StateVersion) + hint},
+			want: version + hint},
+		{name: "unreadable question at implement",
+			demo: withState(`{"v":-1}`, beads.StageImplement),
+			want: version + hint},
+		{name: "unreadable question at changes",
+			demo: withState(`{"v":-1}`, beads.StageChanges),
+			want: version + resetPR + resetChanges + "To reset: " + commands},
+		{name: "unreadable question at CI",
+			demo: withState(`{"v":-1}`, beads.StageCI),
+			want: version + resetPR + "To reset: " + commands},
+		{name: "unreadable question at review",
+			demo: withState(`{"v":-1}`, beads.StageReview),
+			want: version + resetPR + "To reset: " + commands},
+		{name: "unreadable question at merge",
+			demo: withState(`{"v":-1}`, beads.StageMerge),
+			want: version + resetPR + "To reset: " + commands},
 		{name: "brief unread",
 			demo: statusStore{beads: asks, kvErr: map[string]error{BriefKey: locked}},
 			want: "Needs you\n" + answer + unchecked("goals", "read the product brief: "+oneLine)},
