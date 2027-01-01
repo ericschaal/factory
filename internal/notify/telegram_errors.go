@@ -164,15 +164,20 @@ func (c *recordingClient) Do(req *http.Request) (*http.Response, error) {
 func retryAfter(header string, now time.Time) time.Duration {
 	header = strings.TrimSpace(header)
 	if secs, err := strconv.ParseUint(header, 10, 64); err == nil {
-		if secs > uint64(math.MaxInt64/time.Second) {
-			return 0
-		}
-		return time.Duration(secs) * time.Second
+		return seconds(secs)
 	}
 	if at, err := http.ParseTime(header); err == nil {
 		return max(at.Sub(now), 0)
 	}
 	return 0
+}
+
+// seconds is n seconds as a time.Duration; 0 when they do not fit one.
+func seconds(n uint64) time.Duration {
+	if n > uint64(math.MaxInt64/time.Second) {
+		return 0
+	}
+	return time.Duration(n) * time.Second
 }
 
 // classified returns shown, the error to report for the call's failure
@@ -193,7 +198,8 @@ func (c *recordingClient) classified(ctx context.Context, cause, shown error) er
 		}
 		return &RetryableError{Err: shown}
 	case errors.As(cause, &limited):
-		return &RetryableError{Err: shown, After: max(after, time.Duration(limited.RetryAfter)*time.Second)}
+		// A negative retry_after asks for no wait.
+		return &RetryableError{Err: shown, After: max(after, seconds(uint64(max(limited.RetryAfter, 0))))}
 	case status == http.StatusTooManyRequests, status >= http.StatusInternalServerError:
 		return &RetryableError{Err: shown, After: after}
 	}
