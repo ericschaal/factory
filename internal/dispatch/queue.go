@@ -164,7 +164,7 @@ func Queue(ctx context.Context, r *Repo, id, seen string) (string, error) {
 		return "", err
 	}
 	defer unlock() // through the guarded write
-	s, err := r.state(ctx, b)
+	s, _, err := pipeline.LoadState(b)
 	if err != nil {
 		return "", err
 	}
@@ -214,7 +214,7 @@ func Approve(ctx context.Context, r *Repo, id, seen string) (string, error) {
 	if err != nil {
 		return "", fmt.Errorf("%s %w", id, err)
 	}
-	s, err := r.state(ctx, b)
+	s, _, err := pipeline.LoadState(b)
 	if err != nil {
 		return "", err
 	}
@@ -248,7 +248,7 @@ func (d *Dispatcher) queueBead(ctx context.Context, r *Repo, id string, now time
 	if err != nil {
 		return "", err
 	}
-	s, err := r.state(ctx, b)
+	s, _, err := pipeline.LoadState(b)
 	if err != nil {
 		return "", err
 	}

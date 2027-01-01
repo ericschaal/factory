@@ -420,7 +420,7 @@ func TestE2EClearClosedLeftovers(t *testing.T) {
 	}
 	legal := func() bool {
 		b := h.show(id)
-		s, err := h.r.state(h.ctx, b)
+		s, _, err := pipeline.LoadState(b)
 		if err != nil {
 			return false
 		}
@@ -434,7 +434,7 @@ func TestE2EClearClosedLeftovers(t *testing.T) {
 		t.Errorf("swept a bead with no state: stored %v, %v; want it still without one", stored, err)
 	}
 	b := h.show(id)
-	s, err := h.r.state(h.ctx, b)
+	s, _, err := pipeline.LoadState(b)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -501,14 +501,14 @@ func TestE2ERetryReplanFailedInLater(t *testing.T) {
 		t.Fatal(err)
 	}
 	b := h.show(id)
-	if s, err := h.r.state(h.ctx, b); err != nil || b.Status != beads.StatusDeferred || s.ReplanFailed == "" {
+	if s, _, err := pipeline.LoadState(b); err != nil || b.Status != beads.StatusDeferred || s.ReplanFailed == "" {
 		t.Fatalf("failed replan: %s %v, failure %q (%v); want it deferred with the failure", b.Status, b.Labels, s.ReplanFailed, err)
 	}
 	if _, err := RequestReplan(h.ctx, h.r, id, pipeline.Hash(b), nil, ""); err != nil {
 		t.Fatalf("retry: %v", err)
 	}
 	b = h.show(id)
-	if s, err := h.r.state(h.ctx, b); err != nil || !b.Has(beads.Replan) || s.ReplanFailed != "" || s.Answer != kept.Answer {
+	if s, _, err := pipeline.LoadState(b); err != nil || !b.Has(beads.Replan) || s.ReplanFailed != "" || s.Answer != kept.Answer {
 		t.Errorf("retried: %s %v, failure %q, answer %q (%v); want it with the planner, with the kept answer", b.Status, b.Labels, s.ReplanFailed, s.Answer, err)
 	}
 }
@@ -589,7 +589,7 @@ func TestE2EReplanFailingAfterTakeBackStaysInLater(t *testing.T) {
 		t.Fatal(err)
 	}
 	b := h.show(id)
-	s, err := h.r.state(h.ctx, b)
+	s, _, err := pipeline.LoadState(b)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -724,7 +724,7 @@ func TestE2EReplanFailedIsGuarded(t *testing.T) {
 				t.Fatalf("replanFailed = %v, want the guard to refuse", err)
 			}
 			b := h.show(id)
-			s, err := h.r.state(h.ctx, b)
+			s, _, err := pipeline.LoadState(b)
 			if err != nil {
 				t.Fatal(err)
 			}

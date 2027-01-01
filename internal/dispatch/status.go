@@ -77,7 +77,7 @@ func (r *Repo) needsYou(ctx context.Context, all []beads.Bead, autoMerge bool, n
 				Detail: "the factory tries again each tick; look at why (factory logs)"})
 		case pipeline.NeedAnswer:
 			it := leadItem{Bead: b.ID, Title: b.Title, Action: "answer"}
-			if s, err := r.state(ctx, b); err != nil {
+			if s, _, err := pipeline.LoadState(b); err != nil {
 				it.Detail = "could not read the question: " + pipeline.OneLine(err.Error(), 160) + ". " + pipeline.QuestionRecoveryHint(b)
 			} else {
 				it.Link = s.PR
@@ -199,7 +199,7 @@ func (r *Repo) status(ctx context.Context, w *strings.Builder, g *config.Global,
 	}
 	prs := make(map[string]string, len(all))
 	for i := range all {
-		if s, err := r.state(ctx, &all[i]); err == nil && s.PR != "" {
+		if s, _, err := pipeline.LoadState(&all[i]); err == nil && s.PR != "" {
 			prs[all[i].ID] = s.PR
 		}
 	}

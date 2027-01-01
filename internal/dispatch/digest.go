@@ -97,7 +97,7 @@ func (d *Dispatcher) digestBeads(ctx context.Context, r *Repo, now time.Time) ([
 			continue
 		}
 		db := pipeline.DigestBead{Bead: b, Required: r.RequiredChecks()}
-		s, err := r.state(ctx, &b)
+		s, _, err := pipeline.LoadState(&b)
 		if err != nil {
 			d.logf("%s digest: %s: %v", r.Name, b.ID, err)
 			db.StateErr = err.Error()

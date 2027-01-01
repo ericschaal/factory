@@ -377,7 +377,7 @@ func TestE2ETakeOverWithoutStage(t *testing.T) {
 	if err := h.bd.Update(h.ctx, id, "eric", held); err != nil {
 		t.Fatal(err)
 	}
-	s, err := h.r.state(h.ctx, h.show(id))
+	s, _, err := pipeline.LoadState(h.show(id))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -418,7 +418,7 @@ func TestE2ETakenOverBacklogBeadLaterAndReplan(t *testing.T) {
 			if err := h.bd.Update(h.ctx, id, "eric", held); err != nil {
 				t.Fatal(err)
 			}
-			s, err := h.r.state(h.ctx, h.show(id))
+			s, _, err := pipeline.LoadState(h.show(id))
 			if err != nil {
 				t.Fatal(err)
 			}

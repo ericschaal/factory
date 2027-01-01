@@ -66,7 +66,7 @@ func Later(ctx context.Context, r *Repo, id, seen string) (string, error) {
 	if err := pipeline.Replannable(b); err != nil {
 		return "", fmt.Errorf("%s: %w", id, err)
 	}
-	s, err := r.state(ctx, b)
+	s, _, err := pipeline.LoadState(b)
 	if err != nil {
 		return "", err
 	}

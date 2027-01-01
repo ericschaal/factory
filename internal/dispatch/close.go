@@ -88,7 +88,7 @@ func (d *Dispatcher) closeOutWaiting(ctx context.Context, r *Repo, blocked []bea
 		if !pipeline.WaitingPRStage(b.Stage()) {
 			continue
 		}
-		s, err := r.state(ctx, b)
+		s, _, err := pipeline.LoadState(b)
 		if err != nil {
 			d.logf("%s %s: waiting PR state: %v", r.Name, b.ID, err)
 			continue

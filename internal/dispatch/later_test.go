@@ -61,7 +61,7 @@ func TestE2EMigrateLater(t *testing.T) {
 	}
 	h.start(func() bool { return h.show(id).Status == beads.StatusDeferred })
 	b := h.show(id)
-	s, err := h.r.state(h.ctx, b)
+	s, _, err := pipeline.LoadState(b)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -103,7 +103,7 @@ func TestE2EMigrateLaterClosedWithoutState(t *testing.T) {
 	if b.Status != beads.StatusClosed || b.Has(beads.SetAside) {
 		t.Fatalf("migrated: %s %v; want closed without set-aside", b.Status, b.Labels)
 	}
-	s, err := h.r.state(h.ctx, b)
+	s, _, err := pipeline.LoadState(b)
 	if err != nil {
 		t.Fatalf("state after the migration: %v", err)
 	}
