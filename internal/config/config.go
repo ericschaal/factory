@@ -117,16 +117,14 @@ type Repo struct {
 
 // Repo is the config of the registered repo at path.
 func (g *Global) Repo(path string) (*Repo, error) {
-	for _, e := range g.Repos {
-		if filepath.Clean(e.Path) != filepath.Clean(path) {
-			continue
-		}
-		if strings.TrimSpace(e.Test) == "" {
-			return nil, fmt.Errorf("%s: the [[repo]] entry for %s has no test command", GlobalPath(), path)
-		}
-		return &Repo{Models: g.Models, Test: e.Test}, nil
+	e, ok := g.RepoEntry(path)
+	if !ok {
+		return nil, fmt.Errorf("%s is not registered in %s (run factory init there)", path, GlobalPath())
 	}
-	return nil, fmt.Errorf("%s is not registered in %s (run factory init there)", path, GlobalPath())
+	if strings.TrimSpace(e.Test) == "" {
+		return nil, fmt.Errorf("%s: the [[repo]] entry for %s has no test command", GlobalPath(), path)
+	}
+	return &Repo{Models: g.Models, Test: e.Test}, nil
 }
 
 const globalTemplate = `# factory settings. The dispatcher reads this file again when it changes:
