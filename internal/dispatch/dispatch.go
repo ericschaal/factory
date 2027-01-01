@@ -58,6 +58,7 @@ type Dispatcher struct {
 	// Workspace is where unconfined runs (implement, review, refine) work.
 	Workspace Workspace
 	Notifier  notify.Notifier
+	pending   pendingNotices
 	Out       io.Writer // human-readable progress; nil discards
 
 	Interval time.Duration
@@ -301,6 +302,7 @@ func (d *Dispatcher) Tick(ctx context.Context) {
 	// Runs that ended are applied first: a usage limit one hit must hold
 	// in the control state the starts below read.
 	d.superviseRuns(ctx)
+	d.retryNotices(ctx)
 	d.reload()
 	ctrl := d.loadControl()
 	d.probeLimits(ctx, &ctrl)

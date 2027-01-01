@@ -581,13 +581,31 @@ func TestFakeRunEndsOnGoexit(t *testing.T) {
 type fakeNotifier struct {
 	mu   sync.Mutex
 	sent []notify.Message
+	// fail, when set, is asked before each send: its error fails the send,
+	// which is then not in sent.
+	fail func(notify.Message) error
 }
 
 func (n *fakeNotifier) Send(_ context.Context, m notify.Message) error {
 	n.mu.Lock()
 	defer n.mu.Unlock()
+	if n.fail != nil {
+		if err := n.fail(m); err != nil {
+			return err
+		}
+	}
 	n.sent = append(n.sent, m)
 	return nil
+}
+
+// failWith makes every later send fail with err; nil makes them work again.
+func (n *fakeNotifier) failWith(err error) {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	n.fail = nil
+	if err != nil {
+		n.fail = func(notify.Message) error { return err }
+	}
 }
 
 func (n *fakeNotifier) Replies(ctx context.Context) <-chan notify.Reply {
