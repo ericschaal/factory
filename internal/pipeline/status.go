@@ -49,19 +49,31 @@ func NeedOf(b *beadtype.Bead, dropFailed, autoMerge bool) Need {
 	return NeedNothing
 }
 
-// QuestionRecoveryHint explains what resetting the bead loses and how to resume or drop it.
-func QuestionRecoveryHint(b *beadtype.Bead) string {
+// StateRecoveryHint is how the lead recovers bead b when its saved state cannot
+// be read: what a reset loses at b's stage, then the commands. Its advice to
+// drop and re-adopt holds only then, as dropping a bead whose state can be read
+// closes the PR it adopted.
+func StateRecoveryHint(b *beadtype.Bead) string {
 	const prWarning = "If this bead adopted an existing branch, do not reset it. Drop the bead, which leaves the branch and its PR open, " +
-		"then plan a new bead that adopts the branch. Otherwise the factory looks up the PR by branch after a reset. "
+		"then plan a new bead that adopts the branch. " +
+		"A reset loses the saved PR reference, so the factory then looks up the PR by the bead's own branch name. "
+	asks := b.Has(beadtype.NeedsHuman)
 	prompt := "To start it over: "
 	switch b.Stage() {
 	case beadtype.StageChanges:
-		prompt = prWarning + "A reset also clears review and CI requests. Say what to change in your answer. To reset: "
+		prompt = prWarning + "A reset also clears review and CI requests. "
+		if asks {
+			prompt += "Say what to change in your answer. "
+		}
+		prompt += "To reset: "
 	case beadtype.StageCI, beadtype.StageReview, beadtype.StageMerge:
 		prompt = prWarning + "To reset: "
 	}
-	return prompt + fmt.Sprintf(`bd update %s --unset-metadata %s, then factory answer %s "<what to do>", or drop it: factory drop %s`,
-		b.ID, beadtype.MetaKey, b.ID, b.ID)
+	answer := ""
+	if asks {
+		answer = fmt.Sprintf(`, then factory answer %s "<what to do>"`, b.ID)
+	}
+	return prompt + fmt.Sprintf("bd update %s --unset-metadata %s%s, or drop it: factory drop %s", b.ID, beadtype.MetaKey, answer, b.ID)
 }
 
 // leadDetailMax is the rune limit on a single-line detail in a LeadItem.
@@ -89,7 +101,7 @@ func BeadLeadItem(b *beadtype.Bead, dropFailed, autoMerge bool) (LeadItem, bool)
 	case NeedAnswer:
 		it := LeadItem{Bead: b.ID, Title: b.Title, Action: "answer"}
 		if s, _, err := LoadState(b); err != nil {
-			it.Detail = "could not read the question: " + OneLine(err.Error(), leadDetailMax) + ". " + QuestionRecoveryHint(b)
+			it.Detail = "could not read the question: " + OneLine(err.Error(), leadDetailMax) + ". " + StateRecoveryHint(b)
 		} else {
 			it.Link = s.PR
 			if s.Question != nil {

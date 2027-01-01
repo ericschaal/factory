@@ -93,6 +93,41 @@ func TestNeedOf(t *testing.T) {
 	}
 }
 
+func TestStateRecoveryHint(t *testing.T) {
+	t.Parallel()
+	const (
+		pr = "If this bead adopted an existing branch, do not reset it. Drop the bead, which leaves the branch and its PR open, " +
+			"then plan a new bead that adopts the branch. " +
+			"A reset loses the saved PR reference, so the factory then looks up the PR by the bead's own branch name. "
+		cleared = "A reset also clears review and CI requests. "
+		reset   = "bd update t-1 --unset-metadata " + beadtype.MetaKey
+		answer  = `, then factory answer t-1 "<what to do>"`
+		drop    = ", or drop it: factory drop t-1"
+	)
+	cases := []struct {
+		stage         string
+		want, waiting string // waiting: with needs-human
+	}{
+		{beadtype.StageImplement, "To start it over: " + reset + drop, "To start it over: " + reset + answer + drop},
+		{beadtype.StageCI, pr + "To reset: " + reset + drop, pr + "To reset: " + reset + answer + drop},
+		{beadtype.StageReview, pr + "To reset: " + reset + drop, pr + "To reset: " + reset + answer + drop},
+		{beadtype.StageChanges, pr + cleared + "To reset: " + reset + drop,
+			pr + cleared + "Say what to change in your answer. To reset: " + reset + answer + drop},
+		{beadtype.StageMerge, pr + "To reset: " + reset + drop, pr + "To reset: " + reset + answer + drop},
+	}
+	for _, c := range cases {
+		t.Run(c.stage, func(t *testing.T) {
+			t.Parallel()
+			if got := StateRecoveryHint(&beadtype.Bead{ID: "t-1", Labels: []string{c.stage}}); got != c.want {
+				t.Errorf("got  %s\nwant %s", got, c.want)
+			}
+			if got := StateRecoveryHint(&beadtype.Bead{ID: "t-1", Labels: []string{c.stage, beadtype.NeedsHuman}}); got != c.waiting {
+				t.Errorf("waiting for an answer:\ngot  %s\nwant %s", got, c.waiting)
+			}
+		})
+	}
+}
+
 func TestBeadLeadItem(t *testing.T) {
 	t.Parallel()
 	const prURL = "https://github.com/o/r/pull/9"
@@ -198,7 +233,7 @@ func TestBeadLeadItem(t *testing.T) {
 				Bead:   "t-bad",
 				Title:  "Bad JSON",
 				Action: "answer",
-				Detail: "could not read the question: " + OneLine(decodeErr.Error(), 160) + ". " + QuestionRecoveryHint(&badBead),
+				Detail: "could not read the question: " + OneLine(decodeErr.Error(), 160) + ". " + StateRecoveryHint(&badBead),
 			},
 			wantOK: true,
 		},
@@ -210,7 +245,7 @@ func TestBeadLeadItem(t *testing.T) {
 				Title:  "Wrong version",
 				Action: "answer",
 				Detail: fmt.Sprintf("could not read the question: t-ver: metadata %s: unreadable state: version -1, this dispatcher reads %d. %s",
-					beadtype.MetaKey, StateVersion, QuestionRecoveryHint(&verBead)),
+					beadtype.MetaKey, StateVersion, StateRecoveryHint(&verBead)),
 			},
 			wantOK: true,
 		},
