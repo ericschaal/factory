@@ -94,6 +94,11 @@ type Repo struct {
 	// between bd close and cleanup.
 	pendingCleanup map[string]struct{}
 
+	// logf hears of history writes that failed, for recordEvent; New sets it
+	// to the dispatcher's log. The fallback is never standard output: the
+	// planner's MCP server speaks its protocol there.
+	logf func(string, ...any)
+
 	// onRecord, when set (tests), hears every record committed to a bead.
 	onRecord func(id string, d runrec.Doc)
 	// onAnswerWritten, when set (tests), runs once an answer has reopened

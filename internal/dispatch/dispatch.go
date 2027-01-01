@@ -127,6 +127,9 @@ func New(g *config.Global, repos []*Repo, backends map[string]agent.Backend, n n
 		probedAt: map[string]time.Time{}, probes: map[string]context.CancelFunc{}}
 	d.SetGlobal(g)
 	d.SetNow(time.Now)
+	for _, r := range repos {
+		r.logf = d.logf
+	}
 	return d
 }
 
