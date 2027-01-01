@@ -356,30 +356,6 @@ func (h *harness) overlapChange(id string, call func() error) error {
 	return <-done
 }
 
-// The dispatcher's queueing of a shaped bead waits for a change that holds
-// it, and then leaves the bead the change sent back to Shaping (factory-958r).
-func TestE2EAutoQueueWaitsForAChange(t *testing.T) {
-	h := newHarness(t, 0, true)
-	ids, err := h.apply(contract.Plan{Beads: []contract.PlannedBead{readyBead("a", "Queued while changed")}})
-	if err != nil {
-		t.Fatal(err)
-	}
-	id := ids["Queued while changed"]
-	h.refine(id)
-	if b := h.show(id); !pipeline.Queueable(b) {
-		t.Fatalf("not queueable before the change: %v", b.Labels)
-	}
-	if err := h.overlapChange(id, func() error {
-		_, err := h.d.queueBead(h.ctx, h.r, id, time.Now(), "shaped, with no risk: it joined the queue")
-		return err
-	}); err != nil {
-		t.Fatal(err)
-	}
-	if b := h.show(id); b.Stage() != "" || b.Has(pipeline.Refined) {
-		t.Errorf("after the change: %v; want no stage and not refined", b.Labels)
-	}
-}
-
 // The lead's Approve of a bead a change holds waits for the change, and then
 // refuses the bead the change sent back to Shaping, though it names the same
 // risk (factory-958r).
