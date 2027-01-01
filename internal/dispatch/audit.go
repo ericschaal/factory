@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"slices"
-	"strings"
 
 	"github.com/ericschaal/factory/internal/agent"
 	"github.com/ericschaal/factory/internal/agentrun"
@@ -109,7 +108,8 @@ func (d *Dispatcher) audit(ctx context.Context, r *Repo, id, model string, last 
 		return agentrun.Result{}, err
 	}
 	defer d.removePlanningWS(ctx, r, ws)
-	if err := writeRunFiles(r, id, map[string]string{"brief.md": auditBrief(r, last, head, own)}); err != nil {
+	brief := pipeline.AuditBrief(r.Name, r.Branch(), last, head, own)
+	if err := writeRunFiles(r, id, map[string]string{"brief.md": brief}); err != nil {
 		return agentrun.Result{}, err
 	}
 	spec := agent.Spec{Dir: d.Workspace.RepoDir(ws), Skill: "audit", Prompt: d.Workspace.InputPath(ws, briefPath(r, id)),
@@ -152,28 +152,6 @@ func (d *Dispatcher) fileAudit(ctx context.Context, r *Repo, specs []beads.Spec)
 		d.recordBeadEvent(r, events.Event{Bead: bid, Title: s.Title, Event: events.BeadFiled, Detail: "audit"})
 	}
 	return nil
-}
-
-// auditBrief is the audit's brief: the range to read and what it filed
-// before, so it does not propose the same again.
-func auditBrief(r *Repo, last pipeline.LastAudit, head string, own []beads.Bead) string {
-	var b strings.Builder
-	fmt.Fprintf(&b, "# Audit %s\n\n", r.Name)
-	if last.Commit != "" {
-		fmt.Fprintf(&b, "Read what merged on %s from %s to %s: `git log --first-parent %s..%s`.\n",
-			r.Branch(), last.Commit, head, last.Commit, head)
-	} else {
-		fmt.Fprintf(&b, "This is the first audit. Read the last %d merges on %s, up to %s: `git log --first-parent -%d %s`.\n",
-			pipeline.AuditMerges, r.Branch(), head, pipeline.AuditMerges, head)
-	}
-	fmt.Fprintf(&b, "\nReturn at most %d findings.\n", pipeline.AuditMax)
-	if len(own) > 0 {
-		b.WriteString("\n## Proposals filed before\n\nDo not propose these again unless the code shows they came back.\n\n")
-		for _, o := range own {
-			fmt.Fprintf(&b, "- %s (%s): %s\n", o.ID, o.Status, o.Title)
-		}
-	}
-	return b.String()
 }
 
 // RequestAudit asks the dispatcher for a code audit in r without waiting
