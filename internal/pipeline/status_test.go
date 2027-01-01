@@ -103,6 +103,8 @@ func TestStateRecoveryHint(t *testing.T) {
 		reset   = "bd update t-1 --unset-metadata " + beadtype.MetaKey
 		answer  = `, then factory answer t-1 "<what to do>"`
 		drop    = ", or drop it: factory drop t-1"
+		merged  = "Its PR had already merged when the drop ran, and the cleanup needs the saved progress. " +
+			"A reset loses any follow-ups not filed yet. To reset it and let the cleanup finish: " + reset
 	)
 	cases := []struct {
 		stage         string
@@ -123,6 +125,14 @@ func TestStateRecoveryHint(t *testing.T) {
 			}
 			if got := StateRecoveryHint(&beadtype.Bead{ID: "t-1", Labels: []string{c.stage, beadtype.NeedsHuman}}); got != c.waiting {
 				t.Errorf("waiting for an answer:\ngot  %s\nwant %s", got, c.waiting)
+			}
+			for _, labels := range [][]string{
+				{c.stage, beadtype.DropRequested},
+				{c.stage, beadtype.DropRequested, beadtype.NeedsHuman},
+			} {
+				if got := StateRecoveryHint(&beadtype.Bead{ID: "t-1", Labels: labels}); got != merged {
+					t.Errorf("labels %v:\ngot  %s\nwant %s", labels, got, merged)
+				}
 			}
 		})
 	}

@@ -52,8 +52,14 @@ func NeedOf(b *beadtype.Bead, dropFailed, autoMerge bool) Need {
 // StateRecoveryHint is how the lead recovers bead b when its saved state cannot
 // be read: what a reset loses at b's stage, then the commands. Its advice to
 // drop and re-adopt holds only then, as dropping a bead whose state can be read
-// closes the PR it adopted.
+// closes the PR it adopted. A requested drop goes through without the state
+// unless the PR merged first, so that is the drop it explains how to finish.
 func StateRecoveryHint(b *beadtype.Bead) string {
+	reset := fmt.Sprintf("bd update %s --unset-metadata %s", b.ID, beadtype.MetaKey)
+	if b.Has(beadtype.DropRequested) {
+		return "Its PR had already merged when the drop ran, and the cleanup needs the saved progress. " +
+			"A reset loses any follow-ups not filed yet. To reset it and let the cleanup finish: " + reset
+	}
 	const prWarning = "If this bead adopted an existing branch, do not reset it. Drop the bead, which leaves the branch and its PR open, " +
 		"then plan a new bead that adopts the branch. " +
 		"A reset loses the saved PR reference, so the factory then looks up the PR by the bead's own branch name. "
@@ -73,7 +79,7 @@ func StateRecoveryHint(b *beadtype.Bead) string {
 	if asks {
 		answer = fmt.Sprintf(`, then factory answer %s "<what to do>"`, b.ID)
 	}
-	return prompt + fmt.Sprintf("bd update %s --unset-metadata %s%s, or drop it: factory drop %s", b.ID, beadtype.MetaKey, answer, b.ID)
+	return prompt + reset + answer + ", or drop it: factory drop " + b.ID
 }
 
 // leadDetailMax is the rune limit on a single-line detail in a LeadItem.
