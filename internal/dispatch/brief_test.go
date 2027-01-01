@@ -729,12 +729,15 @@ func idleGoalsRepo(t *testing.T) (*Repo, *briefKVStore, contract.Brief, time.Tim
 	return r, store, brief, now
 }
 
-// meet returns a hook that holds each caller until two have arrived, or
-// until the first has waited long enough to show the second is kept out.
-func meet() func() {
+// meet returns a hook that holds each writer of key until two have arrived,
+// or until the first has waited long enough to show the second is kept out.
+func meet(key string) func(string) {
 	var arrived atomic.Int32
 	both := make(chan struct{})
-	return func() {
+	return func(k string) {
+		if k != key {
+			return
+		}
 		if arrived.Add(1) == 2 {
 			close(both)
 		}
@@ -765,7 +768,7 @@ func TestGoalAnswersConcurrent(t *testing.T) {
 	t.Run("done", func(t *testing.T) {
 		t.Parallel()
 		r, store, brief, now := idleGoalsRepo(t)
-		store.beforeList = meet()
+		store.beforeSet = meet(BriefKey)
 		answerBoth(t, r, now, GoalDone)
 		var got contract.Brief
 		if err := json.Unmarshal([]byte(store.stored(BriefKey)), &got); err != nil {
@@ -779,7 +782,7 @@ func TestGoalAnswersConcurrent(t *testing.T) {
 	t.Run("not yet", func(t *testing.T) {
 		t.Parallel()
 		r, store, brief, now := idleGoalsRepo(t)
-		store.beforeList = meet()
+		store.beforeSet = meet(NotYetKey)
 		answerBoth(t, r, now, GoalNotYet)
 		var got map[string]time.Time
 		if err := json.Unmarshal([]byte(store.stored(NotYetKey)), &got); err != nil {
@@ -808,16 +811,29 @@ func TestSaveBriefSerializesWithGoalAnswer(t *testing.T) {
 		t.Fatal(err)
 	}
 	// pause returns a hook that stops its first caller until release, and
-	// entered, closed once that caller is stopped.
-	pause := func() (hook func(), entered <-chan struct{}, release func()) {
+	// entered, closed once that caller is stopped. The test's end releases
+	// a caller still stopped.
+	pause := func(t *testing.T) (hook func(), entered <-chan struct{}, release func()) {
 		in, out := make(chan struct{}), make(chan struct{})
-		var once sync.Once
+		var enter, leave sync.Once
+		release = func() { leave.Do(func() { close(out) }) }
+		t.Cleanup(release)
 		return func() {
-			once.Do(func() {
+			enter.Do(func() {
 				close(in)
 				<-out
 			})
-		}, in, func() { close(out) }
+		}, in, release
+	}
+	// paused waits for the first operation to stop in its hook, and fails
+	// the test if it ends instead.
+	paused := func(t *testing.T, entered <-chan struct{}, first <-chan error) {
+		t.Helper()
+		select {
+		case <-entered:
+		case err := <-first:
+			t.Fatalf("the first operation ended (%v) before it reached the hook", err)
+		}
 	}
 	start := func(f func() (string, error)) <-chan error {
 		done := make(chan error, 1)
@@ -844,10 +860,10 @@ func TestSaveBriefSerializesWithGoalAnswer(t *testing.T) {
 	t.Run("answer first", func(t *testing.T) {
 		t.Parallel()
 		r, store, brief, now := idleGoalsRepo(t)
-		hook, entered, release := pause()
+		hook, entered, release := pause(t)
 		store.beforeList = hook
 		answer := start(func() (string, error) { return GoalDone(t.Context(), r, "export", now) })
-		<-entered
+		paused(t, entered, answer)
 		save := start(func() (string, error) { return SaveBrief(t.Context(), r, savedJSON) })
 		waits(t, r, save)
 		release()
@@ -870,10 +886,10 @@ func TestSaveBriefSerializesWithGoalAnswer(t *testing.T) {
 	t.Run("save first", func(t *testing.T) {
 		t.Parallel()
 		r, store, _, now := idleGoalsRepo(t)
-		hook, entered, release := pause()
+		hook, entered, release := pause(t)
 		store.beforeSet = func(string) { hook() }
 		save := start(func() (string, error) { return SaveBrief(t.Context(), r, savedJSON) })
-		<-entered
+		paused(t, entered, save)
 		answer := start(func() (string, error) { return GoalDone(t.Context(), r, "export", now) })
 		waits(t, r, answer)
 		release()
