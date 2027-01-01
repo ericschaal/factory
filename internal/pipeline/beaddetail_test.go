@@ -90,6 +90,272 @@ func TestDetailFollowUpDescription(t *testing.T) {
 	}
 }
 
+func TestDetailParent(t *testing.T) {
+	openEpic := beadtype.Bead{ID: "e-1", Title: "Open epic", Status: beadtype.StatusOpen}
+	emptyOpenEpic := beadtype.Bead{ID: "e-1", Title: "", Status: beadtype.StatusOpen}
+	closedEpic := &beadtype.Bead{ID: "e-1", Title: "Closed epic", Status: beadtype.StatusClosed}
+	customEpic := &beadtype.Bead{ID: "e-1", Title: "Custom epic", Status: "in_review"}
+
+	for _, tc := range []struct {
+		name         string
+		parentID     string
+		seen         *BoardBead
+		open         []beadtype.Bead
+		fetched      *beadtype.Bead
+		wantTitle    string
+		wantResolved bool
+	}{
+		{
+			name:         "no parent",
+			seen:         &BoardBead{Parent: "e-1", Epic: "Card epic"},
+			open:         []beadtype.Bead{openEpic},
+			fetched:      closedEpic,
+			wantTitle:    "",
+			wantResolved: true,
+		},
+		{
+			name:         "matching card title beats open list and fallback",
+			parentID:     "e-1",
+			seen:         &BoardBead{Parent: "e-1", Epic: "Card epic"},
+			open:         []beadtype.Bead{openEpic},
+			fetched:      closedEpic,
+			wantTitle:    "Card epic",
+			wantResolved: true,
+		},
+		{
+			name:         "mismatched card parent falls through to open list",
+			parentID:     "e-1",
+			seen:         &BoardBead{Parent: "e-other", Epic: "Other epic"},
+			open:         []beadtype.Bead{openEpic},
+			fetched:      closedEpic,
+			wantTitle:    "Open epic",
+			wantResolved: true,
+		},
+		{
+			name:         "mismatched card parent without open match needs lookup",
+			parentID:     "e-1",
+			seen:         &BoardBead{Parent: "e-other", Epic: "Other epic"},
+			wantTitle:    "",
+			wantResolved: false,
+		},
+		{
+			name:         "matching card with empty title falls through to open list",
+			parentID:     "e-1",
+			seen:         &BoardBead{Parent: "e-1", Epic: ""},
+			open:         []beadtype.Bead{openEpic},
+			wantTitle:    "Open epic",
+			wantResolved: true,
+		},
+		{
+			name:         "matching card with empty title and no open match needs lookup",
+			parentID:     "e-1",
+			seen:         &BoardBead{Parent: "e-1", Epic: ""},
+			wantTitle:    "",
+			wantResolved: false,
+		},
+		{
+			name:         "open-list match with empty title is resolved without lookup",
+			parentID:     "e-1",
+			open:         []beadtype.Bead{emptyOpenEpic},
+			wantTitle:    "",
+			wantResolved: true,
+		},
+		{
+			name:         "open-list match with empty title beats fallback",
+			parentID:     "e-1",
+			open:         []beadtype.Bead{emptyOpenEpic},
+			fetched:      closedEpic,
+			wantTitle:    "",
+			wantResolved: true,
+		},
+		{
+			name:         "unmatched parent without fallback needs lookup",
+			parentID:     "e-1",
+			open:         []beadtype.Bead{{ID: "e-other", Title: "Other", Status: beadtype.StatusOpen}},
+			wantTitle:    "",
+			wantResolved: false,
+		},
+		{
+			name:         "fallback parent in built-in open status",
+			parentID:     "e-1",
+			fetched:      &beadtype.Bead{ID: "e-1", Title: "Open", Status: beadtype.StatusOpen},
+			wantTitle:    "Open",
+			wantResolved: true,
+		},
+		{
+			name:         "fallback parent in built-in in_progress status",
+			parentID:     "e-1",
+			fetched:      &beadtype.Bead{ID: "e-1", Title: "Active", Status: beadtype.StatusInProgress},
+			wantTitle:    "Active",
+			wantResolved: true,
+		},
+		{
+			name:         "fallback parent in built-in blocked status",
+			parentID:     "e-1",
+			fetched:      &beadtype.Bead{ID: "e-1", Title: "Blocked", Status: beadtype.StatusBlocked},
+			wantTitle:    "Blocked",
+			wantResolved: true,
+		},
+		{
+			name:         "fallback parent in built-in deferred status",
+			parentID:     "e-1",
+			fetched:      &beadtype.Bead{ID: "e-1", Title: "Deferred", Status: beadtype.StatusDeferred},
+			wantTitle:    "Deferred",
+			wantResolved: true,
+		},
+		{
+			name:         "fallback parent in built-in closed status",
+			parentID:     "e-1",
+			fetched:      closedEpic,
+			wantTitle:    "Closed epic",
+			wantResolved: true,
+		},
+		{
+			name:         "fallback parent with custom status is excluded",
+			parentID:     "e-1",
+			fetched:      customEpic,
+			wantTitle:    "",
+			wantResolved: true,
+		},
+		{
+			name:         "fallback parent with empty status is excluded",
+			parentID:     "e-1",
+			fetched:      &beadtype.Bead{ID: "e-1", Title: "Unknown", Status: ""},
+			wantTitle:    "",
+			wantResolved: true,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			gotTitle, gotResolved := DetailParent(tc.parentID, tc.seen, tc.open, tc.fetched)
+			if gotTitle != tc.wantTitle || gotResolved != tc.wantResolved {
+				t.Errorf("DetailParent = (%q, %v), want (%q, %v)", gotTitle, gotResolved, tc.wantTitle, tc.wantResolved)
+			}
+		})
+	}
+}
+
+func TestDetailChildren(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		kids []beadtype.Bead
+		want []Ref
+	}{
+		{
+			name: "empty",
+		},
+		{
+			name: "built-in statuses retain input order",
+			kids: []beadtype.Bead{
+				{ID: "b-5", Title: "Closed", Status: beadtype.StatusClosed},
+				{ID: "b-2", Title: "Open", Status: beadtype.StatusOpen},
+				{ID: "b-4", Title: "Deferred", Status: beadtype.StatusDeferred},
+				{ID: "b-1", Title: "Blocked", Status: beadtype.StatusBlocked},
+				{ID: "b-3", Title: "In progress", Status: beadtype.StatusInProgress},
+			},
+			want: []Ref{
+				{ID: "b-5", Title: "Closed"},
+				{ID: "b-2", Title: "Open"},
+				{ID: "b-4", Title: "Deferred"},
+				{ID: "b-1", Title: "Blocked"},
+				{ID: "b-3", Title: "In progress"},
+			},
+		},
+		{
+			name: "custom statuses excluded while keeping built-in order",
+			kids: []beadtype.Bead{
+				{ID: "b-c1", Title: "Custom first", Status: "in_review"},
+				{ID: "b-2", Title: "Second", Status: beadtype.StatusOpen},
+				{ID: "b-c2", Title: "Empty status", Status: ""},
+				{ID: "b-1", Title: "First", Status: beadtype.StatusClosed},
+				{ID: "b-c3", Title: "Custom last", Status: "tombstone"},
+			},
+			want: []Ref{
+				{ID: "b-2", Title: "Second"},
+				{ID: "b-1", Title: "First"},
+			},
+		},
+		{
+			name: "all custom statuses",
+			kids: []beadtype.Bead{
+				{ID: "b-c1", Title: "Review", Status: "in_review"},
+				{ID: "b-c2", Title: "Archived", Status: "archived"},
+			},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := DetailChildren(tc.kids); !slices.Equal(got, tc.want) {
+				t.Errorf("DetailChildren = %+v, want %+v", got, tc.want)
+			}
+		})
+	}
+}
+
+func TestDetailColumn(t *testing.T) {
+	now := time.Date(2026, 12, 8, 12, 0, 0, 0, time.UTC)
+	old := now.Add(-2 * DoneFor)
+	for _, tc := range []struct {
+		name       string
+		b          beadtype.Bead
+		s          State
+		dropFailed bool
+		wantBoard  string
+		wantDetail string
+	}{
+		{
+			name:       "open bead keeps board column",
+			b:          beadtype.Bead{ID: "b-1", Type: "task", Status: beadtype.StatusOpen},
+			wantBoard:  ColShaping,
+			wantDetail: ColShaping,
+		},
+		{
+			name:       "building bead keeps board column",
+			b:          beadtype.Bead{ID: "b-2", Type: "task", Status: beadtype.StatusInProgress, Labels: []string{beadtype.StageCI}},
+			wantBoard:  ColBuilding,
+			wantDetail: ColBuilding,
+		},
+		{
+			name:       "recent closed bead is Done",
+			b:          beadtype.Bead{ID: "b-3", Type: "task", Status: beadtype.StatusClosed, UpdatedAt: now.Add(-time.Hour)},
+			wantBoard:  ColDone,
+			wantDetail: ColDone,
+		},
+		{
+			name:       "old closed bead falls back to Done",
+			b:          beadtype.Bead{ID: "b-4", Type: "task", Status: beadtype.StatusClosed, UpdatedAt: old},
+			wantBoard:  "",
+			wantDetail: ColDone,
+		},
+		{
+			name:       "epic falls back to Done",
+			b:          beadtype.Bead{ID: "e-1", Type: "epic", Status: beadtype.StatusOpen},
+			wantBoard:  "",
+			wantDetail: ColDone,
+		},
+		{
+			name:       "illegal old closed bead stays Needs you",
+			b:          beadtype.Bead{ID: "b-6", Type: "task", Status: beadtype.StatusClosed, UpdatedAt: old, Labels: []string{beadtype.SetAside}},
+			wantBoard:  ColNeedsYou,
+			wantDetail: ColNeedsYou,
+		},
+		{
+			name:       "drop failed bead stays Needs you",
+			b:          beadtype.Bead{ID: "b-7", Type: "task", Status: beadtype.StatusOpen, Labels: []string{beadtype.StageCI, beadtype.DropRequested}},
+			dropFailed: true,
+			wantBoard:  ColNeedsYou,
+			wantDetail: ColNeedsYou,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if gotBoard := Column(&tc.b, tc.s, tc.dropFailed, now); gotBoard != tc.wantBoard {
+				t.Errorf("Column = %q, want %q", gotBoard, tc.wantBoard)
+			}
+			if gotDetail := DetailColumn(&tc.b, tc.s, tc.dropFailed, now); gotDetail != tc.wantDetail {
+				t.Errorf("DetailColumn = %q, want %q", gotDetail, tc.wantDetail)
+			}
+		})
+	}
+}
+
 func TestHistory(t *testing.T) {
 	at := time.Date(2026, 12, 7, 9, 0, 0, 0, time.UTC)
 	comments := []Entry{{Time: at, Who: "lead", What: "comment", Detail: "Go with B:\nNever rerun."}}

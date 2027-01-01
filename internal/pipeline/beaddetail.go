@@ -94,6 +94,58 @@ func Detail(b *beadtype.Bead, col string, s State, dropFailed bool, now time.Tim
 	return d
 }
 
+// DetailParent resolves the title of parentID for a bead panel from seen,
+// then open, then a fetched parent bead. resolved is false only when parentID
+// is non-empty, neither seen nor open resolves it, and fetched is nil.
+func DetailParent(parentID string, seen *BoardBead, open []beadtype.Bead, fetched *beadtype.Bead) (title string, resolved bool) {
+	if parentID == "" {
+		return "", true
+	}
+	if seen != nil && seen.Parent == parentID && seen.Epic != "" {
+		return seen.Epic, true
+	}
+	if i := slices.IndexFunc(open, func(o beadtype.Bead) bool { return o.ID == parentID }); i >= 0 {
+		return open[i].Title, true
+	}
+	if fetched == nil {
+		return "", false
+	}
+	if builtinStatus(fetched.Status) {
+		return fetched.Title, true
+	}
+	return "", true
+}
+
+// DetailChildren returns refs for children in bd's built-in statuses,
+// preserving their input order.
+func DetailChildren(kids []beadtype.Bead) []Ref {
+	var children []Ref
+	for _, o := range kids {
+		if !builtinStatus(o.Status) {
+			continue
+		}
+		children = append(children, Ref{ID: o.ID, Title: o.Title})
+	}
+	return children
+}
+
+// DetailColumn is bead b's column in the bead panel, falling back to Done when
+// Column omits it from the board.
+func DetailColumn(b *beadtype.Bead, s State, dropFailed bool, now time.Time) string {
+	if col := Column(b, s, dropFailed, now); col != "" {
+		return col
+	}
+	return ColDone
+}
+
+func builtinStatus(status string) bool {
+	switch status {
+	case beadtype.StatusOpen, beadtype.StatusInProgress, beadtype.StatusBlocked, beadtype.StatusDeferred, beadtype.StatusClosed:
+		return true
+	}
+	return false
+}
+
 func boardQuestion(q contract.Question) BoardQuestion {
 	bq := BoardQuestion{Ask: q.Ask, Proposal: q.Proposal, Why: q.Why, Pick: q.Pick}
 	for i, o := range q.Options {

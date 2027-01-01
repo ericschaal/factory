@@ -76,7 +76,7 @@ func RequestReplan(ctx context.Context, r *Repo, id, seen string, answers []pipe
 		text = "Sent to the planner, to plan it."
 	}
 	r.leadComment(ctx, id, text)
-	r.leadEvent(events.Event{Bead: id, Title: b.Title, Event: events.ReplanAsked, Detail: pipeline.OneLine(text, 120)})
+	recordEvent(r.logf, r, events.Event{Bead: id, Title: b.Title, Event: events.ReplanAsked, Detail: pipeline.OneLine(text, 120)})
 	return id + " went to the planner: it starts when the dispatcher has a free run slot.", nil
 }
 
@@ -305,6 +305,6 @@ func CancelReplan(ctx context.Context, r *Repo, id string) (string, error) {
 	} else if err != nil {
 		return "", err
 	}
-	r.leadEvent(events.Event{Bead: id, Title: b.Title, Event: events.ReplanEnded, Detail: "taken back"})
+	recordEvent(r.logf, r, events.Event{Bead: id, Title: b.Title, Event: events.ReplanEnded, Detail: "taken back"})
 	return id + " is back with you; a replan already running still files its plan.", nil
 }

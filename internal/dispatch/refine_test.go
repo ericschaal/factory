@@ -1105,7 +1105,7 @@ func TestE2ERefineRestoresItsRequestWhenTheStartIsNotRecorded(t *testing.T) {
 	}{
 		{name: "restored", cleared: func(*testing.T) {}, wantRefine: []string{elsewhere, own}},
 		{name: "a fresh request is kept once", cleared: func(t *testing.T) {
-			if _, err := h.d.Control.Update(func(c *config.Control) { addRefineRequest(c, h.r) }); err != nil {
+			if _, err := h.d.Control.Update(func(c *config.Control) { refineRequests.add(c, h.r) }); err != nil {
 				t.Error(err)
 			}
 		}, wantRefine: []string{elsewhere, own}},
@@ -1127,17 +1127,20 @@ func TestE2ERefineRestoresItsRequestWhenTheStartIsNotRecorded(t *testing.T) {
 			if due == nil || !due.forced {
 				t.Fatalf("the request made no forced round due: %+v", due)
 			}
+			ctx, cancel := context.WithCancel(h.ctx)
+			defer cancel()
 			restore := blockJournal(t, h.r)
 			fired := false
 			h.d.SetNow(func() time.Time {
 				if c, err := h.d.Control.Load(); err == nil && !fired && !slices.Contains(c.Refine, own) {
 					fired = true
+					cancel()
 					tc.cleared(t)
 				}
 				return time.Now()
 			})
 			logged := len(h.out.String())
-			h.d.maybeRefine(h.ctx, h.r, due, "")
+			h.d.maybeRefine(ctx, h.r, due, "")
 			h.d.SetNow(nil)
 			restore()
 			if tc.wantRestore {
