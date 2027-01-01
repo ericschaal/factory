@@ -28,15 +28,17 @@ import (
 
 type digestAskBackend struct {
 	fakeBackend
-	answer string
-	err    error
-	models []string
-	effort string
+	answer  string
+	err     error
+	models  []string
+	effort  string
+	prompts []string
 }
 
 func (a *digestAskBackend) Ask(_ context.Context, q agent.Query) (string, error) {
 	a.models = append(a.models, q.Model)
 	a.effort = q.Effort
+	a.prompts = append(a.prompts, q.Prompt)
 	q.Meter.Record(q.Model, agentrun.Usage{Input: 200, Output: 40, CostUSD: .05})
 	return a.answer, a.err
 }
@@ -789,6 +791,103 @@ func TestDigestBatchWaitsForWorkersAndNotice(t *testing.T) {
 		}
 		if len(d.helperRuns()) != 0 {
 			t.Error("finished batch still tracked")
+		}
+	})
+}
+
+func TestWriteDigestPromptEvents(t *testing.T) {
+	t.Parallel()
+	day := time.Date(2026, 12, 5, 18, 0, 0, 0, time.Local)
+	start := pipeline.DayStart(day)
+	est := 1.0
+
+	setup := func(t *testing.T, evs []events.Event) (*Dispatcher, *Repo, *digestAskBackend) {
+		t.Helper()
+		dir := t.TempDir()
+		log := events.Open(dir, "demo")
+		for _, ev := range evs {
+			if err := log.Add(ev); err != nil {
+				t.Fatal(err)
+			}
+		}
+		r := testRepo(&Repo{
+			Name: "demo",
+			Path: dir,
+			BD:   emptyDigestStore{},
+			Log:  log,
+		}, defaultRepo())
+		be := &digestAskBackend{answer: "## Shipped\nNone.\n\n## In flight\nNone."}
+		var out bytes.Buffer
+		d := New(&config.Global{}, []*Repo{r}, map[string]agent.Backend{"claude": be}, nil, &out)
+		d.Control = config.ControlFile(filepath.Join(t.TempDir(), "state.json"))
+		d.SetNow(func() time.Time { return day })
+		return d, r, be
+	}
+
+	t.Run("no matching events", func(t *testing.T) {
+		t.Parallel()
+		d, r, be := setup(t, []events.Event{
+			{Time: start.Add(-time.Second), Bead: "prev-1", Event: events.BeadClosed},
+			{Time: start.AddDate(0, 0, 1), Bead: "next-1", Event: events.BeadClosed},
+		})
+		if dg := d.writeDigest(t.Context(), r, day); dg == nil {
+			t.Fatal("writeDigest returned nil")
+		}
+		if len(be.prompts) != 1 {
+			t.Fatalf("prompts count = %d, want 1", len(be.prompts))
+		}
+		if !strings.HasSuffix(be.prompts[0], "Events (JSON lines):\n(no events today)") {
+			t.Errorf("prompt does not end with no-events marker:\n%s", be.prompts[0])
+		}
+		if strings.Contains(be.prompts[0], "prev-1") || strings.Contains(be.prompts[0], "next-1") {
+			t.Errorf("prompt leaked events from other days:\n%s", be.prompts[0])
+		}
+	})
+
+	t.Run("selected day omits usage and pricing while preserving digest accounting", func(t *testing.T) {
+		t.Parallel()
+		u := &agentrun.Usage{Input: 100, Output: 50, CostUSD: 1.0}
+		p := &agentrun.Pricing{
+			Revision: "r1",
+			Models:   []agentrun.Charge{{Model: "claude:opus", Usage: *u, EstimatedUSD: &est}},
+		}
+		d, r, be := setup(t, []events.Event{
+			{Time: start.Add(-time.Second), Bead: "prev-1", Event: events.BeadClosed},
+			{Time: start.Add(time.Hour), Bead: "today-1", Title: "Ship feature", Event: events.RunStarted, Run: "r-1", Detail: "implement-bead new"},
+			{Time: start.Add(2 * time.Hour), Bead: "today-1", Title: "Ship feature", Event: events.RunEnded, Run: "r-1", Detail: "stage:ci after 3m", Model: "claude:opus", Usage: u, Pricing: p},
+			{Time: start.AddDate(0, 0, 1), Bead: "next-1", Event: events.BeadClosed},
+		})
+		dg := d.writeDigest(t.Context(), r, day)
+		if dg == nil {
+			t.Fatal("writeDigest returned nil")
+		}
+		if len(be.prompts) != 1 {
+			t.Fatalf("prompts count = %d, want 1", len(be.prompts))
+		}
+		_, body, ok := strings.Cut(be.prompts[0], "Events (JSON lines):\n")
+		if !ok {
+			t.Fatalf("prompt missing events section:\n%s", be.prompts[0])
+		}
+		lines := strings.Split(body, "\n")
+		if len(lines) != 2 {
+			t.Fatalf("got %d event lines, want 2:\n%s", len(lines), body)
+		}
+		if strings.Contains(body, `"usage"`) || strings.Contains(body, `"pricing"`) {
+			t.Errorf("prompt leaked usage or pricing:\n%s", body)
+		}
+		var first, second events.Event
+		if err := json.Unmarshal([]byte(lines[0]), &first); err != nil {
+			t.Fatalf("unmarshal first event: %v", err)
+		}
+		if err := json.Unmarshal([]byte(lines[1]), &second); err != nil {
+			t.Fatalf("unmarshal second event: %v", err)
+		}
+		if first.Event != events.RunStarted || second.Event != events.RunEnded || first.Bead != "today-1" || second.Bead != "today-1" {
+			t.Errorf("prompt events = (%+v, %+v), want today-1 RunStarted then RunEnded", first, second)
+		}
+		// Pre-existing RunEnded ($1.00) plus post-query refreshed helper run ($0.05).
+		if dg.Spend.USD != 1.05 || dg.Runs != 1 {
+			t.Errorf("digest = spend:$%.2f runs:%d, want spend:$1.05 runs:1", dg.Spend.USD, dg.Runs)
 		}
 	})
 }
