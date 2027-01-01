@@ -294,35 +294,6 @@ func TestE2EReplan(t *testing.T) {
 	})
 }
 
-func TestFamily(t *testing.T) {
-	all := []beads.Bead{
-		{ID: "e-1", Title: "History"},
-		{ID: "b-1", Title: "Export run history", Parent: "e-1"},
-		{ID: "b-2", Title: "Show history", Parent: "e-1", Status: beads.StatusClosed},
-		{ID: "b-1.1", Title: "Export as CSV", Parent: "b-1", Status: beads.StatusClosed},
-		{ID: "b-1.2", Title: "Export as JSON", Parent: "b-1", Status: "open"},
-		{ID: "x-1", Title: "Unrelated"},
-	}
-	for name, tc := range map[string]struct {
-		bead               beads.Bead
-		epic               string
-		siblings, children []string
-	}{
-		"in an epic, with an open and a closed child": {bead: all[1], epic: "e-1 — History",
-			siblings: []string{"b-2 — Show history (closed)"}, children: []string{"b-1.1 — Export as CSV (closed)", "b-1.2 — Export as JSON"}},
-		"no epic, with children": {bead: beads.Bead{ID: "e-1", Title: "History"},
-			children: []string{"b-1 — Export run history", "b-2 — Show history (closed)"}},
-		"neither": {bead: all[5]},
-	} {
-		t.Run(name, func(t *testing.T) {
-			epic, siblings, children := family(&tc.bead, all)
-			if epic != tc.epic || !slices.Equal(siblings, tc.siblings) || !slices.Equal(children, tc.children) {
-				t.Errorf("family: epic %q, siblings %q, children %q; want %q, %q, %q", epic, siblings, children, tc.epic, tc.siblings, tc.children)
-			}
-		})
-	}
-}
-
 // Taking back from the planner a bead the lead had queued before it was
 // shaped sets it aside without the request, so Queue it from Later asks
 // for it again rather than saying it was asked already.

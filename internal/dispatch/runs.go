@@ -35,6 +35,8 @@ type liveRun struct {
 	problem  string         // the problem its result reported, once logged
 	pricing  *agentrun.Pricing
 	usage    agentrun.Usage // what its log shows so far, for the event that ends it
+
+	heartbeatFailed string
 }
 
 // spent is what the run used, nil when its log shows nothing.
@@ -173,9 +175,17 @@ func (d *Dispatcher) hasFreeSlot(r *Repo) bool {
 // laptop slept is renewed (checked against bd 1.3.4).
 func (d *Dispatcher) heartbeat(ctx context.Context, r *Repo) {
 	for _, lr := range d.liveIn(r) {
-		if err := r.BD.Heartbeat(ctx, lr.bead.ID, lr.id); err != nil {
-			// The run may already have released the bead; the reap will tell.
+		err := r.BD.Heartbeat(ctx, lr.bead.ID, lr.id)
+		if ctx.Err() != nil {
+			return
+		}
+		if err == nil {
+			lr.heartbeatFailed = ""
 			continue
+		}
+		if msg := err.Error(); msg != lr.heartbeatFailed {
+			d.logf("%s %s: heartbeat failed for run %s: %s", r.Name, lr.bead.ID, lr.id, pipeline.OneLine(msg, len(msg)))
+			lr.heartbeatFailed = msg
 		}
 	}
 }

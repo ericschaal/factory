@@ -51,6 +51,32 @@ func TestReviews(t *testing.T) {
 	}
 }
 
+func TestReviewCriteria(t *testing.T) {
+	const body = "## Derived acceptance criteria\n- [x] from PR\n\n## Checks\npassed"
+	for name, c := range map[string]struct {
+		bead, body string
+		want       []contract.Criterion
+		derived    bool
+	}{
+		"bead takes precedence": {
+			bead: "- [ ] from bead", body: body,
+			want: []contract.Criterion{{N: 1, Text: "from bead"}},
+		},
+		"only derived criteria": {
+			body: body,
+			want: []contract.Criterion{{N: 1, Text: "from PR"}}, derived: true,
+		},
+		"neither": {body: "## Checks\npassed"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			got, derived := ReviewCriteria(c.bead, c.body)
+			if !reflect.DeepEqual(got, c.want) || derived != c.derived {
+				t.Errorf("ReviewCriteria = (%+v, %t), want (%+v, %t)", got, derived, c.want, c.derived)
+			}
+		})
+	}
+}
+
 func TestReviewCheckNames(t *testing.T) {
 	checks := []ghtype.Check{
 		{Name: "test", WorkflowName: "ci"},

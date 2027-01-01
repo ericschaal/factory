@@ -6,6 +6,8 @@ import (
 	"strings"
 )
 
+const DerivedCriteriaTitle = "Derived acceptance criteria"
+
 // FlakyBody is the open PR's body with its Checks section saying which
 // failed checks fail only the way the base branch's do, from a flaky
 // result; "" when the result names none.
@@ -18,8 +20,7 @@ func (r Implement) FlakyBody(in ImplementInput) string {
 }
 
 // PRBody renders the PR body from a done result: a new run opens the PR with
-// it, and a later run replaces the body with its own. The reviewer reads the
-// "Derived acceptance criteria" section when the bead had none.
+// it, and a later run replaces the body with its own.
 func (r Implement) PRBody(in ImplementInput, filed []string) string {
 	var b strings.Builder
 	fmt.Fprintf(&b, "Bead: %s — %s\n\n%s\n", in.Bead.ID, in.Bead.Title, strings.TrimSpace(r.Summary))
@@ -34,7 +35,7 @@ func (r Implement) PRBody(in ImplementInput, filed []string) string {
 		}
 	}
 	if len(r.Derived) > 0 {
-		b.WriteString("\n## Derived acceptance criteria\n")
+		b.WriteString("\n## " + DerivedCriteriaTitle + "\n")
 		for _, d := range r.Derived {
 			fmt.Fprintf(&b, "- [x] %s — %s\n", oneLine(d.Criterion), oneLine(d.Evidence))
 		}
