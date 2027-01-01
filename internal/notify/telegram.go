@@ -84,7 +84,8 @@ func (t *Telegram) newBot(opts ...bot.Option) (*bot.Bot, error) {
 
 // Send posts a message, with one button per option.
 func (t *Telegram) Send(ctx context.Context, m Message) error {
-	b, err := t.newBot()
+	call := &recordingClient{client: &http.Client{Timeout: pollTimeout + pollClientMargin}}
+	b, err := t.newBot(bot.WithHTTPClient(pollTimeout, call))
 	if err != nil {
 		return err
 	}
@@ -109,7 +110,7 @@ func (t *Telegram) Send(ctx context.Context, m Message) error {
 	}
 	sent, err := b.SendMessage(ctx, p)
 	if err != nil {
-		return t.scrubbed(fmt.Errorf("telegram sendMessage: %w", err))
+		return call.classified(ctx, err, t.scrubbed(fmt.Errorf("telegram sendMessage: %w", err)))
 	}
 	if p.ReplyParameters == nil && m.Thread != "" {
 		if err := t.setThreadRoot(m.Thread, sent.ID); err != nil {

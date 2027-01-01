@@ -1,12 +1,16 @@
 package notify
 
 import (
+	"context"
 	"errors"
 	"fmt"
+	"net/http"
 	"strings"
 	"sync"
 	"time"
 	"unicode/utf8"
+
+	"github.com/go-telegram/bot"
 )
 
 // errRepeatWindow is how long an error repeated by the polling loop stays
@@ -127,3 +131,49 @@ type scrubbedErr struct {
 
 func (e *scrubbedErr) Error() string { return e.msg }
 func (e *scrubbedErr) Unwrap() error { return e.err }
+
+// recordingClient keeps how one call's HTTP exchange ended. The library
+// gives a typed error for a rate limit only: a server error, or a proxy's
+// error page, reaches its caller as text, so the status is read here.
+type recordingClient struct {
+	client bot.HttpClient
+
+	mu        sync.Mutex
+	status    int   // of the last response; 0 for none
+	transport error // why the last request got no response
+}
+
+func (c *recordingClient) Do(req *http.Request) (*http.Response, error) {
+	resp, err := c.client.Do(req)
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.status, c.transport = 0, err
+	if err == nil {
+		c.status = resp.StatusCode
+	}
+	return resp, err
+}
+
+// classified returns shown, the error to report for the call's failure
+// cause, as a RetryableError when the call may work later: the request got
+// no response while ctx was still live, or Telegram answered with a rate
+// limit or a server error. Anything else is a rejection that a retry would
+// meet again.
+func (c *recordingClient) classified(ctx context.Context, cause, shown error) error {
+	c.mu.Lock()
+	status, transport := c.status, c.transport
+	c.mu.Unlock()
+	var limited *bot.TooManyRequestsError
+	switch {
+	case transport != nil:
+		if ctx.Err() != nil {
+			return shown
+		}
+		return &RetryableError{Err: shown}
+	case errors.As(cause, &limited):
+		return &RetryableError{Err: shown, After: time.Duration(limited.RetryAfter) * time.Second}
+	case status == http.StatusTooManyRequests, status >= http.StatusInternalServerError:
+		return &RetryableError{Err: shown}
+	}
+	return shown
+}
