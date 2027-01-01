@@ -67,7 +67,6 @@ type Subagent struct {
 type Run interface {
 	Wait() agentrun.Result // blocks until the run exits
 	Kill()                 // stops the run and everything it started
-	PID() int
 }
 
 // Backend starts runs of one provider.
