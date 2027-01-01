@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"time"
 
+	"github.com/ericschaal/factory/internal/beads/beadtype"
 	"github.com/ericschaal/factory/internal/contract"
 	"github.com/ericschaal/factory/internal/github/ghtype"
 	"github.com/ericschaal/factory/internal/runrec"
@@ -110,4 +111,16 @@ func MergeHeldNotice(err error, failedBefore bool) bool {
 		return failedBefore
 	}
 	return true
+}
+
+// MergeHeldText returns the event detail used to suppress repeat notices,
+// the notice line and the recovery instruction for an observation error.
+func MergeHeldText(repo string, b *beadtype.Bead, err error) (detail, line, fix string) {
+	detail = OneLine(err.Error(), 160)
+	fix = "Fix the cause, or drop it: factory drop " + b.ID
+	if errors.Is(err, ErrStateUnreadable) {
+		fix = StateRecoveryHint(b)
+	}
+	line = fmt.Sprintf("It cannot be observed, so no PR in %s merges until it is fixed: %s", repo, detail)
+	return detail, line, fix
 }
