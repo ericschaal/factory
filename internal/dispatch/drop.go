@@ -21,17 +21,10 @@ func (d *Dispatcher) drop(ctx context.Context, r *Repo, id string) string {
 	if err != nil {
 		return tag + ": " + err.Error()
 	}
-	if step == pipeline.DropClosed {
-		return tooLateToDrop(tag, b)
+	if step != pipeline.DropClosed {
+		d.wake()
 	}
-	d.wake()
-	switch step {
-	case pipeline.DropStopRun:
-		return fmt.Sprintf("%s: drop under way; stopping its run %s.", tag, b.Assignee)
-	case pipeline.DropWaitRun:
-		return fmt.Sprintf("%s: drop under way; it waits for %s to let go of the bead.", tag, b.Assignee)
-	}
-	return tag + ": drop under way."
+	return pipeline.DropRequestReply(tag, step, b)
 }
 
 // Drop is factory drop: the lead's drop from the terminal. It writes the
@@ -53,13 +46,9 @@ func dropReply(ctx context.Context, r *Repo, id, seen string) (msg string, recor
 		return "", false, err
 	}
 	if step == pipeline.DropClosed {
-		return tooLateToDrop(tag, b), false, nil
+		return pipeline.DropClosedReply(tag, b.CloseReason), false, nil
 	}
-	when := "on its next tick"
-	if !Running() {
-		when = "when factory run starts"
-	}
-	return tag + ": drop requested; the dispatcher checks its PR and processes the request " + when + ".", recorded, nil
+	return pipeline.DropTerminalReply(tag, Running()), recorded, nil
 }
 
 // requestDrop reads bead id and, unless it is closed, writes the lead's drop
@@ -120,17 +109,6 @@ func requestDrop(ctx context.Context, r *Repo, id, seen string, live func(*beads
 		recordEvent(r.logf, r, events.Event{Bead: id, Title: b.Title, Event: events.DropRequested, Detail: b.Stage()})
 	}
 	return b, step, recorded, nil
-}
-
-// tooLateToDrop says why closed bead b, tagged tag, cannot be dropped.
-func tooLateToDrop(tag string, b *beads.Bead) string {
-	switch pipeline.ClosedAs(b.CloseReason) {
-	case pipeline.ClosedMerged:
-		return tag + " already merged: too late to drop it."
-	case pipeline.ClosedDropped:
-		return tag + " is already dropped."
-	}
-	return tag + " is already closed: " + pipeline.OneLine(b.CloseReason, 160)
 }
 
 // dropRequested carries out the drop requests on beads in any status but
@@ -245,8 +223,8 @@ func (d *Dispatcher) mergedFirst(ctx context.Context, r *Repo, v pipeline.View) 
 		if err := r.BD.Update(ctx, b.ID, actorDispatcher, beads.Update{Remove: []string{beads.DropRequested}}); err != nil {
 			return err
 		}
-		d.send(ctx, notify.Message{Thread: notify.Tag(r.Name, b.ID),
-			Text: notify.Tag(r.Name, b.ID) + " merged before the drop could close its PR " + v.PR.URL + ", so it was not dropped."})
+		tag := notify.Tag(r.Name, b.ID)
+		d.send(ctx, notify.Message{Thread: tag, Text: pipeline.DropMergedFirstNotice(tag, v.PR.URL)})
 	}
 	d.postMerge(ctx, r, v)
 	return nil
@@ -331,10 +309,9 @@ func (d *Dispatcher) unreadyDependents(ctx context.Context, r *Repo, b *beads.Be
 // error: the drop is tried again each tick and the bead waits meanwhile.
 func (d *Dispatcher) dropFailed(ctx context.Context, r *Repo, b *beads.Bead, err error) {
 	d.logf("%s %s: drop: %v", r.Name, b.ID, err)
-	detail := pipeline.OneLine(err.Error(), 160)
+	detail, line, body := pipeline.DropFailedNotice(err)
 	d.noticeOnce(ctx, r,
 		events.Event{Bead: b.ID, Title: b.Title, Event: events.DropFailed, Detail: detail},
 		notify.Notice{Kind: notify.Failed, Repo: r.Name, Bead: b.ID, Title: b.Title,
-			Line: "Your drop failed: " + detail,
-			Body: []string{"The factory tries it again each tick; until it goes through, the bead waits."}})
+			Line: line, Body: body})
 }
