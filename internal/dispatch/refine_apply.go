@@ -9,7 +9,6 @@ import (
 	"time"
 
 	"github.com/ericschaal/factory/internal/beads"
-	"github.com/ericschaal/factory/internal/beads/beadtype"
 	"github.com/ericschaal/factory/internal/contract"
 	"github.com/ericschaal/factory/internal/events"
 	"github.com/ericschaal/factory/internal/notify"
@@ -65,9 +64,7 @@ func (d *Dispatcher) applyRefine(ctx context.Context, r *Repo, clock func() time
 		}
 	}
 	for _, idea := range out.Ideas {
-		spec := beads.Spec{Source: beadtype.Refine, Title: idea.Title, Type: idea.Type, Description: idea.Description,
-			Priority: pipeline.Level(idea.Urgent == "yes", idea.Type == "bug", idea.Goal, in.Product.GoalIDs(), false), Status: beads.StatusDeferred,
-			Labels: ideaLabels(idea.Rating)}
+		spec := pipeline.IdeaSpec(idea, in.Product.GoalIDs())
 		bid, err := r.BD.File(ctx, pipeline.ActorRefine, spec)
 		if err != nil {
 			rw.err = errors.Join(rw.err, fmt.Errorf("file idea %q: %w", idea.Title, err))
@@ -113,12 +110,6 @@ func roundWrite(id string, u beads.Update) pipeline.RoundWrite {
 		w.Text = &beads.Spec{Title: t.Title, Description: t.Description, Acceptance: t.Acceptance, Design: t.Design}
 	}
 	return w
-}
-
-// ideaLabels are a new idea's rating labels.
-func ideaLabels(rt contract.Rating) []string {
-	add, _ := pipeline.RatingLabels(&beads.Bead{}, rt.Urgent, rt.Goal)
-	return add
 }
 
 // rate applies a rate move: the bead's rating labels alone, on a bead in the
