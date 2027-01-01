@@ -116,11 +116,7 @@ func (d *Dispatcher) prepareReview(ctx context.Context, lr *liveRun, s pipeline.
 		Limit:     d.Timeout,
 		From:      from,
 	}
-	in.Criteria = contract.ParseCriteria(b.AcceptanceCriteria)
-	if len(in.Criteria) == 0 {
-		in.Criteria = contract.ParseCriteria(contract.Section(pr.Body, "Derived acceptance criteria"))
-		in.Derived = len(in.Criteria) > 0
-	}
+	in.Criteria, in.Derived = pipeline.ReviewCriteria(b.AcceptanceCriteria, pr.Body)
 	sinceDiff := ""
 	in.ChangedSince = changed
 	found, err := r.Git.Exists(ctx, rh.LastReviewed)
