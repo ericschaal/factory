@@ -55,8 +55,11 @@ func setPaused(paused bool) error {
 	if err != nil {
 		return err
 	}
-	fmt.Println(dispatch.Pause(config.DefaultControl(), repos, paused))
-	return nil
+	msg, err := dispatch.Pause(config.DefaultControl(), repos, paused)
+	if err == nil {
+		fmt.Println(msg)
+	}
+	return err
 }
 
 type answerCmd struct {

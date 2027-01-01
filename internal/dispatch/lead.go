@@ -63,11 +63,10 @@ func (d *Dispatcher) HandleReply(ctx context.Context, rep notify.Reply) {
 		reply(Status(ctx, d.Global(), d.Control, d.Repos, d.Now()))
 		return
 	case "/pause":
-		reply(Pause(d.Control, d.Repos, true))
+		reply(d.pause(true))
 		return
 	case "/resume":
-		reply(Pause(d.Control, d.Repos, false))
-		d.wake()
+		reply(d.pause(false))
 		return
 	case "/drop":
 		if name, bead, ok := notify.ParseTag(rep.ReplyTo); ok && d.repo(name) != nil {
@@ -159,15 +158,30 @@ func (d *Dispatcher) answer(ctx context.Context, r *Repo, id, text string) strin
 	return msg
 }
 
+func (d *Dispatcher) pause(on bool) string {
+	msg, err := Pause(d.Control, d.Repos, on)
+	if err != nil {
+		op := "resume"
+		if on {
+			op = "pause"
+		}
+		return fmt.Sprintf("Could not %s: %v", op, err)
+	}
+	if !on {
+		d.wake()
+	}
+	return msg
+}
+
 // Pause sets or clears the pause switch. Running agents finish their bead.
-func Pause(ctrl config.ControlFile, repos []*Repo, on bool) string {
+func Pause(ctrl config.ControlFile, repos []*Repo, on bool) (string, error) {
 	if _, err := ctrl.Update(func(c *config.Control) {
 		c.Paused = on
 		if !on {
 			c.Limits = nil // the lead knows the limit was reset
 		}
 	}); err != nil {
-		return err.Error()
+		return "", err
 	}
 	ev, msg := events.FactoryResumed, "Resumed: new runs start again."
 	if on {
@@ -176,5 +190,5 @@ func Pause(ctrl config.ControlFile, repos []*Repo, on bool) string {
 	for _, r := range repos {
 		recordEvent(r.logf, r, events.Event{Event: ev, Detail: "by the lead"})
 	}
-	return msg
+	return msg, nil
 }

@@ -400,7 +400,9 @@ func TestResumeLiftsLimits(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	Pause(ctrl, []*Repo{{Name: "r", Path: repo, Log: events.Open(repo, "r")}}, false)
+	if _, err := Pause(ctrl, []*Repo{{Name: "r", Path: repo, Log: events.Open(repo, "r")}}, false); err != nil {
+		t.Fatal(err)
+	}
 	c, err := ctrl.Load()
 	if err != nil {
 		t.Fatal(err)

@@ -875,6 +875,28 @@ func TestE2EDropRefusedDependentKeepsItBlocked(t *testing.T) {
 	}
 }
 
+type dependentStore struct{ completionStore }
+
+func (s dependentStore) Blocks(context.Context, string) ([]beads.Bead, error) {
+	return []beads.Bead{*s.bead}, nil
+}
+
+func TestUnreadyDependentsGuardMiss(t *testing.T) {
+	dep := &beads.Bead{ID: "dep", Title: "Queued", Status: beads.StatusOpen, Labels: []string{beads.StageImplement}}
+	r := &Repo{
+		BD:  dependentStore{completionStore{bead: dep, updateErr: beads.ErrGuard}},
+		Log: events.Open(t.TempDir(), "demo"),
+	}
+	got, err := new(Dispatcher).unreadyDependents(t.Context(), r, &beads.Bead{ID: "base"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []string{`Left as it is (implement open): dep "Queued"`, "Re-plan or drop them."}
+	if !slices.Equal(got, want) {
+		t.Errorf("got %q, want %q", got, want)
+	}
+}
+
 // A drop takes stage:implement off the beads it blocks that nothing has
 // started, so closing it does not make them ready on work that never landed,
 // and leaves a started one as it is; the drop notice names both.
@@ -1364,7 +1386,9 @@ func TestE2EDropStripsLabelsAndLogsRequest(t *testing.T) {
 		t.Fatal(err)
 	}
 	// Pause the factory so the first tick notices the bead without claiming it.
-	Pause(h.d.Control, h.d.Repos, true)
+	if _, err := Pause(h.d.Control, h.d.Repos, true); err != nil {
+		t.Fatal(err)
+	}
 	h.tick()
 	if got := h.beadEvents(id, events.BeadFiled); len(got) != 1 {
 		t.Fatalf("after first tick: %d bead.filed events (%+v), want 1", len(got), got)
