@@ -26,6 +26,16 @@ func NoticeRetryAt(now time.Time, asked time.Duration) time.Time {
 	return now.Round(0).Add(min(max(asked, NoticeRetrySpacing), NoticeRetryMaxAge))
 }
 
+// NoticeHeldOff reports whether sending is held off at now by a retry time
+// NoticeRetryAt gave. That time is never more than NoticeRetryMaxAge ahead
+// of the clock it was read from, so one further ahead means the clock was
+// set back since: it counts as passed, or nothing would go out until the
+// clock caught up.
+func NoticeHeldOff(retryAt, now time.Time) bool {
+	wait := retryAt.Round(0).Sub(now.Round(0))
+	return wait > 0 && wait <= NoticeRetryMaxAge
+}
+
 // NoticeAge is how long a notice queued at queued has waited at now, by the
 // wall clock: the monotonic clock stops while the host sleeps on some
 // systems, and a notice must not outlive a night's sleep.
@@ -67,7 +77,7 @@ const (
 
 // NoticeAdmission decides what happens to a new notice at now, given the
 // times the waiting ones were queued, whether one more is being sent, and
-// the time before which nothing may be sent (NoticeRetryAt). The expired
+// the retry time that may hold sending off (NoticeHeldOff). The expired
 // ones among the waiting (NoticesExpired) are given up first, so they never
 // cost a fresh notice its place. The new notice waits while any other waits
 // or is being sent, so the lead reads them in order and one refusal holds
@@ -80,7 +90,7 @@ func NoticeAdmission(queued []time.Time, inFlight bool, retryAt, now time.Time) 
 		waiting++
 	}
 	switch {
-	case waiting == 0 && !now.Round(0).Before(retryAt.Round(0)):
+	case waiting == 0 && !NoticeHeldOff(retryAt, now):
 		return expired, NoticeSend
 	case waiting >= NoticeRetryCapacity:
 		return expired, NoticeDrop

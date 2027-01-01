@@ -109,6 +109,8 @@ func TestNoticeAdmission(t *testing.T) {
 		{name: "nothing waits", want: NoticeSend},
 		{name: "nothing waits and the retry time has come", retryAt: now, want: NoticeSend},
 		{name: "nothing waits but sending is held off", retryAt: now.Add(time.Second), want: NoticeHold},
+		{name: "nothing waits and sending is held off to the age limit", retryAt: now.Add(NoticeRetryMaxAge), want: NoticeHold},
+		{name: "nothing waits and the retry time is from before the clock was set back", retryAt: now.Add(24 * time.Hour), want: NoticeSend},
 		{name: "others wait", queued: queue(1, fresh), want: NoticeHold},
 		{name: "one is being sent", inFlight: true, want: NoticeHold},
 		{name: "one place left", queued: queue(NoticeRetryCapacity-1, fresh), want: NoticeHold},
@@ -141,6 +143,31 @@ func TestNoticeAdmission(t *testing.T) {
 			}
 			if ix := NoticesExpired(tt.queued, now); !slices.Equal(ix, tt.wantExpired) {
 				t.Errorf("NoticesExpired = %v, want %v", ix, tt.wantExpired)
+			}
+		})
+	}
+}
+
+func TestNoticeHeldOff(t *testing.T) {
+	now := time.Date(2027, 1, 1, 10, 0, 0, 0, time.UTC)
+	tests := []struct {
+		name    string
+		retryAt time.Time
+		want    bool
+	}{
+		{"no retry time", time.Time{}, false},
+		{"retry time passed", now.Add(-time.Second), false},
+		{"retry time now", now, false},
+		{"retry time just ahead", now.Add(time.Second), true},
+		{"retry time the spacing ahead", NoticeRetryAt(now, 0), true},
+		{"retry time the longest delay ahead", NoticeRetryAt(now, 24*time.Hour), true},
+		{"retry time past the longest delay ahead", now.Add(NoticeRetryMaxAge + time.Second), false},
+		{"retry time a day ahead, before the clock was set back", now.Add(24 * time.Hour), false},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if got := NoticeHeldOff(tt.retryAt, now); got != tt.want {
+				t.Errorf("NoticeHeldOff(now%+v) = %v, want %v", tt.retryAt.Sub(now), got, tt.want)
 			}
 		})
 	}

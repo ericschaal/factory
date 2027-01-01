@@ -28,7 +28,7 @@ type pendingNotices struct {
 	// tick's: its message is off the queue, and what arrives meanwhile
 	// waits, so the send's failure holds off everything behind it.
 	sending bool
-	retryAt time.Time // no send before this, after a failed one
+	retryAt time.Time // holds sending off after a failed one (pipeline.NoticeHeldOff)
 }
 
 type pendingNotice struct {
@@ -132,7 +132,7 @@ func (d *Dispatcher) retryNotices(ctx context.Context) {
 		now := d.Now()
 		p.mu.Lock()
 		expired := p.remove(pipeline.NoticesExpired(p.queuedTimes(), now))
-		due := !p.sending && len(p.queue) > 0 && !now.Before(p.retryAt)
+		due := !p.sending && len(p.queue) > 0 && !pipeline.NoticeHeldOff(p.retryAt, now)
 		var head pendingNotice
 		if due {
 			head, p.queue = p.queue[0], p.queue[1:]

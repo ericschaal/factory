@@ -717,3 +717,46 @@ func TestPendingNoticesRemove(t *testing.T) {
 		})
 	}
 }
+
+// A retry time set while the clock ran fast does not hold sending off once
+// the clock is set back: the waiting message and a fresh one go out on the
+// next tick, and so does a fresh one when nothing waits.
+func TestNoticeSentAfterClockSetBack(t *testing.T) {
+	const fast = 24 * time.Hour
+	t.Run("a message waits", func(t *testing.T) {
+		d, n, clock, out := retryEnv(t)
+		ctx := context.Background()
+		clock.Add(fast)
+		n.failWith(errOutage)
+		d.send(ctx, notify.Message{Text: "waiting"})
+		clock.Add(-fast)
+		n.failWith(nil)
+
+		d.send(ctx, notify.Message{Text: "fresh"})
+		d.Tick(ctx)
+		if got, want := texts(n.messages()), []string{"waiting", "fresh"}; !reflect.DeepEqual(got, want) {
+			t.Errorf("delivered %q, want %q", got, want)
+		}
+		if log := out.String(); strings.Contains(log, "gave up") || strings.Contains(log, "dropped") {
+			t.Errorf("a message was lost:\n%s", log)
+		}
+	})
+	t.Run("nothing waits", func(t *testing.T) {
+		d, n, clock, _ := retryEnv(t)
+		ctx := context.Background()
+		clock.Add(fast)
+		n.failWith(errOutage)
+		d.send(ctx, notify.Message{Text: "old news"})
+		// The waiting message expires, which leaves its retry time with
+		// nothing waiting.
+		clock.Add(pipeline.NoticeRetryMaxAge)
+		d.Tick(ctx)
+		clock.Add(-fast - pipeline.NoticeRetryMaxAge)
+		n.failWith(nil)
+
+		d.send(ctx, notify.Message{Text: "fresh"})
+		if got, want := texts(n.messages()), []string{"fresh"}; !reflect.DeepEqual(got, want) {
+			t.Errorf("delivered %q, want %q at once", got, want)
+		}
+	})
+}
