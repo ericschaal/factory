@@ -263,6 +263,200 @@ esac
 	}
 }
 
+func TestBoardBeadReadOrderAndParentLookupWithFakeBD(t *testing.T) {
+	requireBoardShell(t)
+	dir := t.TempDir()
+	bin := filepath.Join(dir, "bd")
+	script := `#!/bin/sh
+printf '%s\n' "$*" >> "$CALLS"
+call=$1
+case " $* " in *" --parent "*) call=children ;; esac
+case "$call" in
+  list)
+    printf '%s\n' "${OPEN_JSON:-[]}"
+    ;;
+  children)
+    cat <<'JSON'
+[
+  {"id":"b-custom","title":"Custom child","issue_type":"task","status":"in_review","parent":"b-2","priority":2},
+  {"id":"b-z","title":"Closed child","issue_type":"task","status":"closed","parent":"b-2","priority":2},
+  {"id":"b-a","title":"Open child","issue_type":"task","status":"open","parent":"b-2","priority":1}
+]
+JSON
+    ;;
+  show)
+    case "$2" in
+      b-2)
+        echo '[{"id":"b-2","title":"Second","issue_type":"task","status":"closed","parent":"b-epic","priority":1,"created_at":"2026-12-01T09:00:00Z","updated_at":"2026-12-01T09:00:00Z"}]'
+        ;;
+      b-epic)
+        case "$PARENT_MODE" in
+          closed)
+            echo '[{"id":"b-epic","title":"Closed epic","issue_type":"epic","status":"closed","priority":1}]'
+            ;;
+          custom)
+            echo '[{"id":"b-epic","title":"Custom epic","issue_type":"epic","status":"in_review","priority":1}]'
+            ;;
+          missing)
+            echo '{"error":"no issues found matching the provided IDs"}'
+            exit 1
+            ;;
+          error)
+            echo 'database is locked' >&2
+            exit 1
+            ;;
+          *)
+            exit 2
+            ;;
+        esac
+        ;;
+      *) exit 1 ;;
+    esac
+    ;;
+  *) exit 1 ;;
+esac
+`
+	if err := os.WriteFile(bin, []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	board := BoardRepo(&Repo{Name: "app", Path: dir, BD: &beads.Client{Dir: dir, Bin: bin}})
+
+	wantChildren := []pipeline.Ref{
+		{ID: "b-z", Title: "Closed child"},
+		{ID: "b-a", Title: "Open child"},
+	}
+
+	for _, tc := range []struct {
+		name       string
+		seen       *pipeline.BoardBead
+		openJSON   string
+		parentMode string
+		wantCalls  []string
+		wantTitle  string
+		wantErr    bool
+	}{
+		{
+			name: "card path with matching title avoids parent lookup",
+			seen: &pipeline.BoardBead{ID: "b-2", Parent: "b-epic", Epic: "Board epic"},
+			wantCalls: []string{
+				"show b-2 --json",
+				"list --parent b-2 --status all --json --brief -n 0",
+			},
+			wantTitle: "Board epic",
+		},
+		{
+			name:       "card path with mismatched parent falls back to show",
+			seen:       &pipeline.BoardBead{ID: "b-2", Parent: "b-old", Epic: "Old epic"},
+			parentMode: "closed",
+			wantCalls: []string{
+				"show b-2 --json",
+				"list --parent b-2 --status all --json --brief -n 0",
+				"show b-epic --json",
+			},
+			wantTitle: "Closed epic",
+		},
+		{
+			name:     "direct path with open-list parent avoids show",
+			openJSON: `[{"id":"b-epic","title":"Open epic","issue_type":"epic","status":"open","priority":1}]`,
+			wantCalls: []string{
+				"show b-2 --json",
+				"list --json --brief -n 0 --status open,in_progress,blocked,deferred",
+				"list --parent b-2 --status all --json --brief -n 0",
+			},
+			wantTitle: "Open epic",
+		},
+		{
+			name:     "direct path with untitled open-list parent avoids show",
+			openJSON: `[{"id":"b-epic","title":"","issue_type":"epic","status":"open","priority":1}]`,
+			wantCalls: []string{
+				"show b-2 --json",
+				"list --json --brief -n 0 --status open,in_progress,blocked,deferred",
+				"list --parent b-2 --status all --json --brief -n 0",
+			},
+			wantTitle: "",
+		},
+		{
+			name:       "direct path with closed parent uses fallback lookup",
+			parentMode: "closed",
+			wantCalls: []string{
+				"show b-2 --json",
+				"list --json --brief -n 0 --status open,in_progress,blocked,deferred",
+				"list --parent b-2 --status all --json --brief -n 0",
+				"show b-epic --json",
+			},
+			wantTitle: "Closed epic",
+		},
+		{
+			name:       "fallback parent with custom status clears title",
+			seen:       &pipeline.BoardBead{ID: "b-2", Parent: "b-epic", Epic: ""},
+			parentMode: "custom",
+			wantCalls: []string{
+				"show b-2 --json",
+				"list --parent b-2 --status all --json --brief -n 0",
+				"show b-epic --json",
+			},
+			wantTitle: "",
+		},
+		{
+			name:       "missing parent keeps panel usable",
+			parentMode: "missing",
+			wantCalls: []string{
+				"show b-2 --json",
+				"list --json --brief -n 0 --status open,in_progress,blocked,deferred",
+				"list --parent b-2 --status all --json --brief -n 0",
+				"show b-epic --json",
+			},
+			wantTitle: "",
+		},
+		{
+			name:       "other parent lookup error fails read",
+			parentMode: "error",
+			wantCalls: []string{
+				"show b-2 --json",
+				"list --json --brief -n 0 --status open,in_progress,blocked,deferred",
+				"list --parent b-2 --status all --json --brief -n 0",
+				"show b-epic --json",
+			},
+			wantErr: true,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			callsFile := filepath.Join(t.TempDir(), "calls")
+			t.Setenv("CALLS", callsFile)
+			t.Setenv("OPEN_JSON", tc.openJSON)
+			t.Setenv("PARENT_MODE", tc.parentMode)
+
+			d, err := board.Bead(t.Context(), "b-2", tc.seen)
+			raw, readErr := os.ReadFile(callsFile)
+			if readErr != nil {
+				t.Fatal(readErr)
+			}
+			gotCalls := strings.Split(strings.TrimSpace(string(raw)), "\n")
+			if !slices.Equal(gotCalls, tc.wantCalls) {
+				t.Errorf("bd calls = %q, want %q", gotCalls, tc.wantCalls)
+			}
+			if tc.wantErr {
+				if err == nil {
+					t.Fatal("expected parent lookup error, got nil")
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("Bead: %v", err)
+			}
+			if d.Parent == nil || *d.Parent != (pipeline.Ref{ID: "b-epic", Title: tc.wantTitle}) {
+				t.Errorf("parent = %+v, want {ID:b-epic Title:%q}", d.Parent, tc.wantTitle)
+			}
+			if !slices.Equal(d.Children, wantChildren) {
+				t.Errorf("children = %+v, want %+v", d.Children, wantChildren)
+			}
+			if d.Column != pipeline.ColDone {
+				t.Errorf("column = %q, want %q", d.Column, pipeline.ColDone)
+			}
+		})
+	}
+}
+
 func TestE2EBoardDeps(t *testing.T) {
 	h := newHarness(t, 1, false)
 	board := BoardRepo(h.r)
