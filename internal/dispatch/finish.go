@@ -137,38 +137,37 @@ func (d *Dispatcher) unclaim(ctx context.Context, lr *liveRun) error {
 	return lr.repo.BD.Update(ctx, lr.bead.ID, lr.id, u)
 }
 
-// launchFailed handles a process that never started. When LaunchFailure finds it
-// no fault of the run, the claim is freed with no record, so the state
-// (failures, the session to resume) stays as it was and a later tick starts
-// the bead again; a claim bd could not free is left for recover. A failure
-// of the container runtime is recorded, so consecutive runtime failures are
-// counted. Otherwise the run failed: why says what the dispatcher was doing.
+// launchFailed applies pipeline.LaunchFailure to a process that never started:
+// why says what the dispatcher was doing. A claim bd could not free is left
+// for recover.
 func (d *Dispatcher) launchFailed(ctx context.Context, lr *liveRun, s pipeline.State, why string, err error) {
 	r := lr.repo
 	d.logf("%s %s: could not start: %v", r.Name, lr.bead.ID, err)
-	if errors.Is(err, agentrun.ErrCleanup) {
-		return // recovery can proceed when the runner's ownership record is cleared
+	out := pipeline.LaunchFailure(err, lr.start.Model, s.Stopped)
+	if out.Action == pipeline.LaunchKeepClaim {
+		return
 	}
 	defer d.cleanupRun(lr)
-	if pipeline.LaunchFailure(err) != pipeline.Interrupted {
-		d.finishFailed(ctx, lr, s, pipeline.Exit{}, why+": "+err.Error())
-		return
-	}
-	if errors.Is(err, pipeline.ErrInfra) {
-		// The record keeps the stopped run to resume, as no record would.
-		lr.session = ""
-		if s.Stopped != nil {
-			lr.start.Model, lr.session = s.Stopped.Model, s.Stopped.Session
-		}
+	switch out.Action {
+	case pipeline.LaunchInterrupt:
+		lr.start.Model, lr.session = out.Model, out.Session
 		d.finishInterrupted(ctx, lr, s, err, true)
-		return
+	case pipeline.LaunchRelease:
+		d.releaseUnstarted(ctx, lr, err)
+	default:
+		d.finishFailed(ctx, lr, s, pipeline.Exit{}, why+": "+err.Error())
 	}
+}
+
+// releaseUnstarted frees the claim of a run that cause kept from starting.
+func (d *Dispatcher) releaseUnstarted(ctx context.Context, lr *liveRun, cause error) {
+	r := lr.repo
 	if err := d.unclaim(ctx, lr); err != nil && !errors.Is(err, beads.ErrGuard) {
 		d.logf("%s %s: release run %s that did not start, recover retries: %v", r.Name, lr.bead.ID, lr.id, err)
 		return
 	}
 	ev := lr.event()
-	ev.Event, ev.Detail = events.RunEnded, "not started: "+pipeline.OneLine(err.Error(), 160)+"; not counted as a failure"
+	ev.Event, ev.Detail = events.RunEnded, "not started: "+pipeline.OneLine(cause.Error(), 160)+"; not counted as a failure"
 	d.recordBeadEvent(r, ev)
 }
 

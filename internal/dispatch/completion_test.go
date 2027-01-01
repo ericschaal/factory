@@ -3,8 +3,10 @@ package dispatch
 import (
 	"context"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"syscall"
 	"testing"
@@ -275,6 +277,117 @@ func TestInterruptedRunSessionAndLimitPause(t *testing.T) {
 			}
 			if tc.wantPaused && !c.Limits["claude"].Until.Equal(reset) {
 				t.Errorf("claude pause until = %v, want %v", c.Limits["claude"].Until, reset)
+			}
+		})
+	}
+}
+
+type launchStore struct {
+	completionStore
+	updates *[]beads.Update
+}
+
+func (s launchStore) Update(_ context.Context, _, _ string, u beads.Update) error {
+	*s.updates = append(*s.updates, u)
+	return s.updateErr
+}
+
+func TestLaunchFailed(t *testing.T) {
+	t.Parallel()
+	infra := fmt.Errorf("clone step: %w", pipeline.ErrInfra)
+	network := fmt.Errorf("git fetch: %w", pipeline.ErrNetwork)
+	stopped := &pipeline.Stopped{Model: "other:stopped", Session: "s-stopped"}
+	for _, tc := range []struct {
+		name        string
+		err         error
+		updateErr   error
+		stopped     *pipeline.Stopped
+		wantRelease bool // the claim's release was attempted
+		wantCleaned bool
+		wantRecord  runrec.Doc // Mode, Model, Session and Infra
+		wantEvent   string
+		wantDetail  string
+	}{
+		{name: "cleanup failure leaves the claim and workspace", err: errors.Join(infra, agentrun.ErrCleanup), stopped: stopped},
+		{
+			name: "ordinary failure", err: errors.New("setup failed"), stopped: stopped,
+			wantRelease: true, wantCleaned: true,
+			wantRecord: runrec.Doc{Mode: runrec.ModeCrash, Model: "fake:model"},
+			wantEvent:  events.RunRetried, wantDetail: "crash, failure 1 → retry",
+		},
+		{
+			name: "docker down", err: infra,
+			wantRelease: true, wantCleaned: true,
+			wantRecord: runrec.Doc{Mode: runrec.ModeInterrupted, Model: "fake:model", Infra: true},
+			wantEvent:  events.RunEnded, wantDetail: "interrupted: docker could not ready the run",
+		},
+		{
+			name: "docker down after a stopped run", err: infra, stopped: stopped,
+			wantRelease: true, wantCleaned: true,
+			wantRecord: runrec.Doc{Mode: runrec.ModeInterrupted, Model: "other:stopped", Session: "s-stopped", Infra: true},
+			wantEvent:  events.RunEnded, wantDetail: "interrupted: docker could not ready the run",
+		},
+		{
+			name: "network error", err: network, stopped: stopped,
+			wantRelease: true, wantCleaned: true,
+			wantEvent: events.RunEnded, wantDetail: "not started: git fetch",
+		},
+		{
+			name: "cancellation", err: context.Canceled,
+			wantRelease: true, wantCleaned: true,
+			wantEvent: events.RunEnded, wantDetail: "not started: context canceled",
+		},
+		{
+			name: "network error on a claim already lost", err: network, updateErr: beads.ErrGuard,
+			wantRelease: true, wantCleaned: true,
+			wantEvent: events.RunEnded, wantDetail: "not started: git fetch",
+		},
+		{
+			name: "network error on a claim that could not be freed", err: network, updateErr: errors.New("bd is down"),
+			wantRelease: true, wantCleaned: true,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			b := &beads.Bead{ID: "b-1", Status: beads.StatusInProgress, Assignee: "factory-test", Labels: []string{beads.StageImplement}}
+			r := NewRepo(t.TempDir(), nil)
+			var updates []beads.Update
+			r.BD = launchStore{completionStore{bead: b, updateErr: tc.updateErr}, &updates}
+			var record runrec.Doc
+			r.onRecord = func(_ string, doc runrec.Doc) { record = doc }
+			d := New(&config.Global{}, []*Repo{r}, nil, nil, nil)
+			j := &finishStubJob{}
+			lr := &liveRun{id: b.Assignee, repo: r, bead: b, job: j, start: pipeline.Start{Skill: runrec.SkillImplement, Model: "fake:model"}}
+
+			d.launchFailed(t.Context(), lr, pipeline.State{Stopped: tc.stopped}, "could not start", tc.err)
+
+			if (len(updates) == 1) != tc.wantRelease || len(updates) > 1 {
+				t.Fatalf("%d updates %+v, want release %v", len(updates), updates, tc.wantRelease)
+			}
+			for _, u := range updates {
+				if u.Status != beads.StatusOpen || u.Assignee == nil || *u.Assignee != "" || u.IfAssignee == nil || *u.IfAssignee != lr.id {
+					t.Errorf("update %+v, want the claim freed while %s holds it", u, lr.id)
+				}
+			}
+			if j.cleaned != tc.wantCleaned {
+				t.Errorf("cleaned = %v, want %v", j.cleaned, tc.wantCleaned)
+			}
+			got := runrec.Doc{Mode: record.Mode, Model: record.Model, Session: record.Session, Infra: record.Infra}
+			if !reflect.DeepEqual(got, tc.wantRecord) {
+				t.Errorf("record = %+v, want %+v", got, tc.wantRecord)
+			}
+			evs, err := r.Log.Read()
+			if err != nil {
+				t.Fatal(err)
+			}
+			if tc.wantEvent == "" {
+				if len(evs) != 0 {
+					t.Errorf("events = %+v, want none", evs)
+				}
+				return
+			}
+			if len(evs) != 1 || evs[0].Event != tc.wantEvent || !strings.HasPrefix(evs[0].Detail, tc.wantDetail) {
+				t.Errorf("events = %+v, want one %s starting %q", evs, tc.wantEvent, tc.wantDetail)
 			}
 		})
 	}
