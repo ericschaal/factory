@@ -139,19 +139,9 @@ func answered(ctx context.Context, r *Repo, b *beads.Bead, u beads.Update, s pip
 		r.onAnswerWritten(b.ID)
 	}
 	ev := events.Event{Time: at, Bead: b.ID, Title: b.Title, Event: events.Answered, Detail: pipeline.OneLine(text, 120), Text: text}
-	r.leadEvent(ev)
+	recordEvent(r.logf, r, ev)
 	r.leadComment(ctx, b.ID, text)
 	return nil
-}
-
-func (r *Repo) leadEvent(ev events.Event) {
-	if err := r.Log.Add(ev); err != nil {
-		logger := slog.With("repo", r.Name)
-		if ev.Bead != "" {
-			logger = logger.With("bead", ev.Bead)
-		}
-		logger.Warn("write the lead's event", "event", ev.Event, "error", err)
-	}
 }
 
 // leadComment leaves the lead's answer or reason on bead id as a comment, for
