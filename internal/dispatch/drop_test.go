@@ -412,7 +412,8 @@ func TestE2EDropFindsMerged(t *testing.T) {
 
 // A PR that merged before the drop of a bead whose state cannot be read does
 // not close the bead out on a state it never read: the bead stays open with
-// its request, and the lead hears once that its state cannot be read.
+// its request, and the lead hears once that its state cannot be read. The reset
+// that notice gives lets the close-out finish.
 func TestE2EDropFindsMergedStateUnreadable(t *testing.T) {
 	for _, c := range []struct {
 		name  string
@@ -444,6 +445,16 @@ func TestE2EDropFindsMergedStateUnreadable(t *testing.T) {
 			}
 			if strings.Contains(texts, "merged before the drop") || h.dropNotices() != 0 {
 				t.Errorf("notices:\n%s", texts)
+			}
+			reset := []string{"bd", "update", id, "--unset-metadata", beads.MetaKey}
+			if !strings.Contains(texts, strings.Join(reset, " ")) || strings.Contains(texts, "factory drop") {
+				t.Errorf("want the reset and no second drop in the notice:\n%s", texts)
+			}
+
+			run(t, h.repo, reset[0], reset[1:]...)
+			h.tick()
+			if b := h.show(id); b.Status != "closed" || pipeline.ClosedAs(b.CloseReason) != pipeline.ClosedMerged {
+				t.Errorf("after the reset: bead %s, closed %q; want closed as merged\n%s", b.Status, b.CloseReason, h.out.String())
 			}
 		})
 	}

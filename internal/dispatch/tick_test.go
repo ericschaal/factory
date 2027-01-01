@@ -4,6 +4,8 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -486,7 +488,8 @@ func TestE2EUnobservedMergeBeadTellsTheLeadOnce(t *testing.T) {
 		t.Fatalf("%d merge-held notices and %d events after two ticks, want 1 and 1:\n%s", n, ev, h.n.texts())
 	}
 	texts := h.n.texts()
-	for _, want := range []string{"[t] " + id, "unreadable state", "factory drop " + id, "bd update " + id + " --unset-metadata"} {
+	for _, want := range []string{"[t] " + id, "unreadable state", "factory drop " + id, "bd update " + id + " --unset-metadata",
+		"If this bead adopted an existing branch, do not reset it."} {
 		if !strings.Contains(texts, want) {
 			t.Errorf("notices lack %q:\n%s", want, texts)
 		}
@@ -509,6 +512,50 @@ func TestE2EUnobservedMergeBeadTellsTheLeadOnce(t *testing.T) {
 	h.tick()
 	if n, ev := held(), len(h.beadEvents(id, events.MergeHeld)); n != 2 || ev != 2 {
 		t.Errorf("%d merge-held notices and %d events after a new error, want 2 and 2:\n%s", n, ev, h.n.texts())
+	}
+}
+
+// The two notices about a bead that cannot be observed give the recovery advice
+// of its stage when its saved state is the cause, and only then.
+func TestUnobservedBeadNoticeAdvice(t *testing.T) {
+	const adopted = "do not reset it"
+	state := fmt.Errorf("t-1: %w: bad json", pipeline.ErrStateUnreadable)
+	cases := []struct {
+		name   string
+		stage  string
+		notice func(*Dispatcher, context.Context, *Repo, *beads.Bead, error)
+		err    error
+		want   []string
+		absent []string
+	}{
+		{"unreadable at implement", beads.StageImplement, (*Dispatcher).unreadable, state,
+			[]string{"bd update t-1 --unset-metadata", "factory drop t-1"}, []string{adopted, "factory answer"}},
+		{"unreadable at CI", beads.StageCI, (*Dispatcher).unreadable, state,
+			[]string{adopted, "bd update t-1 --unset-metadata", "factory drop t-1"}, []string{"factory answer"}},
+		{"merge held by unreadable state", beads.StageMerge, (*Dispatcher).mergeHeld, state,
+			[]string{adopted, "bd update t-1 --unset-metadata", "factory drop t-1"}, []string{"factory answer", "Fix the cause"}},
+		{"merge held by another error", beads.StageMerge, (*Dispatcher).mergeHeld, errors.New("git merge-base: exit status 128"),
+			[]string{"Fix the cause, or drop it: factory drop t-1"}, []string{adopted, "--unset-metadata", "factory answer"}},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			dir := t.TempDir()
+			r := testRepo(&Repo{Name: "demo", Path: dir, Log: events.Open(dir, "demo")}, nil)
+			n := &fakeNotifier{}
+			d := New(&config.Global{}, []*Repo{r}, nil, n, &bytes.Buffer{})
+			c.notice(d, t.Context(), r, &beads.Bead{ID: "t-1", Title: "Held", Labels: []string{c.stage}}, c.err)
+			texts := n.texts()
+			for _, want := range c.want {
+				if !strings.Contains(texts, want) {
+					t.Errorf("notice lacks %q:\n%s", want, texts)
+				}
+			}
+			for _, absent := range c.absent {
+				if strings.Contains(texts, absent) {
+					t.Errorf("notice has %q:\n%s", absent, texts)
+				}
+			}
+		})
 	}
 }
 

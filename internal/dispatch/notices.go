@@ -197,19 +197,19 @@ func (d *Dispatcher) unreadable(ctx context.Context, r *Repo, b *beads.Bead, err
 		events.Event{Bead: b.ID, Title: b.Title, Event: events.StateUnreadable, Detail: pipeline.OneLine(err.Error(), 160)},
 		notify.Notice{Kind: notify.Failed, Repo: r.Name, Bead: b.ID, Title: b.Title,
 			Line: "Its saved progress cannot be read, so the factory leaves it alone.",
-			Body: []string{fmt.Sprintf("To start it over: bd update %s --unset-metadata %s", b.ID, beads.MetaKey)}})
+			Body: []string{pipeline.StateRecoveryHint(b)}})
 }
 
 // mergeHeld tells the lead, once per distinct error, that a stage:merge bead
 // could not be observed and so holds the repo's merge line
 // (pipeline.MergeLine). It stands in for unreadable on such a bead, so the
-// lead gets one notice, with the way to start the bead over when its state
-// is what cannot be read.
+// lead gets one notice, with the way to recover the bead when its state is
+// what cannot be read.
 func (d *Dispatcher) mergeHeld(ctx context.Context, r *Repo, b *beads.Bead, err error) {
 	detail := pipeline.OneLine(err.Error(), 160)
 	fix := "Fix the cause, or drop it: factory drop " + b.ID
 	if errors.Is(err, pipeline.ErrStateUnreadable) {
-		fix = fmt.Sprintf("To start it over: bd update %s --unset-metadata %s, or drop it: factory drop %s", b.ID, beads.MetaKey, b.ID)
+		fix = pipeline.StateRecoveryHint(b)
 	}
 	d.noticeOnce(ctx, r,
 		events.Event{Bead: b.ID, Title: b.Title, Event: events.MergeHeld, Detail: detail},
