@@ -70,6 +70,57 @@ func TestDropDependent(t *testing.T) {
 	}
 }
 
+func TestDependentNotice(t *testing.T) {
+	queued := bead("q", beadtype.StageImplement)
+	queued.Title = "Queued"
+	earlier := bead("a", "")
+	earlier.Title = "Earlier"
+	held := bead("h", beadtype.StageImplement)
+	held.Title, held.Status, held.Assignee = "Started", "in_progress", "eric"
+	skipped := DependentOutcome{bead("s", ""), DependentSkip}
+
+	cases := []struct {
+		name string
+		in   []DependentOutcome
+		want []string
+	}{
+		{name: "empty"},
+		{name: "all skipped", in: []DependentOutcome{skipped}},
+		{
+			name: "put back now",
+			in:   []DependentOutcome{{queued, DependentUnreadied}},
+			want: []string{`Not ready any more, as it builds on this: q "Queued"`, "Re-plan or drop them."},
+		},
+		{
+			name: "put back on an earlier attempt",
+			in:   []DependentOutcome{{earlier, DependentUnreadied}},
+			want: []string{`Not ready any more, as it builds on this: a "Earlier"`, "Re-plan or drop them."},
+		},
+		{
+			name: "left without a holder after guard miss",
+			in:   []DependentOutcome{{queued, DependentLeave}},
+			want: []string{`Left as it is (implement open): q "Queued"`, "Re-plan or drop them."},
+		},
+		{
+			name: "mixed with holder and skipped",
+			in:   []DependentOutcome{{held, DependentLeave}, skipped, {earlier, DependentUnreadied}, {queued, DependentLeave}},
+			want: []string{
+				`Left as it is (implement in_progress, held by eric): h "Started"`,
+				`Not ready any more, as it builds on this: a "Earlier"`,
+				`Left as it is (implement open): q "Queued"`,
+				"Re-plan or drop them.",
+			},
+		},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			if got := DependentNotice(c.in); !slices.Equal(got, c.want) {
+				t.Errorf("got %q, want %q", got, c.want)
+			}
+		})
+	}
+}
+
 func TestDropPR(t *testing.T) {
 	cases := []struct {
 		name  string
