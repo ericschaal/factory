@@ -57,3 +57,57 @@ func TestAddRepoRejectsNamespaceConflict(t *testing.T) {
 		t.Fatalf("config after rejected registration = %#v, %v", g, err)
 	}
 }
+
+func TestRepoEntry(t *testing.T) {
+	g := &Global{
+		Repos: []RepoEntry{
+			{Path: "/src/app", Test: "make check"},
+			{Path: "/src/cleaned/", Test: "go test ./..."},
+			{Path: "/src/notest"},
+		},
+	}
+	for _, c := range []struct {
+		name string
+		path string
+		want RepoEntry
+		ok   bool
+	}{
+		{
+			name: "exact match",
+			path: "/src/app",
+			want: RepoEntry{Path: "/src/app", Test: "make check"},
+			ok:   true,
+		},
+		{
+			name: "trailing slash on query",
+			path: "/src/app/",
+			want: RepoEntry{Path: "/src/app", Test: "make check"},
+			ok:   true,
+		},
+		{
+			name: "trailing slash on entry",
+			path: "/src/cleaned",
+			want: RepoEntry{Path: "/src/cleaned/", Test: "go test ./..."},
+			ok:   true,
+		},
+		{
+			name: "entry with no test command",
+			path: "/src/notest",
+			want: RepoEntry{Path: "/src/notest"},
+			ok:   true,
+		},
+		{
+			name: "not registered",
+			path: "/src/other",
+			want: RepoEntry{},
+			ok:   false,
+		},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			got, ok := g.RepoEntry(c.path)
+			if ok != c.ok || got != c.want {
+				t.Errorf("RepoEntry(%q) = (%+v, %t), want (%+v, %t)", c.path, got, ok, c.want, c.ok)
+			}
+		})
+	}
+}

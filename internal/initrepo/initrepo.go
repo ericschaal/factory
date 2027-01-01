@@ -65,10 +65,8 @@ func Run(ctx context.Context, dir string, io IO) error {
 		return err
 	}
 	registered := false
-	for _, e := range g.Repos {
-		if filepath.Clean(e.Path) == filepath.Clean(repo) && e.Test != "" {
-			d.Test, registered = e.Test, true
-		}
+	if e, ok := g.RepoEntry(repo); ok && e.Test != "" {
+		d.Test, registered = e.Test, true
 	}
 	if d.Test == "" {
 		d.Test = ask(in, io.Out, "Local test command (the full check an agent runs until green)")
