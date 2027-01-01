@@ -7,8 +7,10 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -737,6 +739,13 @@ func TestNoticeSentAfterClockSetBack(t *testing.T) {
 		if got, want := texts(n.messages()), []string{"waiting", "fresh"}; !reflect.DeepEqual(got, want) {
 			t.Errorf("delivered %q, want %q", got, want)
 		}
+		// The old retry time stays forgotten when the clock comes back
+		// within reach of it.
+		clock.Add(fast - pipeline.NoticeRetryMaxAge/2)
+		d.send(ctx, notify.Message{Text: "later"})
+		if got, want := texts(n.messages()), []string{"waiting", "fresh", "later"}; !reflect.DeepEqual(got, want) {
+			t.Errorf("delivered %q, want %q with the last sent at once", got, want)
+		}
 		if log := out.String(); strings.Contains(log, "gave up") || strings.Contains(log, "dropped") {
 			t.Errorf("a message was lost:\n%s", log)
 		}
@@ -755,8 +764,80 @@ func TestNoticeSentAfterClockSetBack(t *testing.T) {
 		n.failWith(nil)
 
 		d.send(ctx, notify.Message{Text: "fresh"})
-		if got, want := texts(n.messages()), []string{"fresh"}; !reflect.DeepEqual(got, want) {
-			t.Errorf("delivered %q, want %q at once", got, want)
+		clock.Add(fast - pipeline.NoticeRetryMaxAge/2)
+		d.send(ctx, notify.Message{Text: "later"})
+		if got, want := texts(n.messages()), []string{"fresh", "later"}; !reflect.DeepEqual(got, want) {
+			t.Errorf("delivered %q, want %q, each at once", got, want)
 		}
 	})
+}
+
+// A background send that fails, asking for the longest delay, just as a tick
+// starts to drain: the tick must not take the new retry time for one the
+// clock was set back from and send at once. Whichever of the two gets to the
+// queue first, nothing is sent again before the delay ends.
+func TestNoticeRetryDelayHoldsAgainstConcurrentDrain(t *testing.T) {
+	d, n, clock, out := retryEnv(t)
+	ctx := context.Background()
+	var tried []string
+	var failure error = &notify.RetryableError{Err: errors.New("too many requests"), After: pipeline.NoticeRetryMaxAge}
+	n.mu.Lock()
+	n.fail = func(m notify.Message) error {
+		tried = append(tried, m.Text)
+		return failure
+	}
+	n.mu.Unlock()
+	attempts := func() []string {
+		n.mu.Lock()
+		defer n.mu.Unlock()
+		return slices.Clone(tried)
+	}
+
+	// The drain's first clock reading is taken, then the clock moves on and
+	// the background send starts. The reading waits a moment for that send:
+	// it ends only if the drain reads the clock outside the queue's lock.
+	var armed atomic.Bool
+	sent := make(chan struct{})
+	d.SetNow(func() time.Time {
+		now := clock.Now()
+		if armed.CompareAndSwap(true, false) {
+			clock.Add(time.Second)
+			go func() {
+				d.send(ctx, notify.Message{Text: "background"})
+				close(sent)
+			}()
+			select {
+			case <-sent:
+			case <-time.After(200 * time.Millisecond):
+			}
+		}
+		return now
+	})
+	armed.Store(true)
+	d.retryNotices(ctx)
+	<-sent
+	d.Tick(ctx)
+	if got, want := attempts(), []string{"background"}; !reflect.DeepEqual(got, want) {
+		t.Fatalf("tried %q, want %q: the retry waits for the delay asked", got, want)
+	}
+
+	n.mu.Lock()
+	failure = nil
+	n.mu.Unlock()
+	clock.Add(pipeline.NoticeRetryMaxAge - time.Second)
+	d.Tick(ctx)
+	if got := n.messages(); len(got) != 0 {
+		t.Fatalf("delivered %q before the delay the channel asked for passed", texts(got))
+	}
+	// The delay asked is as long as a notice lives, so at its end the
+	// background message is given up and a fresh one goes out.
+	clock.Add(time.Second)
+	d.Tick(ctx)
+	d.send(ctx, notify.Message{Text: "fresh"})
+	if got, want := texts(n.messages()), []string{"fresh"}; !reflect.DeepEqual(got, want) {
+		t.Errorf("delivered %q, want %q", got, want)
+	}
+	if want := "notify: gave up after 1h0m0s: background"; !strings.Contains(out.String(), want) {
+		t.Errorf("log lacks %q:\n%s", want, out)
+	}
 }

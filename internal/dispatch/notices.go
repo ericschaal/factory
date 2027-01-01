@@ -62,6 +62,17 @@ func (p *pendingNotices) remove(indexes []int) []pendingNotice {
 	return removed
 }
 
+// heldOff reports whether a failed send still holds sending off at now
+// (pipeline.NoticeHeldOff), and forgets the retry time once it does not, so
+// a time the clock was set back from cannot hold sending off again later.
+func (p *pendingNotices) heldOff(now time.Time) bool {
+	if !pipeline.NoticeHeldOff(p.retryAt, now) {
+		p.retryAt = time.Time{}
+		return false
+	}
+	return true
+}
+
 // failed puts m, whose reserved send failed for a reason that may pass,
 // back at the head of the queue and holds sending off as retry asks.
 func (p *pendingNotices) failed(m pendingNotice, retry *notify.RetryableError, now time.Time) {
@@ -74,8 +85,12 @@ func (p *pendingNotices) failed(m pendingNotice, retry *notify.RetryableError, n
 // makes m wait for one too.
 func (d *Dispatcher) send(ctx context.Context, m notify.Message) {
 	p := &d.pending
-	now := d.Now()
+	// The clock is read under the lock, here and in retryNotices: a reading
+	// from before another send set the retry time would make that time look
+	// too far ahead to be real.
 	p.mu.Lock()
+	now := d.Now()
+	p.heldOff(now)
 	indexes, admit := pipeline.NoticeAdmission(p.queuedTimes(), p.sending, p.retryAt, now)
 	expired := p.remove(indexes)
 	switch admit {
@@ -129,10 +144,10 @@ func (d *Dispatcher) retryNotices(ctx context.Context) {
 		if ctx.Err() != nil {
 			return
 		}
-		now := d.Now()
 		p.mu.Lock()
+		now := d.Now()
 		expired := p.remove(pipeline.NoticesExpired(p.queuedTimes(), now))
-		due := !p.sending && len(p.queue) > 0 && !pipeline.NoticeHeldOff(p.retryAt, now)
+		due := !p.heldOff(now) && !p.sending && len(p.queue) > 0
 		var head pendingNotice
 		if due {
 			head, p.queue = p.queue[0], p.queue[1:]
