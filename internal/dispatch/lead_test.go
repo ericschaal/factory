@@ -398,7 +398,7 @@ func TestE2EChooseCloseOption(t *testing.T) {
 	}
 
 	// A close choice that finds the bead closed replies as Drop does.
-	msg, err = closeChoice(h.ctx, h.r, id, "Close the bead; nothing to build")
+	msg, err = closeChoice(h.ctx, h.r, id, "", "Close the bead; nothing to build")
 	if err != nil {
 		t.Fatal(err)
 	}
