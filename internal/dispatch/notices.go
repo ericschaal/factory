@@ -3,7 +3,6 @@ package dispatch
 import (
 	"context"
 	"errors"
-	"fmt"
 	"slices"
 	"strings"
 	"sync"
@@ -206,15 +205,11 @@ func (d *Dispatcher) unreadable(ctx context.Context, r *Repo, b *beads.Bead, err
 // lead gets one notice, with the way to recover the bead when its state is
 // what cannot be read.
 func (d *Dispatcher) mergeHeld(ctx context.Context, r *Repo, b *beads.Bead, err error) {
-	detail := pipeline.OneLine(err.Error(), 160)
-	fix := "Fix the cause, or drop it: factory drop " + b.ID
-	if errors.Is(err, pipeline.ErrStateUnreadable) {
-		fix = pipeline.StateRecoveryHint(b)
-	}
+	detail, line, fix := pipeline.MergeHeldText(r.Name, b, err)
 	d.noticeOnce(ctx, r,
 		events.Event{Bead: b.ID, Title: b.Title, Event: events.MergeHeld, Detail: detail},
 		notify.Notice{Kind: notify.Failed, Repo: r.Name, Bead: b.ID, Title: b.Title,
-			Line: fmt.Sprintf("It cannot be observed, so no PR in %s merges until it is fixed: %s", r.Name, detail),
+			Line: line,
 			Body: []string{fix}})
 }
 
