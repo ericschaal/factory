@@ -204,7 +204,7 @@ func (d *Dispatcher) dropBead(ctx context.Context, r *Repo, v pipeline.View, sta
 	}
 	if _, ok := pipeline.DropPR(v.PR, why).(pipeline.PostMerge); ok {
 		if stateErr != nil {
-			d.unreadable(ctx, r, b, stateErr)
+			d.dropHeld(ctx, r, b, stateErr)
 			return false, nil, nil
 		}
 		return false, nil, d.mergedFirst(ctx, r, v)

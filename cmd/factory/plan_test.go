@@ -589,7 +589,9 @@ func TestPlanRefusesLimitedModelBeforeClone(t *testing.T) {
 	cfg := &config.Repo{Models: config.Models{Plan: config.ModelList{"claude:a", "claude:b"}}}
 	r := dispatch.NewRepo(t.TempDir(), cfg)
 	control := noControl(t)
-	if err := control.Save(&config.Control{Limits: map[string]config.Limit{"claude:weekly": {Model: "claude:a", Until: time.Now().Add(time.Hour)}}}); err != nil {
+	if _, err := control.Update(func(c *config.Control) {
+		*c = config.Control{Limits: map[string]config.Limit{"claude:weekly": {Model: "claude:a", Until: time.Now().Add(time.Hour)}}}
+	}); err != nil {
 		t.Fatal(err)
 	}
 	err := (planCmd{}).planSession(t.Context(), r, config.Containers{}, agent.Backends(), control, "", true, func(context.Context) error {
