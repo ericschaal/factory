@@ -25,7 +25,7 @@ func setAside(ctx context.Context, r *Repo, b *beads.Bead, s pipeline.State, why
 		return "", err
 	}
 	r.leadComment(ctx, b.ID, why)
-	r.leadEvent(events.Event{Bead: b.ID, Title: b.Title, Event: events.BeadParked, Detail: pipeline.OneLine(why, 120)})
+	recordEvent(r.logf, r, events.Event{Bead: b.ID, Title: b.Title, Event: events.BeadParked, Detail: pipeline.OneLine(why, 120)})
 	return b.ID + " is set for later: nothing works on it until you queue it or send it to the planner.", nil
 }
 
@@ -58,18 +58,11 @@ func migrateLater(ctx context.Context, r *Repo) (int, error) {
 // "" skips that check, for factory later): it waits in Later until they
 // queue it or send it to the planner.
 func Later(ctx context.Context, r *Repo, id, seen string) (string, error) {
-	unlock, err := r.lockBacklog(ctx) // from the read through the guarded write
+	b, unlock, err := r.lockSeen(ctx, id, seen, emptySeenSkips, "nothing was done, look again")
 	if err != nil {
 		return "", err
 	}
-	defer unlock()
-	b, err := r.BD.Show(ctx, id)
-	if err != nil {
-		return "", err
-	}
-	if seen != "" && pipeline.Hash(b) != seen {
-		return "", fmt.Errorf("%s: %w; nothing was done, look again", id, pipeline.ErrStale)
-	}
+	defer unlock() // through the guarded write
 	if err := pipeline.Replannable(b); err != nil {
 		return "", fmt.Errorf("%s: %w", id, err)
 	}

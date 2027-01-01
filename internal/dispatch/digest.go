@@ -57,10 +57,10 @@ func (d *Dispatcher) maybeDigest(ctx context.Context) {
 			wg.Go(func() { got[i] = d.writeDigest(ctx, r, now.Local()) })
 		}
 		wg.Wait()
-		var ds []repoDigest
+		var ds []pipeline.RepoDigest
 		for i, r := range due {
 			if got[i] != nil {
-				ds = append(ds, repoDigest{r.Name, *got[i]})
+				ds = append(ds, pipeline.RepoDigest{Repo: r.Name, Digest: *got[i]})
 			}
 		}
 		if len(ds) > 0 {
@@ -84,7 +84,8 @@ Events (JSON lines):
 %s`
 
 // digestBeads reads every open bead's current state, for the digest's
-// waiting and stuck lists. A bead whose records cannot be read is skipped.
+// waiting and stuck lists. A bead whose state cannot be read is kept with
+// StateErr set and no PR lookup.
 func (d *Dispatcher) digestBeads(ctx context.Context, r *Repo, now time.Time) ([]pipeline.DigestBead, error) {
 	bs, err := r.BD.List(ctx, "", "")
 	if err != nil {
@@ -95,12 +96,15 @@ func (d *Dispatcher) digestBeads(ctx context.Context, r *Repo, now time.Time) ([
 		if b.Status == beads.StatusClosed {
 			continue
 		}
+		db := pipeline.DigestBead{Bead: b, Required: r.RequiredChecks()}
 		s, err := r.state(ctx, &b)
 		if err != nil {
 			d.logf("%s digest: %s: %v", r.Name, b.ID, err)
+			db.StateErr = err.Error()
+			out = append(out, db)
 			continue
 		}
-		db := pipeline.DigestBead{Bead: b, State: s, Required: r.RequiredChecks()}
+		db.State = s
 		if b.Stage() == beads.StageCI && pipeline.DigestStuck(b, s, now) {
 			if db.PR, err = r.findPR(ctx, &b, db.State.PR); err != nil {
 				d.logf("%s digest: %s: PR: %v", r.Name, b.ID, err)
@@ -190,52 +194,6 @@ func publishDigest(path, text string) error {
 	return os.Rename(tmp, path)
 }
 
-// digestListed is how many waiting or stuck beads the digest notice names.
-const digestListed = 3
-
-type repoDigest struct {
-	repo string
-	pipeline.Digest
-}
-
-// digestNotice is the day in a few lines: a count line per repo, then the
-// first few beads that wait on the lead or are stuck. The full digests stay
-// in their files.
-func digestNotice(ds []repoDigest, now time.Time) notify.Notice {
-	n := notify.Notice{Kind: notify.Digest}
-	var items []string
-	for _, d := range ds {
-		line := fmt.Sprintf("%s: %d closed", d.repo, d.Closed)
-		if usd := d.Spend.USD; usd > 0 {
-			line += fmt.Sprintf(", $%.2f in tokens", usd)
-			if d.Usage.Estimated > 0 {
-				line += fmt.Sprintf(" ($%.2f estimated)", d.Usage.Estimated)
-			}
-			if d.Usage.Unknown > 0 {
-				line += ", partial"
-			}
-		}
-		if d.BeadsErr != "" {
-			n.Body = append(n.Body, line+", could not read beads")
-			continue
-		}
-		if w := len(d.Waiting); w > 0 {
-			line += fmt.Sprintf(", %d waiting on you", w)
-		}
-		if s := len(d.Stuck); s > 0 {
-			line += fmt.Sprintf(", %d stuck", s)
-		}
-		n.Body = append(n.Body, line)
-		for _, w := range d.Waiting {
-			items = append(items, fmt.Sprintf("Waiting on you %s: %s (%s)", pipeline.Age(now.Sub(w.Since)), w.Title, w.ID))
-		}
-		for _, s := range d.Stuck {
-			items = append(items, fmt.Sprintf("Stuck %s: %s (%s)", pipeline.Age(now.Sub(s.Since)), s.Title, s.ID))
-		}
-	}
-	if more := len(items) - digestListed; more > 0 {
-		items = append(items[:digestListed], fmt.Sprintf("and %d more", more))
-	}
-	n.Body = append(n.Body, items...)
-	return n
+func digestNotice(ds []pipeline.RepoDigest, now time.Time) notify.Notice {
+	return notify.Notice{Kind: notify.Digest, Body: pipeline.DigestNotice(ds, now)}
 }

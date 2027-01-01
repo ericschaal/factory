@@ -362,6 +362,7 @@ func TestE2EAuditStartWriteFailure(t *testing.T) {
 			key := controlKey(h.r)
 			ctrl, err := h.d.Control.Update(func(c *config.Control) {
 				c.Audit = []string{"/elsewhere", key}
+				c.Refine = []string{"/elsewhere", key}
 			})
 			if err != nil {
 				t.Fatal(err)
@@ -423,6 +424,9 @@ func TestE2EAuditStartWriteFailure(t *testing.T) {
 			}
 			if !slices.Equal(ctrl.Audit, want) {
 				t.Fatalf("requests = %v, want %v", ctrl.Audit, want)
+			}
+			if want := []string{"/elsewhere", key}; !slices.Equal(ctrl.Refine, want) {
+				t.Errorf("refinement requests = %v, want %v", ctrl.Refine, want)
 			}
 			if tc.failRestore {
 				return

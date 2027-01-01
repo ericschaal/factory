@@ -44,7 +44,7 @@ func (d *Dispatcher) reload() {
 		if err != nil {
 			break
 		}
-		if !registered(g, r.Path) {
+		if _, ok := g.RepoEntry(r.Path); !ok {
 			continue // removed: it keeps its config until the restart
 		}
 		cfgs[i], err = g.Repo(r.Path)
@@ -68,11 +68,6 @@ func (d *Dispatcher) reload() {
 			d.logf("config: %s is new; restart the factory to work on it", e.Path)
 		}
 	}
-}
-
-// registered reports whether g registers the repo at path.
-func registered(g *config.Global, path string) bool {
-	return slices.ContainsFunc(g.Repos, func(e config.RepoEntry) bool { return filepath.Clean(e.Path) == filepath.Clean(path) })
 }
 
 func (d *Dispatcher) reloadFailed(msg string) {

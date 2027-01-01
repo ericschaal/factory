@@ -226,6 +226,37 @@ func TestPlanSend(t *testing.T) {
 	}
 }
 
+func TestFamily(t *testing.T) {
+	all := []beadtype.Bead{
+		{ID: "e-1", Title: "History"},
+		{ID: "b-1", Title: "Export run history", Parent: "e-1"},
+		{ID: "b-2", Title: "Show history", Parent: "e-1", Status: beadtype.StatusClosed},
+		{ID: "b-1.1", Title: "Export as CSV", Parent: "b-1", Status: beadtype.StatusClosed},
+		{ID: "b-1.2", Title: "Export as JSON", Parent: "b-1", Status: "open"},
+		{ID: "x-1", Title: "Unrelated"},
+	}
+	for name, tc := range map[string]struct {
+		bead               beadtype.Bead
+		epic               string
+		siblings, children []string
+	}{
+		"in an epic, with an open and a closed child": {bead: all[1], epic: "e-1 — History",
+			siblings: []string{"b-2 — Show history (closed)"}, children: []string{"b-1.1 — Export as CSV (closed)", "b-1.2 — Export as JSON"}},
+		"no epic, with children": {bead: beadtype.Bead{ID: "e-1", Title: "History"},
+			children: []string{"b-1 — Export run history", "b-2 — Show history (closed)"}},
+		"with several siblings": {bead: beadtype.Bead{ID: "b-3", Title: "Prune history", Parent: "e-1"}, epic: "e-1 — History",
+			siblings: []string{"b-1 — Export run history", "b-2 — Show history (closed)"}},
+		"neither": {bead: all[5]},
+	} {
+		t.Run(name, func(t *testing.T) {
+			epic, siblings, children := Family(&tc.bead, all)
+			if epic != tc.epic || !slices.Equal(siblings, tc.siblings) || !slices.Equal(children, tc.children) {
+				t.Errorf("Family: epic %q, siblings %q, children %q; want %q, %q, %q", epic, siblings, children, tc.epic, tc.siblings, tc.children)
+			}
+		})
+	}
+}
+
 func TestPlannerSince(t *testing.T) {
 	at := time.Date(2026, 12, 7, 9, 0, 0, 0, time.UTC)
 	asked := Entry{Time: at, What: events.ReplanAsked}

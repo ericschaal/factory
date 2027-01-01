@@ -131,7 +131,7 @@ func TestWriteDigestBeadsError(t *testing.T) {
 			t.Errorf("digest file lacks %q:\n%s", want, body)
 		}
 	}
-	notice := digestNotice([]repoDigest{{r.Name, *dg}}, now).Message().Text
+	notice := digestNotice([]pipeline.RepoDigest{{Repo: r.Name, Digest: *dg}}, now).Message().Text
 	if !strings.Contains(notice, "demo: 1 closed, $0.05 in tokens, could not read beads") || strings.Contains(notice, "Retro") {
 		t.Errorf("digest notice:\n%s", notice)
 	}
@@ -426,6 +426,166 @@ func TestDigestRetryAfterPartialWrite(t *testing.T) {
 type emptyDigestStore struct{ beadStore }
 
 func (emptyDigestStore) List(context.Context, string, string) ([]beads.Bead, error) { return nil, nil }
+
+type listDigestStore struct {
+	beadStore
+	beads []beads.Bead
+}
+
+func (s listDigestStore) List(context.Context, string, string) ([]beads.Bead, error) {
+	return slices.Clone(s.beads), nil
+}
+
+func TestDigestBeadsUnreadableState(t *testing.T) {
+	t.Parallel()
+	now := time.Date(2026, 12, 5, 12, 0, 0, 0, time.UTC)
+	validState, err := json.Marshal(pipeline.State{
+		V:       pipeline.StateVersion,
+		PR:      "https://github.com/o/r/pull/42",
+		Updated: now.Add(-30 * time.Hour),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	badMeta := map[string]json.RawMessage{beadtype.MetaKey: json.RawMessage(`{"v":99}`)}
+	malformedMeta := map[string]json.RawMessage{beadtype.MetaKey: json.RawMessage(`"garbled"`)}
+
+	listed := []beads.Bead{
+		{
+			ID:        "nh-bad",
+			Title:     "Choose rollout",
+			Status:    beads.StatusBlocked,
+			Labels:    []string{beadtype.StageReview, beadtype.NeedsHuman, beadtype.TierAdvanced},
+			CreatedAt: now.Add(-40 * time.Hour),
+			Metadata:  badMeta,
+		},
+		{
+			ID:        "ci-bad",
+			Title:     "Stuck CI unreadable",
+			Status:    beads.StatusOpen,
+			Labels:    []string{beadtype.StageCI, beadtype.TierAdvanced},
+			CreatedAt: now.Add(-30 * time.Hour),
+			Metadata:  malformedMeta,
+		},
+		{
+			ID:        "ci-good",
+			Title:     "Stuck CI readable",
+			Status:    beads.StatusOpen,
+			Labels:    []string{beadtype.StageCI},
+			CreatedAt: now.Add(-50 * time.Hour),
+			Metadata:  map[string]json.RawMessage{beadtype.MetaKey: validState},
+		},
+		{
+			ID:        "closed-bad",
+			Title:     "Closed unreadable",
+			Status:    beads.StatusClosed,
+			Labels:    []string{beadtype.StageCI},
+			CreatedAt: now.Add(-50 * time.Hour),
+			Metadata:  badMeta,
+		},
+	}
+
+	gh := &digestPRGitHub{
+		prs: map[string]*github.PR{
+			"https://github.com/o/r/pull/42": {Number: 42, URL: "https://github.com/o/r/pull/42"},
+		},
+	}
+	dir := t.TempDir()
+	r := testRepo(&Repo{
+		Name: "demo",
+		Path: dir,
+		BD:   listDigestStore{beads: listed},
+		GH:   gh,
+		Log:  events.Open(dir, "demo"),
+	}, defaultRepo())
+	var out bytes.Buffer
+	d := New(&config.Global{}, []*Repo{r}, nil, nil, &out)
+
+	got, err := d.digestBeads(context.Background(), r, now)
+	if err != nil {
+		t.Fatalf("digestBeads: %v", err)
+	}
+	if len(got) != 3 {
+		t.Fatalf("len(got) = %d, want 3 (closed bead skipped): %+v", len(got), got)
+	}
+	if want := []string{"https://github.com/o/r/pull/42"}; !slices.Equal(gh.prCalls, want) {
+		t.Errorf("GH.PR calls = %v, want %v", gh.prCalls, want)
+	}
+	if len(gh.findPRs) != 0 {
+		t.Errorf("GH.FindPR calls = %v, want none (unreadable stage:ci must skip PR lookup)", gh.findPRs)
+	}
+
+	byID := map[string]pipeline.DigestBead{}
+	for _, db := range got {
+		byID[db.Bead.ID] = db
+	}
+
+	for _, tc := range []struct {
+		id          string
+		wantTitle   string
+		wantLabels  []string
+		wantErrPart string
+		wantPR      int
+	}{
+		{
+			id:          "nh-bad",
+			wantTitle:   "Choose rollout",
+			wantLabels:  []string{beadtype.StageReview, beadtype.NeedsHuman, beadtype.TierAdvanced},
+			wantErrPart: "unreadable state",
+		},
+		{
+			id:          "ci-bad",
+			wantTitle:   "Stuck CI unreadable",
+			wantLabels:  []string{beadtype.StageCI, beadtype.TierAdvanced},
+			wantErrPart: "unreadable state",
+		},
+		{
+			id:         "ci-good",
+			wantTitle:  "Stuck CI readable",
+			wantLabels: []string{beadtype.StageCI},
+			wantPR:     42,
+		},
+	} {
+		t.Run(tc.id, func(t *testing.T) {
+			db, ok := byID[tc.id]
+			if !ok {
+				t.Fatalf("missing bead %s", tc.id)
+			}
+			if db.Bead.ID != tc.id || db.Bead.Title != tc.wantTitle || !slices.Equal(db.Bead.Labels, tc.wantLabels) {
+				t.Errorf("bead metadata = (%q, %q, %v), want (%q, %q, %v)",
+					db.Bead.ID, db.Bead.Title, db.Bead.Labels, tc.id, tc.wantTitle, tc.wantLabels)
+			}
+			if tc.wantErrPart == "" {
+				if db.StateErr != "" {
+					t.Errorf("StateErr = %q, want empty", db.StateErr)
+				}
+			} else {
+				if !strings.Contains(db.StateErr, tc.wantErrPart) {
+					t.Errorf("StateErr = %q, want substring %q", db.StateErr, tc.wantErrPart)
+				}
+				if !db.State.Updated.IsZero() || db.State.PR != "" {
+					t.Errorf("State = %+v, want zero state on read failure", db.State)
+				}
+			}
+			gotPR := 0
+			if db.PR != nil {
+				gotPR = db.PR.Number
+			}
+			if gotPR != tc.wantPR {
+				t.Errorf("PR = %d, want %d", gotPR, tc.wantPR)
+			}
+			if db.PRErr != "" {
+				t.Errorf("PRErr = %q, want empty", db.PRErr)
+			}
+		})
+	}
+	if _, closedIncluded := byID["closed-bad"]; closedIncluded {
+		t.Errorf("closed unreadable bead was included")
+	}
+	if !strings.Contains(out.String(), "nh-bad") || !strings.Contains(out.String(), "ci-bad") {
+		t.Errorf("log missing unreadable bead diagnostics:\n%s", out.String())
+	}
+}
 
 type blockingDigestBackend struct {
 	digestAskBackend

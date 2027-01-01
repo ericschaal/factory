@@ -702,7 +702,19 @@ func TestFileDiscoveredReportOrderAndReuse(t *testing.T) {
 		store := &discoveredBeadStore{
 			beads: []beads.Bead{
 				{ID: "demo-1", Title: "Source bead", Status: beads.StatusOpen},
-				{ID: "demo-closed", Title: "Existing Closed", Status: beads.StatusClosed},
+				{
+					ID:           "demo-closed-linked",
+					Title:        "Closed Linked",
+					Status:       beads.StatusClosed,
+					Dependencies: []beads.Dep{{Type: "discovered-from", DependsOn: "demo-1"}},
+				},
+				{ID: "demo-closed-unrelated", Title: "Closed Unrelated", Status: beads.StatusClosed},
+				{
+					ID:           "demo-open-other",
+					Title:        "Open Other Source",
+					Status:       beads.StatusOpen,
+					Dependencies: []beads.Dep{{Type: "discovered-from", DependsOn: "demo-other"}},
+				},
 				{ID: "demo-clash-1", Title: "Colliding Repo", Status: beads.StatusOpen},
 				{ID: "demo-clash-2", Title: "colliding repo", Status: beads.StatusClosed},
 				{ID: "demo-known-repo", Title: "Known Over Repo", Status: beads.StatusOpen},
@@ -725,10 +737,12 @@ func TestFileDiscoveredReportOrderAndReuse(t *testing.T) {
 				Criteria:    []string{"First criterion", "Second criterion"},
 				Design:      "Fix in internal/dispatch",
 			},
-			{Title: "existing closed", Type: "task", Priority: 2, Description: "reused from closed repo bead"},
+			{Title: "closed linked", Type: "task", Priority: 2, Description: "reused from closed bead linked to source"},
+			{Title: "closed unrelated", Type: "bug", Priority: 1, Description: "unrelated closed bead is ignored"},
+			{Title: "open other source", Type: "task", Priority: 2, Description: "reused from open bead of another source"},
 			{Title: "KNOWN OVER REPO", Type: "task", Priority: 2, Description: "earlier round wins over repo"},
 			{Title: "first new", Type: "bug", Priority: 1, Description: "duplicate reported in different case"},
-			{Title: "COLLIDING REPO", Type: "chore", Priority: 3, Description: "reuses last colliding repo bead"},
+			{Title: "COLLIDING REPO", Type: "chore", Priority: 3, Description: "reuses open bead over unrelated closed"},
 			{Title: "Second New", Type: "task", Priority: 2, Description: "Second newly filed bead"},
 			{Title: "Earlier Bead", Type: "chore", Priority: 3, Description: "reuses earlier round after rename"},
 		}
@@ -742,11 +756,13 @@ func TestFileDiscoveredReportOrderAndReuse(t *testing.T) {
 		}
 		wantIDs := []string{
 			"demo-new-1",
-			"demo-closed",
+			"demo-closed-linked",
+			"demo-new-2",
+			"demo-open-other",
 			"demo-known-wins",
 			"demo-new-1",
-			"demo-clash-2",
-			"demo-new-2",
+			"demo-clash-1",
+			"demo-new-3",
 			"demo-earlier",
 		}
 		if !slices.Equal(ids, wantIDs) {
@@ -754,13 +770,14 @@ func TestFileDiscoveredReportOrderAndReuse(t *testing.T) {
 		}
 		wantFiled := []runrec.Filed{
 			{Title: "First New", ID: "demo-new-1"},
-			{Title: "Second New", ID: "demo-new-2"},
+			{Title: "closed unrelated", ID: "demo-new-2"},
+			{Title: "Second New", ID: "demo-new-3"},
 		}
 		if !slices.Equal(filed, wantFiled) {
 			t.Errorf("filed = %+v, want %+v", filed, wantFiled)
 		}
-		if len(store.filed) != 2 {
-			t.Fatalf("File called %d times, want 2: %+v", len(store.filed), store.filed)
+		if len(store.filed) != 3 {
+			t.Fatalf("File called %d times, want 3: %+v", len(store.filed), store.filed)
 		}
 		first := store.filed[0]
 		if first.Source != beadtype.FollowUp || first.Title != "First New" || first.Type != "bug" ||
@@ -774,9 +791,10 @@ func TestFileDiscoveredReportOrderAndReuse(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if len(evs) != 2 || evs[0].Bead != "demo-new-1" || evs[0].Event != events.BeadFiled ||
-			evs[1].Bead != "demo-new-2" || evs[1].Event != events.BeadFiled {
-			t.Errorf("events = %+v, want only two bead.filed events for newly filed beads", evs)
+		if len(evs) != 3 || evs[0].Bead != "demo-new-1" || evs[0].Event != events.BeadFiled ||
+			evs[1].Bead != "demo-new-2" || evs[1].Event != events.BeadFiled ||
+			evs[2].Bead != "demo-new-3" || evs[2].Event != events.BeadFiled {
+			t.Errorf("events = %+v, want three bead.filed events for newly filed beads", evs)
 		}
 	})
 
@@ -805,6 +823,62 @@ func TestFileDiscoveredReportOrderAndReuse(t *testing.T) {
 		}
 		if len(evs) != 1 || evs[0].Bead != "demo-new-1" {
 			t.Errorf("events = %+v, want only first bead event", evs)
+		}
+	})
+
+	t.Run("unrelated closed bead does not suppress filing recurring bug", func(t *testing.T) {
+		t.Parallel()
+		store := &discoveredBeadStore{
+			beads: []beads.Bead{
+				{ID: "demo-1", Title: "Source bead", Status: beads.StatusOpen},
+				{ID: "demo-old", Title: "Recurring crash", Status: beads.StatusClosed},
+			},
+		}
+		path := t.TempDir()
+		r := &Repo{Name: "demo", Path: path, BD: store, Log: events.Open(path, "demo")}
+		d := &Dispatcher{Out: io.Discard}
+		specs := []contract.BeadSpec{
+			{
+				Title:       "Recurring crash",
+				Type:        "bug",
+				Priority:    1,
+				Description: "Crashes again on empty input.",
+				Criteria:    []string{"Handle empty input without panic"},
+				Design:      "Guard empty slice before indexing.",
+			},
+			{
+				Title:       "recurring crash",
+				Type:        "bug",
+				Priority:    1,
+				Description: "Duplicate report in the same run.",
+			},
+		}
+
+		ids, filed, err := d.fileDiscovered(t.Context(), r, "demo-1", specs, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		wantIDs := []string{"demo-new-1", "demo-new-1"}
+		if !slices.Equal(ids, wantIDs) {
+			t.Errorf("ids = %v, want %v", ids, wantIDs)
+		}
+		wantFiled := []runrec.Filed{{Title: "Recurring crash", ID: "demo-new-1"}}
+		if !slices.Equal(filed, wantFiled) {
+			t.Errorf("filed = %+v, want %+v", filed, wantFiled)
+		}
+		if len(store.filed) != 1 {
+			t.Fatalf("File called %d times, want 1: %+v", len(store.filed), store.filed)
+		}
+		if !slices.Equal(store.filed[0].Deps, []string{beadtype.DiscoveredFrom("demo-1")}) {
+			t.Errorf("filed Deps = %q, want [%q]", store.filed[0].Deps, beadtype.DiscoveredFrom("demo-1"))
+		}
+		evs, err := r.Log.Read()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(evs) != 1 || evs[0].Bead != "demo-new-1" || evs[0].Event != events.BeadFiled ||
+			evs[0].Title != "Recurring crash" || evs[0].Detail != "discovered in demo-1" {
+			t.Errorf("events = %+v, want one bead.filed event for demo-new-1", evs)
 		}
 	})
 
