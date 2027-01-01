@@ -89,6 +89,41 @@ func RestartFor(v View) RestartChecks {
 	return RestartChecks{Head: v.PR.HeadRefOid, Method: m}
 }
 
+// RestartDetail is the event detail of a restart that worked.
+func RestartDetail(a RestartChecks) string {
+	if a.Method == RestartEmptyCommit {
+		return "empty commit at " + a.Head
+	}
+	return "update at " + a.Head
+}
+
+// RestartHandoff is the record handoff of a restart that worked.
+func RestartHandoff(a RestartChecks, base string) string {
+	did := "merged " + base + " into the branch"
+	if a.Method == RestartEmptyCommit {
+		did = "added an empty commit"
+	}
+	return "no check running at " + a.Head + "; " + did + " to start CI"
+}
+
+// RestartRefusedHandoff is the record handoff of a restart that failed with
+// err and counts as used (RestartCountAsUsed).
+func RestartRefusedHandoff(a RestartChecks, base string, err error) string {
+	tried := "updating the branch from " + base
+	if a.Method == RestartEmptyCommit {
+		tried = "adding an empty commit"
+	}
+	return "no check running at " + a.Head + "; " + tried + " to start CI failed: " + OneLine(err.Error(), 300)
+}
+
+// RestartLogName names the restart's method in the merge line's log.
+func RestartLogName(a RestartChecks) string {
+	if a.Method == RestartEmptyCommit {
+		return "empty commit"
+	}
+	return "update branch"
+}
+
 type RestartFailureAction int
 
 const (

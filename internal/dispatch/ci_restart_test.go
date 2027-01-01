@@ -4,8 +4,10 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -360,6 +362,63 @@ func TestRestartUpdateFailures(t *testing.T) {
 				}
 			} else if len(recs) != 0 {
 				t.Errorf("unexpected records: %+v", recs)
+			}
+		})
+	}
+}
+
+// rerunGitHub hears each workflow run rerun.
+type rerunGitHub struct {
+	GitHub
+	onRerun func(runID int64)
+}
+
+func (g rerunGitHub) RerunFailed(_ context.Context, runID int64) error {
+	g.onRerun(runID)
+	return nil
+}
+
+// The record counts the rerun, so it is written before GitHub is asked, and
+// nothing is rerun or logged as rerun without it.
+func TestRerunRecordsFirst(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		assignee string // someone else took the bead: the record's write is refused
+		want     []string
+	}{
+		{"recorded", "", []string{"record", "rerun 7", "rerun 8"}},
+		{"record refused", "someone", nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			b := beads.Bead{ID: "t-rerun", Status: beads.StatusOpen, Assignee: tc.assignee, Labels: []string{beads.StageCI}}
+			var steps []string
+			dir := t.TempDir()
+			r := testRepo(&Repo{
+				Name: "demo", BD: newMemBeadStore(b), Log: events.Open(dir, "demo"),
+				GH:       rerunGitHub{onRerun: func(id int64) { steps = append(steps, fmt.Sprintf("rerun %d", id)) }},
+				onRecord: func(string, runrec.Doc) { steps = append(steps, "record") },
+			}, defaultRepo())
+			var out bytes.Buffer
+			d := New(&config.Global{}, []*Repo{r}, nil, &fakeNotifier{}, &out)
+			job := func(name, run string) ghtype.Check {
+				return ghtype.Check{Name: name, DetailsURL: "https://github.com/o/r/actions/runs/" + run + "/job/1"}
+			}
+			d.rerun(t.Context(), r, pipeline.View{Bead: &b, PR: &ghtype.PR{Number: 1, HeadRefOid: "h1"}},
+				pipeline.Rerun{Head: "h1", Kind: pipeline.RerunInfra, Checks: []ghtype.Check{job("test", "7"), job("lint", "8"), job("vet", "7")}})
+
+			if !slices.Equal(steps, tc.want) {
+				t.Errorf("steps = %q, want %q", steps, tc.want)
+			}
+			evs, err := events.Read(events.Path(dir))
+			if err != nil {
+				t.Fatal(err)
+			}
+			reran := slices.ContainsFunc(evs, func(e events.Event) bool { return e.Event == events.CIRerun })
+			if recorded := tc.want != nil; reran != recorded {
+				t.Errorf("%s event logged = %v, want %v", events.CIRerun, reran, recorded)
+			}
+			if refused := strings.Contains(out.String(), "nothing rerun"); refused != (tc.want == nil) {
+				t.Errorf("log says nothing was rerun = %v:\n%s", refused, out.String())
 			}
 		})
 	}

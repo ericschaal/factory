@@ -4,7 +4,6 @@ import (
 	"context"
 	"fmt"
 	"strconv"
-	"strings"
 
 	"github.com/ericschaal/factory/internal/beads"
 	"github.com/ericschaal/factory/internal/events"
@@ -62,20 +61,14 @@ func (d *Dispatcher) restartChecks(ctx context.Context, r *Repo, v pipeline.View
 		return
 	}
 	b := v.Bead
-	what := "update branch"
-	failHandoff := "updating the branch from " + r.Branch()
-	if a.Method == pipeline.RestartEmptyCommit {
-		what = "empty commit"
-		failHandoff = "adding an empty commit"
-	}
 	switch pipeline.AfterRestartFailure(a.Method, true, github.Conflict(err), github.Transient(err)) {
 	case pipeline.RestartRetry:
-		d.logf("%s %s: %s to restart CI: no answer from GitHub, trying again next tick: %v", r.Name, b.ID, what, err)
+		d.logf("%s %s: %s to restart CI: no answer from GitHub, trying again next tick: %v", r.Name, b.ID, pipeline.RestartLogName(a), err)
 	case pipeline.RestartToAuthor:
 		d.updateConflicts(ctx, r, v)
 	case pipeline.RestartCountAsUsed:
-		d.logf("%s %s: %s to restart CI: %v", r.Name, b.ID, what, err)
-		d.recordRestart(ctx, r, v, a.Head, "no check running at "+a.Head+"; "+failHandoff+" to start CI failed: "+pipeline.OneLine(err.Error(), 300))
+		d.logf("%s %s: %s to restart CI: %v", r.Name, b.ID, pipeline.RestartLogName(a), err)
+		d.recordRestart(ctx, r, v, a.Head, pipeline.RestartRefusedHandoff(a, r.Branch(), err))
 	}
 }
 
@@ -96,14 +89,8 @@ func (d *Dispatcher) restarted(ctx context.Context, r *Repo, v pipeline.View, a 
 			head = pr.HeadRefOid
 		}
 	}
-	detail := "update at " + from
-	handoff := "no check running at " + from + "; merged " + r.Branch() + " into the branch to start CI"
-	if a.Method == pipeline.RestartEmptyCommit {
-		detail = "empty commit at " + from
-		handoff = "no check running at " + from + "; added an empty commit to start CI"
-	}
-	d.recordBeadEvent(r, events.Event{Bead: b.ID, Title: b.Title, Event: events.CIRestart, Detail: detail, Link: v.PR.URL})
-	d.recordRestart(ctx, r, v, head, handoff)
+	d.recordBeadEvent(r, events.Event{Bead: b.ID, Title: b.Title, Event: events.CIRestart, Detail: pipeline.RestartDetail(a), Link: v.PR.URL})
+	d.recordRestart(ctx, r, v, head, pipeline.RestartHandoff(a, r.Branch()))
 }
 
 // recordRestart records on the bead a CI restart that left the PR at head.
@@ -124,32 +111,18 @@ func (d *Dispatcher) recordRestart(ctx context.Context, r *Repo, v pipeline.View
 // record nothing is rerun; the next tick decides again.
 func (d *Dispatcher) rerun(ctx context.Context, r *Repo, v pipeline.View, a pipeline.Rerun) {
 	b := v.Bead
-	names := make([]string, 0, len(a.Checks))
-	for _, c := range a.Checks {
-		names = append(names, c.Label())
-	}
-	why := "the jobs stopped before the checks could finish"
-	if a.Kind == pipeline.RerunFlaky {
-		why = "the author judged the failure flaky and unrelated to the change"
-	}
 	w := d.ownRecord(runrec.ModeRerun, b.Stage())
 	w.PR, w.Head = v.PR.URL, a.Head
-	w.Handoff, w.Rerun = "reran "+strings.Join(names, ", ")+": "+why, pipeline.RerunFacts(a)
+	w.Handoff, w.Rerun = pipeline.RerunHandoff(a), pipeline.RerunFacts(a)
 	u := beads.Update{IfAssignee: beads.Ptr(""), IfStatus: beads.StatusOpen}
 	if err := d.commit(ctx, r, b.ID, actorDispatcher, v.State, &w, u); err != nil {
 		d.logf("%s %s: rerun record, nothing rerun: %v", r.Name, b.ID, err)
 		return
 	}
-	done := map[int64]bool{}
-	for _, c := range a.Checks {
-		id := c.RunID()
-		if id == 0 || done[id] {
-			continue
-		}
-		done[id] = true
+	for _, id := range pipeline.RerunRunIDs(a) {
 		if err := r.GH.RerunFailed(ctx, id); err != nil {
 			d.logf("%s %s: rerun %d: %v", r.Name, b.ID, id, err)
 		}
 	}
-	d.recordBeadEvent(r, events.Event{Bead: b.ID, Title: b.Title, Event: events.CIRerun, Detail: a.Kind + ": " + strings.Join(names, ", "), Link: v.PR.URL})
+	d.recordBeadEvent(r, events.Event{Bead: b.ID, Title: b.Title, Event: events.CIRerun, Detail: pipeline.RerunDetail(a), Link: v.PR.URL})
 }
