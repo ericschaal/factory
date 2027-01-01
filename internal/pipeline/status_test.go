@@ -1,11 +1,17 @@
 package pipeline
 
 import (
+	"encoding/json"
+	"errors"
+	"fmt"
 	"maps"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/ericschaal/factory/internal/beads/beadtype"
+	"github.com/ericschaal/factory/internal/contract"
+	"github.com/ericschaal/factory/internal/github/ghtype"
 	"github.com/ericschaal/factory/internal/runrec"
 )
 
@@ -82,6 +88,347 @@ func TestNeedOf(t *testing.T) {
 			if got := NeedOf(&b, c.dropFailed, c.autoMerge); got != c.want {
 				t.Errorf("NeedOf(%s %v, dropFailed %v, autoMerge %v) = %d, want %d",
 					c.status, c.labels, c.dropFailed, c.autoMerge, got, c.want)
+			}
+		})
+	}
+}
+
+func TestBeadLeadItem(t *testing.T) {
+	t.Parallel()
+	const prURL = "https://github.com/o/r/pull/9"
+	withState := func(b beadtype.Bead, raw string) beadtype.Bead {
+		b.Metadata = map[string]json.RawMessage{beadtype.MetaKey: json.RawMessage(raw)}
+		return b
+	}
+	marshalState := func(s State) string {
+		s.V = StateVersion
+		raw, err := json.Marshal(s)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return string(raw)
+	}
+	longProposal := "I'll split\nit into " + strings.Repeat("x", 200)
+	badRaw := `{"v":` + strings.Repeat("9", 200) + `}`
+	badBead := withState(beadtype.Bead{ID: "t-bad", Title: "Bad JSON", Status: beadtype.StatusBlocked, Labels: []string{beadtype.NeedsHuman}}, badRaw)
+	_, _, decodeErr := LoadState(&badBead)
+	if decodeErr == nil || len(decodeErr.Error()) <= 160 {
+		t.Fatalf("want long decode error, got %v", decodeErr)
+	}
+	verBead := withState(beadtype.Bead{ID: "t-ver", Title: "Wrong version", Status: beadtype.StatusBlocked, Labels: []string{beadtype.NeedsHuman, beadtype.StageChanges}}, `{"v":-1}`)
+
+	cases := []struct {
+		name       string
+		bead       beadtype.Bead
+		dropFailed bool
+		autoMerge  bool
+		want       LeadItem
+		wantOK     bool
+	}{
+		{
+			name:       "failed drop",
+			bead:       beadtype.Bead{ID: "t-drop", Title: "Cancel it", Status: beadtype.StatusOpen, Labels: []string{beadtype.DropRequested}},
+			dropFailed: true,
+			want: LeadItem{
+				Bead:   "t-drop",
+				Title:  "Cancel it",
+				Action: "drop failed",
+				Detail: "the factory tries again each tick; look at why (factory logs)",
+			},
+			wantOK: true,
+		},
+		{
+			name: "readable question",
+			bead: withState(
+				beadtype.Bead{ID: "t-q", Title: "Split it", Status: beadtype.StatusBlocked, Labels: []string{beadtype.NeedsHuman}},
+				marshalState(State{PR: prURL, Question: &contract.Question{Proposal: "I'll split it in two.\nKeep both."}}),
+			),
+			want: LeadItem{
+				Bead:   "t-q",
+				Title:  "Split it",
+				Action: "answer",
+				Detail: "I'll split it in two. Keep both.",
+				Link:   prURL,
+			},
+			wantOK: true,
+		},
+		{
+			name: "readable question clipped to one line",
+			bead: withState(
+				beadtype.Bead{ID: "t-long", Title: "Long", Status: beadtype.StatusBlocked, Labels: []string{beadtype.NeedsHuman}},
+				marshalState(State{PR: prURL, Question: &contract.Question{Proposal: longProposal}}),
+			),
+			want: LeadItem{
+				Bead:   "t-long",
+				Title:  "Long",
+				Action: "answer",
+				Detail: OneLine(longProposal, 160),
+				Link:   prURL,
+			},
+			wantOK: true,
+		},
+		{
+			name: "readable state with no question",
+			bead: withState(
+				beadtype.Bead{ID: "t-noq", Title: "Asks", Status: beadtype.StatusBlocked, Labels: []string{beadtype.NeedsHuman}},
+				marshalState(State{PR: prURL}),
+			),
+			want: LeadItem{
+				Bead:   "t-noq",
+				Title:  "Asks",
+				Action: "answer",
+				Link:   prURL,
+			},
+			wantOK: true,
+		},
+		{
+			name: "no stored state",
+			bead: beadtype.Bead{ID: "t-empty", Title: "Asks", Status: beadtype.StatusBlocked, Labels: []string{beadtype.NeedsHuman}},
+			want: LeadItem{
+				Bead:   "t-empty",
+				Title:  "Asks",
+				Action: "answer",
+			},
+			wantOK: true,
+		},
+		{
+			name: "unreadable question decode error clipped",
+			bead: badBead,
+			want: LeadItem{
+				Bead:   "t-bad",
+				Title:  "Bad JSON",
+				Action: "answer",
+				Detail: "could not read the question: " + OneLine(decodeErr.Error(), 160) + ". " + QuestionRecoveryHint(&badBead),
+			},
+			wantOK: true,
+		},
+		{
+			name: "unreadable question unsupported version at changes",
+			bead: verBead,
+			want: LeadItem{
+				Bead:   "t-ver",
+				Title:  "Wrong version",
+				Action: "answer",
+				Detail: fmt.Sprintf("could not read the question: t-ver: metadata %s: unreadable state: version -1, this dispatcher reads %d. %s",
+					beadtype.MetaKey, StateVersion, QuestionRecoveryHint(&verBead)),
+			},
+			wantOK: true,
+		},
+		{
+			name:   "merge look needs GitHub observation",
+			bead:   beadtype.Bead{ID: "t-m", Title: "Land", Status: beadtype.StatusOpen, Labels: []string{beadtype.StageMerge}},
+			wantOK: false,
+		},
+		{
+			name:   "no need",
+			bead:   beadtype.Bead{ID: "t-i", Title: "Build", Status: beadtype.StatusOpen, Labels: []string{beadtype.StageImplement}},
+			wantOK: false,
+		},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
+			got, ok := BeadLeadItem(&c.bead, c.dropFailed, c.autoMerge)
+			if ok != c.wantOK {
+				t.Fatalf("ok = %v, want %v (item = %+v)", ok, c.wantOK, got)
+			}
+			if got != c.want {
+				t.Errorf("got  %+v\nwant %+v", got, c.want)
+			}
+		})
+	}
+}
+
+func TestMergeLeadItem(t *testing.T) {
+	t.Parallel()
+	cases := []struct {
+		name string
+		bead beadtype.Bead
+		pr   ghtype.PR
+		want LeadItem
+	}{
+		{
+			name: "single digit PR",
+			bead: beadtype.Bead{ID: "t-2", Title: "Ship it"},
+			pr:   ghtype.PR{Number: 4, URL: "https://github.com/o/r/pull/4"},
+			want: LeadItem{
+				Bead:   "t-2",
+				Title:  "Ship it",
+				Action: "merge #4",
+				Link:   "https://github.com/o/r/pull/4",
+			},
+		},
+		{
+			name: "multi digit PR",
+			bead: beadtype.Bead{ID: "factory-tpu.12", Title: "Land fix"},
+			pr:   ghtype.PR{Number: 123, URL: "https://github.com/o/r/pull/123"},
+			want: LeadItem{
+				Bead:   "factory-tpu.12",
+				Title:  "Land fix",
+				Action: "merge #123",
+				Link:   "https://github.com/o/r/pull/123",
+			},
+		},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
+			if got := MergeLeadItem(&c.bead, &c.pr); got != c.want {
+				t.Errorf("got  %+v\nwant %+v", got, c.want)
+			}
+		})
+	}
+}
+
+func TestUncheckedMergeLeadItem(t *testing.T) {
+	t.Parallel()
+	const (
+		statePR = "https://github.com/o/r/pull/7"
+		livePR  = "https://github.com/o/r/pull/8"
+	)
+	longErr := errors.New("checks on main:\n" + strings.Repeat("x", 200))
+	cases := []struct {
+		name string
+		bead beadtype.Bead
+		view View
+		err  error
+		want LeadItem
+	}{
+		{
+			name: "observed PR URL takes precedence over state PR URL",
+			bead: beadtype.Bead{ID: "t-1", Title: "Add a"},
+			view: View{State: State{PR: statePR}, PR: &ghtype.PR{URL: livePR}},
+			err:  errors.New("checks on main: HTTP 502: bad gateway"),
+			want: LeadItem{
+				Bead:   "t-1",
+				Title:  "Add a",
+				Action: "not checked",
+				Detail: "could not check whether it is ready to merge: checks on main: HTTP 502: bad gateway",
+				Link:   livePR,
+			},
+		},
+		{
+			name: "state PR URL fallback when PR not read",
+			bead: beadtype.Bead{ID: "t-2", Title: "Add b"},
+			view: View{State: State{PR: statePR}},
+			err:  errors.New("read " + statePR + ": broken"),
+			want: LeadItem{
+				Bead:   "t-2",
+				Title:  "Add b",
+				Action: "not checked",
+				Detail: "could not check whether it is ready to merge: read " + statePR + ": broken",
+				Link:   statePR,
+			},
+		},
+		{
+			name: "no PR URL known",
+			bead: beadtype.Bead{ID: "t-3", Title: "No PR"},
+			view: View{},
+			err:  errors.New("HTTP 502\nbad gateway"),
+			want: LeadItem{
+				Bead:   "t-3",
+				Title:  "No PR",
+				Action: "not checked",
+				Detail: "could not check whether it is ready to merge: HTTP 502 bad gateway",
+			},
+		},
+		{
+			name: "long error clipped",
+			bead: beadtype.Bead{ID: "t-4", Title: "Long"},
+			view: View{State: State{PR: statePR}},
+			err:  longErr,
+			want: LeadItem{
+				Bead:   "t-4",
+				Title:  "Long",
+				Action: "not checked",
+				Detail: "could not check whether it is ready to merge: " + OneLine(longErr.Error(), 160),
+				Link:   statePR,
+			},
+		},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
+			if got := UncheckedMergeLeadItem(&c.bead, c.view, c.err); got != c.want {
+				t.Errorf("got  %+v\nwant %+v", got, c.want)
+			}
+		})
+	}
+}
+
+func TestUncheckedRepoLeadItems(t *testing.T) {
+	t.Parallel()
+	locked := errors.New("database is locked\n(bd: exit status 1)")
+	longErr := errors.New("locked " + strings.Repeat("x", 200))
+	cases := []struct {
+		name string
+		got  LeadItem
+		want LeadItem
+	}{
+		{
+			name: "failed bead check",
+			got:  UncheckedBeadsLeadItem("demo", locked),
+			want: LeadItem{
+				Bead:   "demo",
+				Title:  "beads",
+				Action: "not checked",
+				Detail: "could not check whether any need you: database is locked (bd: exit status 1)",
+			},
+		},
+		{
+			name: "failed goal check",
+			got:  UncheckedGoalsLeadItem("demo", errors.New("read the product brief: "+locked.Error())),
+			want: LeadItem{
+				Bead:   "demo",
+				Title:  "goals",
+				Action: "not checked",
+				Detail: "could not check whether any need you: read the product brief: database is locked (bd: exit status 1)",
+			},
+		},
+		{
+			name: "long error clipped",
+			got:  UncheckedBeadsLeadItem("demo", longErr),
+			want: LeadItem{
+				Bead:   "demo",
+				Title:  "beads",
+				Action: "not checked",
+				Detail: "could not check whether any need you: " + OneLine(longErr.Error(), 160),
+			},
+		},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
+			if c.got != c.want {
+				t.Errorf("got  %+v\nwant %+v", c.got, c.want)
+			}
+		})
+	}
+}
+
+func TestIdleGoalLeadItem(t *testing.T) {
+	t.Parallel()
+	cases := []struct {
+		name string
+		goal contract.Goal
+		want LeadItem
+	}{
+		{
+			name: "idle goal",
+			goal: contract.Goal{ID: "export", Goal: "Export to CSV."},
+			want: LeadItem{
+				Bead:   "export",
+				Title:  "Export to CSV.",
+				Action: "goal done?",
+				Detail: "its work has all closed, none for a week; factory goal done export, or factory goal not-yet export",
+			},
+		},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
+			if got := IdleGoalLeadItem(c.goal); got != c.want {
+				t.Errorf("got  %+v\nwant %+v", got, c.want)
 			}
 		})
 	}

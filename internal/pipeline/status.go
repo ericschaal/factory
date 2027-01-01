@@ -7,6 +7,8 @@ import (
 	"strings"
 
 	"github.com/ericschaal/factory/internal/beads/beadtype"
+	"github.com/ericschaal/factory/internal/contract"
+	"github.com/ericschaal/factory/internal/github/ghtype"
 	"github.com/ericschaal/factory/internal/runrec"
 )
 
@@ -60,6 +62,100 @@ func QuestionRecoveryHint(b *beadtype.Bead) string {
 	}
 	return prompt + fmt.Sprintf(`bd update %s --unset-metadata %s, then factory answer %s "<what to do>", or drop it: factory drop %s`,
 		b.ID, beadtype.MetaKey, b.ID, b.ID)
+}
+
+// leadDetailMax is the rune limit on a single-line detail in a LeadItem.
+const leadDetailMax = 160
+
+// LeadItem is one thing that needs the lead, with the one action it needs.
+type LeadItem struct {
+	Bead, Title string
+	Action      string // what to do or look at; a goal's Bead is the goal's id, a repo's its name
+	Detail      string
+	Link        string
+}
+
+// BeadLeadItem is the item for bead b when NeedOf reports a need that requires
+// no GitHub observation (a failed drop or a question). Otherwise ok is false.
+func BeadLeadItem(b *beadtype.Bead, dropFailed, autoMerge bool) (LeadItem, bool) {
+	switch NeedOf(b, dropFailed, autoMerge) {
+	case NeedDropFailed:
+		return LeadItem{
+			Bead:   b.ID,
+			Title:  b.Title,
+			Action: "drop failed",
+			Detail: "the factory tries again each tick; look at why (factory logs)",
+		}, true
+	case NeedAnswer:
+		it := LeadItem{Bead: b.ID, Title: b.Title, Action: "answer"}
+		if s, _, err := LoadState(b); err != nil {
+			it.Detail = "could not read the question: " + OneLine(err.Error(), leadDetailMax) + ". " + QuestionRecoveryHint(b)
+		} else {
+			it.Link = s.PR
+			if s.Question != nil {
+				it.Detail = OneLine(s.Question.Proposal, leadDetailMax)
+			}
+		}
+		return it, true
+	}
+	return LeadItem{}, false
+}
+
+// MergeLeadItem is the item for a bead whose PR is ready to merge by hand.
+func MergeLeadItem(b *beadtype.Bead, pr *ghtype.PR) LeadItem {
+	return LeadItem{
+		Bead:   b.ID,
+		Title:  b.Title,
+		Action: fmt.Sprintf("merge #%d", pr.Number),
+		Link:   pr.URL,
+	}
+}
+
+// UncheckedMergeLeadItem is the item for a bead whose PR may be ready to merge
+// by hand, which err kept status from finding out. The link uses the observed
+// PR URL when available, falling back to the PR URL stored in state.
+func UncheckedMergeLeadItem(b *beadtype.Bead, v View, err error) LeadItem {
+	pr := v.State.PR
+	if v.PR != nil && v.PR.URL != "" {
+		pr = v.PR.URL
+	}
+	return LeadItem{
+		Bead:   b.ID,
+		Title:  b.Title,
+		Action: "not checked",
+		Detail: "could not check whether it is ready to merge: " + OneLine(err.Error(), leadDetailMax),
+		Link:   pr,
+	}
+}
+
+// UncheckedBeadsLeadItem is the item for a repo whose beads could not be read.
+func UncheckedBeadsLeadItem(repo string, err error) LeadItem {
+	return uncheckedRepoLeadItem(repo, "beads", err)
+}
+
+// UncheckedGoalsLeadItem is the item for a repo whose goals could not be read.
+func UncheckedGoalsLeadItem(repo string, err error) LeadItem {
+	return uncheckedRepoLeadItem(repo, "goals", err)
+}
+
+func uncheckedRepoLeadItem(repo, what string, err error) LeadItem {
+	return LeadItem{
+		Bead:   repo,
+		Title:  what,
+		Action: "not checked",
+		Detail: "could not check whether any need you: " + OneLine(err.Error(), leadDetailMax),
+	}
+}
+
+// IdleGoalLeadItem is the item for a goal whose work has closed with no recent
+// activity, asking the lead whether it is done.
+func IdleGoalLeadItem(g contract.Goal) LeadItem {
+	return LeadItem{
+		Bead:   g.ID,
+		Title:  g.Goal,
+		Action: "goal done?",
+		Detail: fmt.Sprintf("its work has all closed, none for a week; factory goal done %s, or factory goal not-yet %s", g.ID, g.ID),
+	}
 }
 
 // StatusRow is one bead listed in a repo's status output.
