@@ -70,22 +70,46 @@ func TestShutdownExit(t *testing.T) {
 }
 
 func TestLaunchFailure(t *testing.T) {
+	t.Parallel()
+
+	const model = "claude:attempted"
+	stopped := &Stopped{Model: "other:stopped", Session: "s-1"}
+	infra := fmt.Errorf("clone step: %w: %w", ErrInfra, errors.New("exit status 125"))
+	network := fmt.Errorf("git fetch: %w: %w", ErrNetwork, errors.New("exit status 128"))
+	cleanup := fmt.Errorf("start: %w", agentrun.ErrCleanup)
+
+	keepClaim := LaunchOutcome{Action: LaunchKeepClaim}
+	failed := LaunchOutcome{Action: LaunchFailed}
+	release := LaunchOutcome{Action: LaunchRelease}
+	interrupt := LaunchOutcome{Action: LaunchInterrupt, Model: model}
+	resumable := LaunchOutcome{Action: LaunchInterrupt, Model: "other:stopped", Session: "s-1"}
+
 	for _, c := range []struct {
-		name string
-		err  error
-		want string
+		name    string
+		err     error
+		stopped *Stopped
+		want    LaunchOutcome
 	}{
-		{"fetch failed", fmt.Errorf("git fetch: %w: %w", ErrNetwork, errors.New("exit status 128")), Interrupted},
-		{"network, wrapped twice", fmt.Errorf("prepare: %w", fmt.Errorf("find PR: %w", ErrNetwork)), Interrupted},
-		{"dispatcher stopping", fmt.Errorf("git fetch: %w", context.Canceled), Interrupted},
-		{"docker down", fmt.Errorf("clone step: %w: %w", ErrInfra, errors.New("exit status 125")), Interrupted},
-		{"setup failed", errors.New(`setup "make" failed: exit status 2`), Failed},
-		{"unknown provider", errors.New(`unknown provider "missing"`), Failed},
-		{"deadline is no network mark", context.DeadlineExceeded, Failed},
+		{"cleanup failed", cleanup, nil, keepClaim},
+		{"cleanup precedes docker down", errors.Join(infra, cleanup), stopped, keepClaim},
+		{"cleanup precedes a network error", errors.Join(network, cleanup), nil, keepClaim},
+		{"cleanup precedes a cancellation", errors.Join(context.Canceled, cleanup), nil, keepClaim},
+		{"docker down", infra, nil, interrupt},
+		{"docker down keeps the stopped run", infra, stopped, resumable},
+		{"docker down keeps a stopped run with no session", infra, &Stopped{Model: "other:stopped"}, LaunchOutcome{Action: LaunchInterrupt, Model: "other:stopped"}},
+		{"docker down precedes a network error", errors.Join(network, infra), stopped, resumable},
+		{"docker down precedes a cancellation", errors.Join(context.Canceled, infra), nil, interrupt},
+		{"fetch failed", network, stopped, release},
+		{"network, wrapped twice", fmt.Errorf("prepare: %w", fmt.Errorf("find PR: %w", ErrNetwork)), nil, release},
+		{"dispatcher stopping", fmt.Errorf("git fetch: %w", context.Canceled), stopped, release},
+		{"setup failed", errors.New(`setup "make" failed: exit status 2`), stopped, failed},
+		{"unknown provider", errors.New(`unknown provider "missing"`), nil, failed},
+		{"deadline is no network mark", context.DeadlineExceeded, nil, failed},
 	} {
 		t.Run(c.name, func(t *testing.T) {
-			if got := LaunchFailure(c.err); got != c.want {
-				t.Errorf("LaunchFailure(%v) = %s, want %s", c.err, got, c.want)
+			t.Parallel()
+			if got := LaunchFailure(c.err, model, c.stopped); got != c.want {
+				t.Errorf("LaunchFailure(%v, %q, %+v) = %+v, want %+v", c.err, model, c.stopped, got, c.want)
 			}
 		})
 	}

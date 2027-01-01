@@ -30,18 +30,11 @@ import (
 // to be planned. An answer that sets the bead for later or closes it does that instead,
 // with no planner round (pipeline.PlanSend). It says what happens next.
 func RequestReplan(ctx context.Context, r *Repo, id, seen string, answers []pipeline.LeadAnswer, note string) (string, error) {
-	unlock, err := r.lockBacklog(ctx) // from the read through the guarded write
+	b, unlock, err := r.lockSeen(ctx, id, seen, emptySeenRefused, "nothing was sent, look again")
 	if err != nil {
 		return "", err
 	}
-	defer unlock()
-	b, err := r.BD.Show(ctx, id)
-	if err != nil {
-		return "", err
-	}
-	if pipeline.Hash(b) != seen {
-		return "", fmt.Errorf("%s: %w; nothing was sent, look again", id, pipeline.ErrStale)
-	}
+	defer unlock() // through the guarded write
 	if err := pipeline.Replannable(b); err != nil {
 		return "", fmt.Errorf("%s: %w", id, err)
 	}
@@ -83,7 +76,7 @@ func RequestReplan(ctx context.Context, r *Repo, id, seen string, answers []pipe
 		text = "Sent to the planner, to plan it."
 	}
 	r.leadComment(ctx, id, text)
-	r.leadEvent(events.Event{Bead: id, Title: b.Title, Event: events.ReplanAsked, Detail: pipeline.OneLine(text, 120)})
+	recordEvent(r.logf, r, events.Event{Bead: id, Title: b.Title, Event: events.ReplanAsked, Detail: pipeline.OneLine(text, 120)})
 	return id + " went to the planner: it starts when the dispatcher has a free run slot.", nil
 }
 
@@ -312,6 +305,6 @@ func CancelReplan(ctx context.Context, r *Repo, id string) (string, error) {
 	} else if err != nil {
 		return "", err
 	}
-	r.leadEvent(events.Event{Bead: id, Title: b.Title, Event: events.ReplanEnded, Detail: "taken back"})
+	recordEvent(r.logf, r, events.Event{Bead: id, Title: b.Title, Event: events.ReplanEnded, Detail: "taken back"})
 	return id + " is back with you; a replan already running still files its plan.", nil
 }

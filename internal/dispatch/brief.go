@@ -54,7 +54,7 @@ func LoadBrief(ctx context.Context, r *Repo) (contract.Brief, error) {
 	if err := storeBrief(ctx, r, b); err != nil {
 		return contract.Brief{}, err
 	}
-	recordEvent(nil, r, events.Event{Event: events.BriefMigrated, Detail: filepath.Join(".factory", "charter.md")})
+	recordEvent(r.logf, r, events.Event{Event: events.BriefMigrated, Detail: filepath.Join(".factory", "charter.md")})
 	return b, nil
 }
 
@@ -74,7 +74,7 @@ func SaveBrief(ctx context.Context, r *Repo, raw []byte) (string, error) {
 		return "", err
 	}
 	out, _ := json.Marshal(b)
-	recordEvent(nil, r, events.Event{Event: events.BriefUpdated, Detail: string(out)})
+	recordEvent(r.logf, r, events.Event{Event: events.BriefUpdated, Detail: string(out)})
 	return "Stored. Refinement reads it from its next round:\n\n" + b.Render(), nil
 }
 
@@ -140,7 +140,7 @@ func GoalDone(ctx context.Context, r *Repo, id string, now time.Time) (string, e
 		return "", err
 	}
 	out, _ := json.Marshal(brief)
-	recordEvent(nil, r, events.Event{Event: events.BriefUpdated, Detail: string(out)})
+	recordEvent(r.logf, r, events.Event{Event: events.BriefUpdated, Detail: string(out)})
 	return fmt.Sprintf("Goal %s is done: removed from the brief.", id), nil
 }
 
@@ -159,7 +159,7 @@ func GoalNotYet(ctx context.Context, r *Repo, id string, now time.Time) (string,
 	if err := r.BD.KVSet(ctx, NotYetKey, string(out)); err != nil {
 		return "", fmt.Errorf("store the answer: %w", err)
 	}
-	recordEvent(nil, r, events.Event{Event: events.GoalNotYet, Detail: id})
+	recordEvent(r.logf, r, events.Event{Event: events.GoalNotYet, Detail: id})
 	return fmt.Sprintf("Goal %s stays; you are asked again in a week.", id), nil
 }
 
