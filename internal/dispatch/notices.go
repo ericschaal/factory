@@ -4,10 +4,12 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strings"
 
 	"github.com/ericschaal/factory/internal/beads"
 	"github.com/ericschaal/factory/internal/contract"
 	"github.com/ericschaal/factory/internal/events"
+	"github.com/ericschaal/factory/internal/github"
 	"github.com/ericschaal/factory/internal/notify"
 	"github.com/ericschaal/factory/internal/pipeline"
 )
@@ -95,4 +97,31 @@ func (d *Dispatcher) waitingApproval(ctx context.Context, r *Repo, v pipeline.Vi
 		notify.Notice{Kind: notify.Failed, Repo: r.Name, Bead: b.ID, Title: b.Title, Link: v.PR.URL,
 			Line: pipeline.WaitingApprovalLine(checks),
 			Body: []string{"Approve it on the PR's workflow run (Review deployments) to let CI run; the bead waits until then."}})
+}
+
+// noticeNewBeads logs bead.filed once per bead in listed created since the
+// log began.
+func (d *Dispatcher) noticeNewBeads(r *Repo, listed []beads.Bead) {
+	for _, b := range listed {
+		if b.CreatedAt.After(r.Log.First) && !b.Has(beads.DropRequested) && !r.Log.SeenEvent(b.ID, events.BeadFiled) {
+			d.recordBeadEvent(r, events.Event{
+				Bead: b.ID, Title: b.Title, Event: events.BeadFiled,
+				Detail: strings.Join(b.Labels, " "),
+			})
+		}
+	}
+}
+
+// noticePR logs pr.opened and branch.pushed once per PR and head.
+func (d *Dispatcher) noticePR(r *Repo, b *beads.Bead, pr *github.PR) {
+	d.recordBeadEventOnce(r, events.Event{
+		Bead: b.ID, Title: b.Title, Event: events.PROpened,
+		Detail: pr.Describe(), Link: pr.URL,
+	})
+	if pr.State == github.PROpen {
+		d.recordBeadEventOnce(r, events.Event{
+			Bead: b.ID, Title: b.Title, Event: events.BranchPushed,
+			Detail: pr.HeadRefOid, Link: pr.URL,
+		})
+	}
 }

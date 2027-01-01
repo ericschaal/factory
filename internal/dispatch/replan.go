@@ -120,25 +120,19 @@ func (d *Dispatcher) maybeReplan(ctx context.Context, r *Repo, ctrl *config.Cont
 func (d *Dispatcher) replan(ctx context.Context, r *Repo, run, ws, bead, model string) {
 	failure, res := d.replanRound(ctx, r, run, ws, bead, model)
 	d.removePlanningWS(ctx, r, ws)
-	ev := events.Event{Bead: bead, Event: events.ReplanEnded, Run: run, Detail: "replanned"}
-	ev.Measure(model, res)
-	var limit *agentrun.LimitError
-	if errors.As(res.Err, &limit) {
-		// It stays marked, and starts again once the limit ends.
-		ev.Detail = "usage limit"
-		d.recordBeadEvent(r, ev)
-		d.pauseForLimit(model, limit)
-		return
-	}
-	if failure != "" {
-		ev.Detail = "failed: " + pipeline.OneLine(failure, 200)
-		if ctx.Err() != nil {
-			ev.Detail = "interrupted"
-		} else if err := d.replanFailed(ctx, r, bead, run, model, failure); err != nil {
+	limit, limited := errors.AsType[*agentrun.LimitError](res.Err)
+	out := pipeline.EndReplan(failure, limited, ctx.Err() != nil)
+	if out.RecordFailure {
+		if err := d.replanFailed(ctx, r, bead, run, model, failure); err != nil {
 			d.logf("%s %s: replan failed (%s), and recording it failed: %v", r.Name, bead, failure, err)
 		}
 	}
+	ev := events.Event{Bead: bead, Event: events.ReplanEnded, Run: run, Detail: out.Detail, Stop: out.Stop}
+	ev.Measure(model, res)
 	d.recordBeadEvent(r, ev)
+	if limited {
+		d.pauseForLimit(model, limit)
+	}
 }
 
 // replanFailed takes the replan mark off the bead and records why, unless

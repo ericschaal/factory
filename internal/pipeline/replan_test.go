@@ -1,12 +1,15 @@
 package pipeline
 
 import (
+	"errors"
+	"fmt"
 	"reflect"
 	"slices"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/ericschaal/factory/internal/agentrun"
 	"github.com/ericschaal/factory/internal/beads/beadtype"
 	"github.com/ericschaal/factory/internal/contract"
 	"github.com/ericschaal/factory/internal/events"
@@ -252,6 +255,37 @@ func TestFamily(t *testing.T) {
 			epic, siblings, children := Family(&tc.bead, all)
 			if epic != tc.epic || !slices.Equal(siblings, tc.siblings) || !slices.Equal(children, tc.children) {
 				t.Errorf("Family: epic %q, siblings %q, children %q; want %q, %q, %q", epic, siblings, children, tc.epic, tc.siblings, tc.children)
+			}
+		})
+	}
+}
+
+func TestEndReplan(t *testing.T) {
+	t.Parallel()
+	limit := fmt.Errorf("turn: %w", &agentrun.LimitError{Line: "limit reached"})
+	long := "the planner's plan did not hold:\n" + strings.Repeat("x", 300)
+	limited := ReplanOutcome{Detail: "usage limit", Stop: events.StopUsageLimit}
+	for _, tt := range []struct {
+		name     string
+		failure  string
+		err      error
+		canceled bool
+		want     ReplanOutcome
+	}{
+		{"usage limit", "", limit, false, limited},
+		{"usage limit precedes a failure", "its plan could not be filed", limit, false, limited},
+		{"usage limit precedes a shutdown", "the dispatcher stopped", limit, true, limited},
+		{"applied", "", nil, false, ReplanOutcome{Detail: "replanned"}},
+		{"applied during a shutdown", "", nil, true, ReplanOutcome{Detail: "replanned"}},
+		{"failed during a shutdown", "the dispatcher stopped", nil, true, ReplanOutcome{Detail: "interrupted", Stop: events.StopInterrupted}},
+		{"failed", "no plan", errors.New("exit status 1"), false, ReplanOutcome{Detail: "failed: no plan", RecordFailure: true}},
+		{"failed with a long reason", long, nil, false, ReplanOutcome{Detail: "failed: " + OneLine(long, 200), RecordFailure: true}},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			_, isLimit := errors.AsType[*agentrun.LimitError](tt.err)
+			if got := EndReplan(tt.failure, isLimit, tt.canceled); got != tt.want {
+				t.Errorf("EndReplan(%q, %t, %t) = %+v, want %+v", tt.failure, isLimit, tt.canceled, got, tt.want)
 			}
 		})
 	}
