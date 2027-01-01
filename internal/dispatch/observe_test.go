@@ -1,16 +1,19 @@
 package dispatch
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
 	"time"
 
 	"github.com/ericschaal/factory/internal/beads"
+	"github.com/ericschaal/factory/internal/config"
 	"github.com/ericschaal/factory/internal/events"
 	"github.com/ericschaal/factory/internal/github"
 	"github.com/ericschaal/factory/internal/gitx"
@@ -18,18 +21,120 @@ import (
 	"github.com/ericschaal/factory/internal/sh"
 )
 
-// headGitHub serves a fixed commit at main's head.
+// headGitHub serves a fixed commit (or error) at main's head.
 type headGitHub struct {
 	GitHub
 	mu   sync.Mutex
 	head github.Commit
+	err  error
 }
 
 func (g *headGitHub) Checks(context.Context, string) (*github.Commit, error) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
+	if g.err != nil {
+		return nil, g.err
+	}
 	c := g.head
 	return &c, nil
+}
+
+// observeMain preserves recorded main health when checks cannot be read,
+// updates it when they can, and forwards selected notices once via noticeOnce.
+func TestObserveMainHealthAndNotices(t *testing.T) {
+	dir := t.TempDir()
+	now := time.Date(2026, 12, 4, 12, 0, 0, 0, time.UTC)
+	redSHA := "0123456789abcdef0123456789abcdef01234567"
+	stalledSHA := "fedcba9876543210fedcba9876543210fedcba98"
+
+	gh := &headGitHub{head: github.Commit{
+		Oid:         redSHA,
+		CommittedAt: now.Add(-10 * time.Minute),
+		Checks:      []github.Check{{Name: "test", Status: "COMPLETED", Conclusion: "FAILURE"}},
+	}}
+	r := testRepo(&Repo{Name: "demo", Path: dir, GH: gh, Log: events.Open(dir, "demo")}, defaultRepo())
+	n := &fakeNotifier{}
+	d := New(&config.Global{}, []*Repo{r}, nil, n, &bytes.Buffer{})
+	d.SetNow(func() time.Time { return now })
+
+	// 1. Red main: records health and sends one red notice with full SHA detail.
+	d.observeMain(t.Context(), r)
+	d.observeMain(t.Context(), r) // repeated read at same head is deduplicated
+	if !d.mainRed["demo"] || !slices.Equal(d.mainFailed["demo"], []string{"test"}) {
+		t.Fatalf("after red: mainRed=%v mainFailed=%v, want true [test]", d.mainRed["demo"], d.mainFailed["demo"])
+	}
+	if got := len(n.messages()); got != 1 {
+		t.Fatalf("after red: got %d notices, want 1", got)
+	}
+	if !r.Log.Seen("", events.MainRed, redSHA) {
+		t.Errorf("missing %s event for full SHA %s", events.MainRed, redSHA)
+	}
+
+	// 2. Unreadable main: preserves previously recorded health and sends unreadable notice once per day.
+	gh.mu.Lock()
+	gh.err = errors.New("HTTP 403:\n\tforbidden")
+	gh.mu.Unlock()
+	ci, age := d.observeMain(t.Context(), r)
+	d.observeMain(t.Context(), r)
+	if ci.State != "" || age != 0 {
+		t.Errorf("after unreadable: ci=%+v age=%v, want empty and 0", ci, age)
+	}
+	if !d.mainRed["demo"] || !slices.Equal(d.mainFailed["demo"], []string{"test"}) {
+		t.Fatalf("after unreadable: health changed to mainRed=%v mainFailed=%v, want preserved true [test]", d.mainRed["demo"], d.mainFailed["demo"])
+	}
+	if got := len(n.messages()); got != 2 {
+		t.Fatalf("after unreadable: got %d notices, want 2", got)
+	}
+	if !r.Log.Seen("", events.MainUnreadable, "HTTP 403: forbidden (2026-12-04)") {
+		t.Errorf("missing %s event with formatted error and calendar day", events.MainUnreadable)
+	}
+
+	// 3. Stalled main (with one failed check still accompanied by a pending check):
+	// mainRed becomes false while mainFailed keeps the failed check; once age > MainRunLimit,
+	// sends one stalled notice.
+	gh.mu.Lock()
+	gh.err = nil
+	gh.head = github.Commit{
+		Oid:         stalledSHA,
+		CommittedAt: now,
+		Checks: []github.Check{
+			{Name: "lint", Status: "COMPLETED", Conclusion: "FAILURE"},
+			{Name: "e2e", Status: "IN_PROGRESS"},
+		},
+	}
+	gh.mu.Unlock()
+	d.observeMain(t.Context(), r) // first seen at now -> age 0, no stalled notice yet
+	if d.mainRed["demo"] || !slices.Equal(d.mainFailed["demo"], []string{"lint"}) {
+		t.Fatalf("while pending: mainRed=%v mainFailed=%v, want false [lint]", d.mainRed["demo"], d.mainFailed["demo"])
+	}
+	if got := len(n.messages()); got != 2 {
+		t.Fatalf("inside run limit: got %d notices, want 2", got)
+	}
+	d.SetNow(func() time.Time { return now.Add(pipeline.MainRunLimit + 2*time.Minute) })
+	d.observeMain(t.Context(), r)
+	d.observeMain(t.Context(), r)
+	if got := len(n.messages()); got != 3 {
+		t.Fatalf("after stalled: got %d notices, want 3", got)
+	}
+	if !r.Log.Seen("", events.MainStalled, stalledSHA) {
+		t.Errorf("missing %s event for full SHA %s", events.MainStalled, stalledSHA)
+	}
+
+	// 4. Healthy main: clears recorded health and sends no new notice.
+	gh.mu.Lock()
+	gh.head = github.Commit{
+		Oid:         stalledSHA,
+		CommittedAt: now,
+		Checks:      []github.Check{{Name: "test", Status: "COMPLETED", Conclusion: "SUCCESS"}},
+	}
+	gh.mu.Unlock()
+	d.observeMain(t.Context(), r)
+	if d.mainRed["demo"] || len(d.mainFailed["demo"]) != 0 {
+		t.Fatalf("after healthy: mainRed=%v mainFailed=%v, want false empty", d.mainRed["demo"], d.mainFailed["demo"])
+	}
+	if got := len(n.messages()); got != 3 {
+		t.Fatalf("after healthy: got %d notices, want 3", got)
+	}
 }
 
 // mainChecks counts the head's age from when this process first saw it, not
