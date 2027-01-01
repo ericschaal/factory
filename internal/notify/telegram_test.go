@@ -311,12 +311,16 @@ func TestPollClientOutlastsPoll(t *testing.T) {
 // TestSendClassifiesFailures checks which failed sends are worth another
 // try: only those where Telegram could not be reached or refused for now.
 func TestSendClassifiesFailures(t *testing.T) {
-	answer := func(status int, body string) http.HandlerFunc {
+	answerAfter := func(status int, retryAfter, body string) http.HandlerFunc {
 		return func(w http.ResponseWriter, _ *http.Request) {
+			if retryAfter != "" {
+				w.Header().Set("Retry-After", retryAfter)
+			}
 			w.WriteHeader(status)
 			w.Write([]byte(body))
 		}
 	}
+	answer := func(status int, body string) http.HandlerFunc { return answerAfter(status, "", body) }
 	tests := []struct {
 		name    string
 		handler http.HandlerFunc
@@ -334,6 +338,16 @@ func TestSendClassifiesFailures(t *testing.T) {
 			handler: answer(429, `{"ok":false,"error_code":429,"description":"Too Many Requests: retry after 7","parameters":{"retry_after":7}}`)},
 		{name: "rate limit from a proxy", retry: true,
 			handler: answer(429, "slow down SECRET")},
+		{name: "rate limit from a proxy with a delay", retry: true, after: 5 * time.Minute,
+			handler: answerAfter(429, "300", "slow down SECRET")},
+		{name: "unavailable behind a proxy with a delay", retry: true, after: 5 * time.Minute,
+			handler: answerAfter(503, "300", "<html>Service Unavailable SECRET</html>")},
+		{name: "unavailable behind a proxy with an unreadable delay", retry: true,
+			handler: answerAfter(503, "soon", "<html>Service Unavailable SECRET</html>")},
+		{name: "rate limit with a longer delay in the header", retry: true, after: 5 * time.Minute,
+			handler: answerAfter(429, "300", `{"ok":false,"error_code":429,"description":"Too Many Requests: retry after 7","parameters":{"retry_after":7}}`)},
+		{name: "rejection with a delay in the header",
+			handler: answerAfter(400, "300", `{"ok":false,"error_code":400,"description":"Bad Request"}`)},
 		{name: "server error", retry: true,
 			handler: answer(500, `{"ok":false,"error_code":500,"description":"Internal Server Error SECRET"}`)},
 		{name: "gateway error page", retry: true,

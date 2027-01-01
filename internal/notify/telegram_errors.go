@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -138,30 +139,47 @@ func (e *scrubbedErr) Unwrap() error { return e.err }
 type recordingClient struct {
 	client bot.HttpClient
 
-	mu        sync.Mutex
-	status    int   // of the last response; 0 for none
-	transport error // why the last request got no response
+	mu         sync.Mutex
+	status     int           // of the last response; 0 for none
+	retryAfter time.Duration // its Retry-After; 0 for none
+	transport  error         // why the last request got no response
 }
 
 func (c *recordingClient) Do(req *http.Request) (*http.Response, error) {
 	resp, err := c.client.Do(req)
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	c.status, c.transport = 0, err
+	c.status, c.retryAfter, c.transport = 0, 0, err
 	if err == nil {
 		c.status = resp.StatusCode
+		c.retryAfter = retryAfter(resp.Header.Get("Retry-After"), time.Now())
 	}
 	return resp, err
 }
 
+// retryAfter reads a Retry-After header, a count of seconds or an HTTP
+// date, as the wait it asks for at now; 0 when it asks for none or cannot
+// be read.
+func retryAfter(header string, now time.Time) time.Duration {
+	header = strings.TrimSpace(header)
+	if secs, err := strconv.Atoi(header); err == nil {
+		return max(time.Duration(secs)*time.Second, 0)
+	}
+	if at, err := http.ParseTime(header); err == nil {
+		return max(at.Sub(now), 0)
+	}
+	return 0
+}
+
 // classified returns shown, the error to report for the call's failure
 // cause, as a RetryableError when the call may work later: the request got
-// no response while ctx was still live, or Telegram answered with a rate
-// limit or a server error. Anything else is a rejection that a retry would
-// meet again.
+// no response while ctx was still live, or Telegram or a proxy before it
+// answered with a rate limit or a server error. Its delay is the longer of
+// what Telegram's answer and the Retry-After header ask. Anything else is a
+// rejection that a retry would meet again.
 func (c *recordingClient) classified(ctx context.Context, cause, shown error) error {
 	c.mu.Lock()
-	status, transport := c.status, c.transport
+	status, after, transport := c.status, c.retryAfter, c.transport
 	c.mu.Unlock()
 	var limited *bot.TooManyRequestsError
 	switch {
@@ -171,9 +189,9 @@ func (c *recordingClient) classified(ctx context.Context, cause, shown error) er
 		}
 		return &RetryableError{Err: shown}
 	case errors.As(cause, &limited):
-		return &RetryableError{Err: shown, After: time.Duration(limited.RetryAfter) * time.Second}
+		return &RetryableError{Err: shown, After: max(after, time.Duration(limited.RetryAfter)*time.Second)}
 	case status == http.StatusTooManyRequests, status >= http.StatusInternalServerError:
-		return &RetryableError{Err: shown}
+		return &RetryableError{Err: shown, After: after}
 	}
 	return shown
 }
