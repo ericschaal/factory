@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"math"
 	"net/http"
 	"strconv"
 	"strings"
@@ -158,12 +159,15 @@ func (c *recordingClient) Do(req *http.Request) (*http.Response, error) {
 }
 
 // retryAfter reads a Retry-After header, a count of seconds or an HTTP
-// date, as the wait it asks for at now; 0 when it asks for none or cannot
-// be read.
+// date, as the wait it asks for at now; 0 when it asks for none, cannot be
+// read or does not fit a time.Duration.
 func retryAfter(header string, now time.Time) time.Duration {
 	header = strings.TrimSpace(header)
-	if secs, err := strconv.Atoi(header); err == nil {
-		return max(time.Duration(secs)*time.Second, 0)
+	if secs, err := strconv.ParseUint(header, 10, 64); err == nil {
+		if secs > uint64(math.MaxInt64/time.Second) {
+			return 0
+		}
+		return time.Duration(secs) * time.Second
 	}
 	if at, err := http.ParseTime(header); err == nil {
 		return max(at.Sub(now), 0)
