@@ -1,11 +1,14 @@
 package dispatch
 
 import (
+	"bytes"
+	"context"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/ericschaal/factory/internal/beads"
+	"github.com/ericschaal/factory/internal/config"
 	"github.com/ericschaal/factory/internal/contract"
 	"github.com/ericschaal/factory/internal/events"
 	"github.com/ericschaal/factory/internal/notify"
@@ -93,5 +96,70 @@ func TestEscalatedReportsJournalFailureAndStillNotifies(t *testing.T) {
 	}
 	if msgs := n.messages(); len(msgs) != 2 || !strings.Contains(msgs[1].Text, q.Line()) {
 		t.Errorf("expected escalation notice despite journal failure, got %+v", msgs)
+	}
+}
+
+// noticeNewBeads logs bead.filed once per bead created after the log began,
+// never again when its labels change, and skips beads already carrying
+// drop-requested.
+func TestNoticeNewBeadsLogsOnceAcrossLabelChanges(t *testing.T) {
+	dir := t.TempDir()
+	now := time.Date(2026, 12, 4, 10, 0, 0, 0, time.UTC)
+	log := events.Open(dir, "demo")
+	log.First = now.Add(-time.Hour)
+	r := testRepo(&Repo{Name: "demo", Path: dir, Log: log}, &config.Repo{})
+	d := New(&config.Global{}, []*Repo{r}, nil, &fakeNotifier{}, &bytes.Buffer{})
+
+	// First tick: t-1 is new; t-2 already has drop-requested before it was ever noticed.
+	d.noticeNewBeads(r, []beads.Bead{
+		{ID: "t-1", Title: "One", Status: "open", CreatedAt: now, Labels: []string{beads.StageImplement}},
+		{ID: "t-2", Title: "Dropped early", Status: "open", CreatedAt: now, Labels: []string{beads.StageImplement, beads.DropRequested}},
+	})
+
+	// Second tick: t-1's labels change to stage:ci and then gain drop-requested.
+	d.noticeNewBeads(r, []beads.Bead{
+		{ID: "t-1", Title: "One", Status: "open", CreatedAt: now, Labels: []string{beads.StageCI}},
+	})
+	d.noticeNewBeads(r, []beads.Bead{
+		{ID: "t-1", Title: "One", Status: "open", CreatedAt: now, Labels: []string{beads.StageCI, beads.DropRequested}},
+	})
+
+	evs, err := events.Read(events.Path(dir))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(evs) != 1 || evs[0].Bead != "t-1" || evs[0].Event != events.BeadFiled || evs[0].Detail != beads.StageImplement {
+		t.Fatalf("events = %+v, want only one bead.filed for t-1 with %s", evs, beads.StageImplement)
+	}
+}
+
+func TestNoticeOnce(t *testing.T) {
+	dir := t.TempDir()
+	r := &Repo{Name: "demo", Path: dir, Log: events.Open(dir, "demo")}
+	n := &fakeNotifier{}
+	d := New(&config.Global{}, []*Repo{r}, nil, n, nil)
+	ev := events.Event{Bead: "t-1", Title: "Task", Event: events.ReadyToMerge, Detail: "sha1"}
+	notice := notify.Notice{Kind: notify.ReadyToMerge, Repo: r.Name, Bead: "t-1", Title: "Task", Line: "Ready."}
+
+	d.noticeOnce(context.Background(), r, ev, notice)
+	d.noticeOnce(context.Background(), r, ev, notice)
+	if got := len(n.messages()); got != 1 {
+		t.Fatalf("sent %d messages for duplicate event, want 1", got)
+	}
+	if got, want := n.messages()[0].Text, notice.Message().Text; got != want {
+		t.Errorf("message = %q, want %q", got, want)
+	}
+
+	ev.Detail = "sha2"
+	d.noticeOnce(context.Background(), r, ev, notice)
+	if got := len(n.messages()); got != 2 {
+		t.Fatalf("sent %d messages after new detail, want 2", got)
+	}
+	evs, err := events.Read(events.Path(dir))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(evs) != 2 {
+		t.Fatalf("logged %d events, want 2: %+v", len(evs), evs)
 	}
 }
