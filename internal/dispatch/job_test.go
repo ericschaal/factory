@@ -247,7 +247,7 @@ func TestFinishJob(t *testing.T) {
 		if record.Mode != "" || j.cleaned {
 			t.Errorf("unexpected completion record=%+v cleaned=%v", *record, j.cleaned)
 		}
-		if !r.Log.SeenEvent(b.ID, events.RunRetried) {
+		if !r.Log.Seen(b.ID, events.RunRetried, "result rejected, repair turn 1") {
 			t.Errorf("expected %s event", events.RunRetried)
 		}
 	})
@@ -256,7 +256,7 @@ func TestFinishJob(t *testing.T) {
 		t.Parallel()
 		be := &stubRepairBackend{err: errors.New("backend unavailable")}
 		j := &finishStubJob{skillName: runrec.SkillImplement, checkErr: errors.New("wrong head")}
-		d, _, lr, b, record := newSetup(t, j, false, be)
+		d, r, lr, b, record := newSetup(t, j, false, be)
 		d.finishJob(t.Context(), lr, b, pipeline.State{}, pipeline.Exit{Result: agentrun.Result{Structured: []byte("{}")}})
 		if lr.repairs != 1 {
 			t.Errorf("repairs = %d, want 1", lr.repairs)
@@ -264,7 +264,13 @@ func TestFinishJob(t *testing.T) {
 		if record.Mode != runrec.ModeCrash {
 			t.Errorf("record mode = %q, want %q", record.Mode, runrec.ModeCrash)
 		}
-		want := "the implement-bead result was rejected after 1 repair turns: backend unavailable"
+		if r.Log.Seen(b.ID, events.RunRetried, "result rejected, repair turn 1") {
+			t.Error("recorded a repair turn that never started")
+		}
+		if !r.Log.Seen(b.ID, events.RunRetried, "crash, failure 1 → retry") {
+			t.Error("missing fresh-run retry")
+		}
+		want := "the implement-bead result was rejected: wrong head. Could not start repair: backend unavailable"
 		if !strings.Contains(record.Handoff, want) {
 			t.Errorf("handoff = %q, want substring %q", record.Handoff, want)
 		}
