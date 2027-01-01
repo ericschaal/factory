@@ -2,11 +2,22 @@ package main
 
 import (
 	"context"
+	"os"
 	"strings"
 	"testing"
 
 	"github.com/alecthomas/kong"
 )
+
+const testMainEnv = "FACTORY_TEST_MAIN"
+
+func TestMain(m *testing.M) {
+	if os.Getenv(testMainEnv) != "" {
+		main()
+		return
+	}
+	os.Exit(m.Run())
+}
 
 func TestParseFreeText(t *testing.T) {
 	tests := []struct {

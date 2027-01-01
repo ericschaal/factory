@@ -1386,7 +1386,9 @@ func TestE2EDropStripsLabelsAndLogsRequest(t *testing.T) {
 		t.Fatal(err)
 	}
 	// Pause the factory so the first tick notices the bead without claiming it.
-	Pause(h.d.Control, h.d.Repos, true)
+	if _, err := Pause(h.d.Control, h.d.Repos, true); err != nil {
+		t.Fatal(err)
+	}
 	h.tick()
 	if got := h.beadEvents(id, events.BeadFiled); len(got) != 1 {
 		t.Fatalf("after first tick: %d bead.filed events (%+v), want 1", len(got), got)
