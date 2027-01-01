@@ -38,7 +38,7 @@ func RequestReplan(ctx context.Context, r *Repo, id, seen string, answers []pipe
 	if err := pipeline.Replannable(b); err != nil {
 		return "", fmt.Errorf("%s: %w", id, err)
 	}
-	s, err := r.state(ctx, b)
+	s, _, err := pipeline.LoadState(b)
 	if err != nil {
 		return "", err
 	}
@@ -260,7 +260,7 @@ func CancelReplan(ctx context.Context, r *Repo, id string) (string, error) {
 	if !b.Has(beads.Replan) {
 		return "", fmt.Errorf("%s is not with the planner", id)
 	}
-	s, err := r.state(ctx, b)
+	s, _, err := pipeline.LoadState(b)
 	if err != nil {
 		return "", err
 	}

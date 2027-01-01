@@ -104,7 +104,7 @@ func answer(ctx context.Context, r *Repo, id, text string, grants []string, to s
 	if err := pipeline.CheckWaiting(b); err != nil {
 		return "", err
 	}
-	s, err := r.state(ctx, b)
+	s, _, err := pipeline.LoadState(b)
 	if err != nil {
 		return "", err
 	}

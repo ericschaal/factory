@@ -86,7 +86,7 @@ func (d *Dispatcher) observe(ctx context.Context, r *Repo, b *beads.Bead, withPR
 }
 
 func (r *Repo) observe(ctx context.Context, b *beads.Bead, withPR bool) (pipeline.View, error) {
-	s, err := r.state(ctx, b)
+	s, _, err := pipeline.LoadState(b)
 	if err != nil {
 		return pipeline.View{}, err
 	}

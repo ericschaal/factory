@@ -13,14 +13,6 @@ import (
 	"github.com/ericschaal/factory/internal/runrec"
 )
 
-// state is the bead's pipeline state, as stored on it. A bead the
-// dispatcher has not written yet has none: its state is empty. b must come
-// from a list or show made just now.
-func (r *Repo) state(_ context.Context, b *beads.Bead) (pipeline.State, error) {
-	s, _, err := pipeline.LoadState(b)
-	return s, err
-}
-
 // sweep counts successful repairs. A concurrent edit takes precedence.
 func sweep(ctx context.Context, r *Repo, status, label string, repair func(*beads.Bead) (bool, error)) (int, error) {
 	unlock, err := r.lockBacklog(ctx) // from the read through the guarded writes
@@ -52,7 +44,7 @@ type repairRule func(*beads.Bead, pipeline.State) (update pipeline.LifecycleUpda
 // the revision for a guarded write, so recheck the rule on that read.
 func (r *Repo) repairLifecycle(ctx context.Context, id string, snapshot *beads.Bead, rule repairRule) (bool, error) {
 	if snapshot != nil {
-		s, err := r.state(ctx, snapshot)
+		s, _, err := pipeline.LoadState(snapshot)
 		if err != nil && snapshot.Status != beads.StatusClosed {
 			return false, err
 		}
@@ -64,7 +56,7 @@ func (r *Repo) repairLifecycle(ctx context.Context, id string, snapshot *beads.B
 	if err != nil {
 		return false, err
 	}
-	s, readErr := r.state(ctx, b)
+	s, _, readErr := pipeline.LoadState(b)
 	m, writeState, apply := rule(b, s)
 	if !apply {
 		return false, nil
@@ -116,7 +108,7 @@ func (r *Repo) read(ctx context.Context, id string) (*beads.Bead, pipeline.State
 	if err != nil {
 		return nil, pipeline.State{}, err
 	}
-	s, err := r.state(ctx, b)
+	s, _, err := pipeline.LoadState(b)
 	if err != nil {
 		return nil, pipeline.State{}, err
 	}

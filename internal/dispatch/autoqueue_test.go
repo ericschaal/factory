@@ -372,7 +372,7 @@ func TestE2EParkRacesRefinement(t *testing.T) {
 		t.Fatal(err)
 	}
 	read := h.show(id) // what Not now reads
-	s, err := h.r.state(h.ctx, read)
+	s, _, err := pipeline.LoadState(read)
 	if err != nil {
 		t.Fatal(err)
 	}

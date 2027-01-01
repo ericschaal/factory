@@ -196,6 +196,7 @@ var ErrStateUnreadable = errors.New("unreadable state")
 
 // LoadState reads the state stored on a bead. ok is false when the bead has
 // none. A state this dispatcher cannot read is an error, never a guess.
+// For current state, pass a fresh List or Show snapshot.
 func LoadState(b *beadtype.Bead) (s State, ok bool, err error) {
 	raw, ok := b.Metadata[beadtype.MetaKey]
 	if !ok || len(raw) == 0 || string(raw) == "null" {

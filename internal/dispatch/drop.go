@@ -160,7 +160,7 @@ func (d *Dispatcher) dropRequested(ctx context.Context, r *Repo, bs []beads.Bead
 		default:
 			continue
 		}
-		s, stateErr := r.state(ctx, b)
+		s, _, stateErr := pipeline.LoadState(b)
 		if stateErr != nil {
 			// Still dropped: the PR is found by its branch instead.
 			d.logf("%s %s: drop: %v", r.Name, b.ID, stateErr)

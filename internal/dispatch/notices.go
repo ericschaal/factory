@@ -67,7 +67,7 @@ func (d *Dispatcher) mergeHeld(ctx context.Context, r *Repo, b *beads.Bead, err 
 // is bound to the bead's latest question in b's state, which an escalation
 // without one leaves as it is.
 func (d *Dispatcher) escalated(ctx context.Context, r *Repo, b *beads.Bead, kind notify.Kind, q *contract.Question, pr string) {
-	s, _ := r.state(ctx, b)
+	s, _, _ := pipeline.LoadState(b)
 	n := notify.Notice{Kind: kind, Repo: r.Name, Bead: b.ID, Title: b.Title, Link: pr,
 		Line:    "It needs you, but no question was recorded. Reply with what to do.",
 		Options: []notify.Option{{Label: "Stop", Data: answerData(r.Name, b.ID, s.QuestionID(), "stop")}}}
