@@ -3,8 +3,6 @@ package dispatch
 import (
 	"context"
 	"fmt"
-	"maps"
-	"slices"
 	"strings"
 	"time"
 
@@ -14,31 +12,6 @@ import (
 	"github.com/ericschaal/factory/internal/github"
 	"github.com/ericschaal/factory/internal/pipeline"
 )
-
-// renderNeedsYou is the section that opens Status.
-func renderNeedsYou(items []pipeline.LeadItem) string {
-	if len(items) == 0 {
-		return "Nothing needs you\n"
-	}
-	actionW, beadW := 0, 0
-	for _, it := range items {
-		actionW = max(actionW, len(it.Action))
-		beadW = max(beadW, len(it.Bead))
-	}
-	var b strings.Builder
-	b.WriteString("Needs you\n")
-	for _, it := range items {
-		fmt.Fprintf(&b, "  %-*s %-*s %q", actionW, it.Action, beadW, it.Bead, it.Title)
-		if it.Detail != "" {
-			fmt.Fprintf(&b, ": %s", it.Detail)
-		}
-		if it.Link != "" {
-			fmt.Fprintf(&b, "  %s", it.Link)
-		}
-		b.WriteString("\n")
-	}
-	return b.String()
-}
 
 // needsYou lists what waits on the lead in one repo: what pipeline.NeedOf
 // says of each bead, with the PRs to merge by hand after the rest.
@@ -107,32 +80,9 @@ func Status(ctx context.Context, g *config.Global, ctrl config.ControlFile, repo
 		}
 		items = append(items, its...)
 	}
-	out := statusHeader(g, ctrl, now) + "\n" + renderNeedsYou(items) + rest.String()
+	c, ctrlErr := ctrl.Load()
+	out := pipeline.StatusHeader(Running(), c, ctrlErr, g.Cap, g.AutoMerge, now) + "\n" + pipeline.RenderNeedsYou(items) + rest.String()
 	return strings.TrimSpace(out)
-}
-
-// statusHeader is the line on the factory itself.
-func statusHeader(g *config.Global, ctrl config.ControlFile, now time.Time) string {
-	c, err := ctrl.Load()
-	if err != nil {
-		return fmt.Sprintf("factory: control state unreadable, new runs held (%v)\n", err)
-	}
-	state := "running"
-	switch {
-	case !Running():
-		state = "stopped (no factory run)"
-	case c.Paused:
-		state = "paused"
-	}
-	var limits []string
-	for s, l := range pipeline.InForce(c.Limits, now) {
-		limits = append(limits, s+" usage limit until "+l.Until.Local().Format("Mon 15:04"))
-	}
-	slices.Sort(limits)
-	if len(limits) > 0 {
-		state += "; " + strings.Join(limits, ", ")
-	}
-	return fmt.Sprintf("factory: %s, cap %d, auto-merge %v\n", state, g.Cap, g.AutoMerge)
 }
 
 // status writes the repo's beads in the pipeline to w and returns what
@@ -177,32 +127,6 @@ func (r *Repo) status(ctx context.Context, w *strings.Builder, g *config.Global,
 			isReady[x.ID] = true
 		}
 	}
-	renderStatus(w, pipeline.Status(all, prs, isReady, holders, g.PathScheduling), holders)
+	w.WriteString(pipeline.RenderStatus(pipeline.Status(all, prs, isReady, holders, g.PathScheduling), holders))
 	return items, nil
-}
-
-// renderStatus writes one repo's listed beads, then the counts of the rest.
-func renderStatus(w *strings.Builder, st pipeline.RepoStatus, holders map[string]string) {
-	for _, row := range st.Listed {
-		fmt.Fprintf(w, "  %-8s %-9s %-14s %q", strings.TrimPrefix(row.Stage, "stage:"), row.Word, row.ID, row.Title)
-		if row.PR != "" {
-			fmt.Fprintf(w, "  %s", row.PR)
-		}
-		w.WriteString("\n")
-	}
-	if st.Slot > 0 {
-		fmt.Fprintf(w, "  %d more bead(s) waiting for an agent slot\n", st.Slot)
-	}
-	if st.Dep > 0 {
-		fmt.Fprintf(w, "  %d bead(s) waiting on a dependency\n", st.Dep)
-	}
-	for _, a := range slices.Sorted(maps.Keys(st.Work)) {
-		fmt.Fprintf(w, "  %d bead(s) waiting on %s, held by %s\n", st.Work[a], a, holders[a])
-	}
-	if st.ToApprove > 0 {
-		fmt.Fprintf(w, "  %d bead(s) ready in the Backlog name a risk and wait for you to approve them (factory approve <id>)\n", st.ToApprove)
-	}
-	if st.Unplanned > 0 {
-		fmt.Fprintf(w, "  %d bead(s) with no stage, waiting for planning\n", st.Unplanned)
-	}
 }
