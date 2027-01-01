@@ -4,6 +4,8 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"slices"
@@ -931,6 +933,81 @@ func TestReplanConfirmReadBack(t *testing.T) {
 			}
 			if b.Has(beads.Ready) != tt.wantReady || b.Has(beads.Replan) {
 				t.Errorf("bead labels = %v, want ready=%v and no replan label", b.Labels, tt.wantReady)
+			}
+		})
+	}
+}
+
+func TestReplanRecordsOutcome(t *testing.T) {
+	t.Parallel()
+	const id = "demo-1"
+	now := time.Date(2026, 12, 31, 12, 0, 0, 0, time.UTC)
+	limit := fmt.Errorf("turn: %w", &agentrun.LimitError{Reset: now.Add(time.Hour)})
+	long := strings.Repeat("no sandbox ", 40) + "left"
+	for _, tt := range []struct {
+		name       string
+		shutdown   bool
+		result     agentrun.Result
+		startErr   error
+		wantDetail string
+		wantStop   events.StopCause
+		wantPaused bool
+		wantFailed string // on the bead; "" leaves it marked for replan
+	}{
+		{name: "usage limit", result: agentrun.Result{Err: limit}, wantDetail: "usage limit", wantStop: events.StopUsageLimit, wantPaused: true},
+		{name: "usage limit during a shutdown", shutdown: true, result: agentrun.Result{Err: limit}, wantDetail: "usage limit", wantStop: events.StopUsageLimit, wantPaused: true},
+		{name: "shutdown", shutdown: true, result: agentrun.Result{Killed: true}, wantDetail: "interrupted", wantStop: events.StopInterrupted},
+		{name: "failure", startErr: errors.New(long), wantDetail: "failed: " + pipeline.OneLine("the planner could not start: "+long, 200),
+			wantFailed: "the planner could not start: " + long},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			r := NewRepo(filepath.Join(t.TempDir(), "demo"), &config.Repo{Models: config.Models{Plan: config.ModelList{"claude:sonnet"}}})
+			store := newMemBeadStore(beads.Bead{ID: id, Title: "Export run history", Type: "task", Status: beads.StatusOpen, Labels: []string{beads.Replan}})
+			r.BD = store
+			be := planningStartFunc{start: func(context.Context, agent.Spec) (agent.Run, error) {
+				if tt.startErr != nil {
+					return nil, tt.startErr
+				}
+				if tt.shutdown {
+					cancel()
+				}
+				return completionRun{result: tt.result}, nil
+			}}
+			d := New(&config.Global{Cap: 1, RepoCap: 1}, []*Repo{r}, map[string]agent.Backend{"claude": be}, nil, io.Discard)
+			d.Control = config.ControlFile(filepath.Join(t.TempDir(), "control.json"))
+			d.SetNow(func() time.Time { return now })
+			d.Workspace = newFakeWorkspace(t.TempDir())
+
+			d.replan(ctx, r, "factory-replan-outcome", "ws-outcome", id, "claude:sonnet")
+
+			evs, err := events.Read(events.Path(r.Path))
+			if err != nil {
+				t.Fatal(err)
+			}
+			evs = slices.DeleteFunc(evs, func(e events.Event) bool { return e.Event != events.ReplanEnded })
+			if len(evs) != 1 || evs[0].Detail != tt.wantDetail || evs[0].Stop != tt.wantStop {
+				t.Errorf("%s = %+v, want one with detail %q and stop %q", events.ReplanEnded, evs, tt.wantDetail, tt.wantStop)
+			}
+			ctrl, err := d.Control.Load()
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, paused := ctrl.Limits["claude"]; paused != tt.wantPaused {
+				t.Errorf("limits = %+v, want claude paused = %t", ctrl.Limits, tt.wantPaused)
+			}
+			b, err := store.Show(t.Context(), id)
+			if err != nil {
+				t.Fatal(err)
+			}
+			s, _, err := pipeline.LoadState(b)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if s.ReplanFailed != tt.wantFailed || b.Has(beads.Replan) != (tt.wantFailed == "") {
+				t.Errorf("bead labels %v, failure %q; want failure %q, marked for replan only without one", b.Labels, s.ReplanFailed, tt.wantFailed)
 			}
 		})
 	}
