@@ -113,7 +113,7 @@ func TestRecordSessionLimit(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			dir := t.TempDir()
 			control := config.ControlFile(filepath.Join(t.TempDir(), "state.json"))
-			if err := control.Save(&config.Control{Limits: c.before}); err != nil {
+			if _, err := control.Update(func(ctl *config.Control) { *ctl = config.Control{Limits: c.before} }); err != nil {
 				t.Fatal(err)
 			}
 			r := &Repo{Name: "r", Path: dir, Log: events.Open(dir, "r")}
