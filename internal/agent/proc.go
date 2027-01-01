@@ -168,7 +168,6 @@ func (p *proc) wait() {
 }
 
 func (p *proc) Wait() agentrun.Result { <-p.done; return p.res }
-func (p *proc) PID() int              { return p.cmd.Process.Pid }
 
 func terminateGroup(pgid int) error {
 	return stopGroup(context.Background(), pgid, syscall.SIGKILL, 2*time.Second)
