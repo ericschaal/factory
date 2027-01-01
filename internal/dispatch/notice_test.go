@@ -3,6 +3,7 @@ package dispatch
 import (
 	"bytes"
 	"context"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -50,18 +51,28 @@ func TestEscalatedShowsQuestion(t *testing.T) {
 	if got := h.n.sent[0].Text; got != want {
 		t.Errorf("got\n%s\nwant\n%s", got, want)
 	}
-	h.d.HandleReply(h.ctx, notify.Reply{Data: answerData("t", id, rec.Question.ID, "more")})
+	qid := rec.Question.ID
+	summary := []notify.Option{
+		{Label: "OK", Data: answerData("t", id, qid, "ok")},
+		{Label: "Stop", Data: answerData("t", id, qid, "stop")},
+		{Label: "Tell me more", Data: answerData("t", id, qid, "more")},
+	}
+	if got := h.n.sent[0].Options; !slices.Equal(got, summary) {
+		t.Fatalf("summary buttons %+v, want %+v", got, summary)
+	}
+	h.tap(h.n.sent[0], "Tell me more")
 	m := h.n.sent[1]
 	want = "<b>❓ Your call</b> Asks\nKeep the v1 endpoint?\nA) Keep it: old clients keep working\nB) Remove it: a smaller API\nRecommended: A, because old clients use it.\n<i>[t] " + id + "</i>"
 	if m.Text != want {
 		t.Errorf("got\n%s\nwant\n%s", m.Text, want)
 	}
-	var labels []string
-	for _, o := range m.Options {
-		labels = append(labels, o.Label)
+	full := []notify.Option{
+		{Label: "A", Data: answerData("t", id, qid, "A")},
+		{Label: "B", Data: answerData("t", id, qid, "B")},
+		{Label: "Stop", Data: answerData("t", id, qid, "stop")},
 	}
-	if strings.Join(labels, ",") != "A,B,Stop" {
-		t.Errorf("buttons %v", labels)
+	if !slices.Equal(m.Options, full) {
+		t.Errorf("full question buttons %+v, want %+v", m.Options, full)
 	}
 }
 

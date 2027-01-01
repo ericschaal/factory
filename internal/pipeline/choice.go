@@ -78,3 +78,53 @@ func Choose(s State, choice string) (c Choice, ok bool) {
 	}
 	return c, true
 }
+
+// QuestionNotice pairs the lead's prompt with the answers available on it.
+type QuestionNotice struct {
+	Line    string
+	Body    []string
+	Buttons []AnswerButton
+}
+
+// AnswerButton identifies the question a press applies to, even after a later escalation.
+type AnswerButton struct {
+	Label      string
+	QuestionID string
+	Choice     string
+}
+
+func stopButton(id string) AnswerButton {
+	return AnswerButton{Label: "Stop", QuestionID: id, Choice: "stop"}
+}
+
+// EscalationNotice binds Stop to the latest stored question when the escalation has no new one.
+func EscalationNotice(s State, q *contract.Question) QuestionNotice {
+	if q == nil {
+		return QuestionNotice{
+			Line:    "It needs you, but no question was recorded. Reply with what to do.",
+			Buttons: []AnswerButton{stopButton(s.QuestionID())},
+		}
+	}
+	return QuestionNotice{
+		Line: q.Line(),
+		Buttons: []AnswerButton{
+			{Label: "OK", QuestionID: q.ID, Choice: "ok"},
+			stopButton(q.ID),
+			{Label: "Tell me more", QuestionID: q.ID, Choice: "more"},
+		},
+	}
+}
+
+// FullQuestion presents the options for Tell me more.
+func FullQuestion(q contract.Question) QuestionNotice {
+	n := QuestionNotice{
+		Line: q.Ask,
+		Body: strings.Split(strings.TrimSpace(q.OptionsText()), "\n"),
+	}
+	for i := range q.Options {
+		letter := string(rune('A' + i))
+		n.Buttons = append(n.Buttons, AnswerButton{Label: letter, QuestionID: q.ID, Choice: letter})
+	}
+	n.Buttons = append(n.Buttons, stopButton(q.ID))
+	return n
+}

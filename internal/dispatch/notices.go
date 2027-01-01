@@ -225,24 +225,11 @@ func (d *Dispatcher) mergeHeld(ctx context.Context, r *Repo, b *beads.Bead, err 
 			Body: []string{fix}})
 }
 
-// escalated logs an escalation and asks the lead the way an engineer asks
-// a lead: the recommended path, with OK, Stop and Tell me more. Nothing
-// moves on silence; the bead waits for the answer. Without a question q, Stop
-// is bound to the bead's latest question in b's state, which an escalation
-// without one leaves as it is.
 func (d *Dispatcher) escalated(ctx context.Context, r *Repo, b *beads.Bead, kind notify.Kind, q *contract.Question, pr string) {
 	s, _, _ := pipeline.LoadState(b)
+	prompt := pipeline.EscalationNotice(s, q)
 	n := notify.Notice{Kind: kind, Repo: r.Name, Bead: b.ID, Title: b.Title, Link: pr,
-		Line:    "It needs you, but no question was recorded. Reply with what to do.",
-		Options: []notify.Option{{Label: "Stop", Data: answerData(r.Name, b.ID, s.QuestionID(), "stop")}}}
-	if q != nil {
-		n.Line = q.Line()
-		n.Options = []notify.Option{
-			{Label: "OK", Data: answerData(r.Name, b.ID, q.ID, "ok")},
-			{Label: "Stop", Data: answerData(r.Name, b.ID, q.ID, "stop")},
-			{Label: "Tell me more", Data: answerData(r.Name, b.ID, q.ID, "more")},
-		}
-	}
+		Line: prompt.Line, Body: prompt.Body, Options: answerOptions(r.Name, b.ID, prompt.Buttons)}
 	d.recordBeadEvent(r, events.Event{Bead: b.ID, Title: b.Title, Event: events.Escalated, Detail: pipeline.OneLine(n.Line, 160), Link: pr})
 	d.send(ctx, n.Message())
 }

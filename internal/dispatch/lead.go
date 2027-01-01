@@ -20,6 +20,14 @@ func answerData(repo, bead, qid, choice string) string {
 	return "ans|" + repoKey(repo) + "|" + bead + "|" + qid + "|" + choice
 }
 
+func answerOptions(repo, bead string, buttons []pipeline.AnswerButton) []notify.Option {
+	options := make([]notify.Option, len(buttons))
+	for i, b := range buttons {
+		options[i] = notify.Option{Label: b.Label, Data: answerData(repo, bead, b.QuestionID, b.Choice)}
+	}
+	return options
+}
+
 func repoKey(name string) string {
 	sum := sha256.Sum256([]byte(name))
 	return hex.EncodeToString(sum[:4])
@@ -130,22 +138,15 @@ func (d *Dispatcher) stop(ctx context.Context, r *Repo, id, qid string) string {
 	return d.drop(ctx, r, id)
 }
 
-// more is Tell me more: the question in full, with a button for each
-// option. It changes nothing; the bead keeps waiting.
 func (d *Dispatcher) more(ctx context.Context, r *Repo, id, qid string) {
 	b, s, err := r.question(ctx, id, qid)
 	if err != nil {
 		d.send(ctx, notify.Message{Text: fmt.Sprintf("%s: %v", notify.Tag(r.Name, id), err), Thread: notify.Tag(r.Name, id)})
 		return
 	}
-	q := s.Question
-	n := notify.Notice{Kind: notify.Decision, Repo: r.Name, Bead: id, Title: b.Title, Line: q.Ask,
-		Body: strings.Split(strings.TrimSpace(q.OptionsText()), "\n")}
-	for i := range q.Options {
-		l := string(rune('A' + i))
-		n.Options = append(n.Options, notify.Option{Label: l, Data: answerData(r.Name, id, q.ID, l)})
-	}
-	n.Options = append(n.Options, notify.Option{Label: "Stop", Data: answerData(r.Name, id, q.ID, "stop")})
+	prompt := pipeline.FullQuestion(*s.Question)
+	n := notify.Notice{Kind: notify.Decision, Repo: r.Name, Bead: id, Title: b.Title,
+		Line: prompt.Line, Body: prompt.Body, Options: answerOptions(r.Name, id, prompt.Buttons)}
 	d.send(ctx, n.Message())
 }
 

@@ -62,3 +62,48 @@ func TestChoose(t *testing.T) {
 		})
 	}
 }
+
+func TestQuestionNotices(t *testing.T) {
+	stored := State{Question: &contract.Question{ID: "7"}}
+	q := contract.Question{
+		ID: "8", Proposal: "I'll keep it.", Ask: "Keep the endpoint?",
+		Options: []contract.Option{
+			{Choice: "Remove it", Consequence: "smaller API"},
+			{Choice: "Keep it", Consequence: "old clients work"},
+			{Choice: "Deprecate it", Consequence: "clients get a warning"},
+		},
+		Pick: "B", Why: "old clients still use it.",
+	}
+	const fallback = "It needs you, but no question was recorded. Reply with what to do."
+	for _, c := range []struct {
+		name      string
+		got, want QuestionNotice
+	}{
+		{"new question", EscalationNotice(stored, &q), QuestionNotice{
+			Line:    "I'll keep it. OK?",
+			Buttons: []AnswerButton{{"OK", "8", "ok"}, {"Stop", "8", "stop"}, {"Tell me more", "8", "more"}},
+		}},
+		{"only a stored question", EscalationNotice(stored, nil), QuestionNotice{
+			Line: fallback, Buttons: []AnswerButton{{"Stop", "7", "stop"}},
+		}},
+		{"no question yet", EscalationNotice(State{}, nil), QuestionNotice{
+			Line: fallback, Buttons: []AnswerButton{{"Stop", "", "stop"}},
+		}},
+		{"tell me more", FullQuestion(q), QuestionNotice{
+			Line: "Keep the endpoint?",
+			Body: []string{
+				"A) Remove it: smaller API",
+				"B) Keep it: old clients work",
+				"C) Deprecate it: clients get a warning",
+				"Recommended: B, because old clients still use it.",
+			},
+			Buttons: []AnswerButton{{"A", "8", "A"}, {"B", "8", "B"}, {"C", "8", "C"}, {"Stop", "8", "stop"}},
+		}},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			if !reflect.DeepEqual(c.got, c.want) {
+				t.Errorf("got %+v, want %+v", c.got, c.want)
+			}
+		})
+	}
+}
