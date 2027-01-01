@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"strings"
 
 	"github.com/ericschaal/factory/internal/beads"
 	"github.com/ericschaal/factory/internal/events"
@@ -294,18 +293,14 @@ func (d *Dispatcher) unreadyDependents(ctx context.Context, r *Repo, b *beads.Be
 	if err != nil {
 		return nil, err
 	}
-	var lines []string
+	outcomes := make([]pipeline.DependentOutcome, 0, len(blocked))
 	for _, x := range blocked {
 		dep, err := r.BD.Show(ctx, x.ID)
 		if err != nil {
 			return nil, err
 		}
 		step := pipeline.DropDependent(dep, r.Log.Seen(dep.ID, events.BeadUnreadied, b.ID))
-		putBack := fmt.Sprintf("Not ready any more, as it builds on this: %s %q", dep.ID, dep.Title)
-		switch step {
-		case pipeline.DependentUnreadied:
-			lines = append(lines, putBack)
-		case pipeline.DependentUnready:
+		if step == pipeline.DependentUnready {
 			s, _, _ := pipeline.LoadState(dep) // one that cannot be read is put back all the same
 			u, _, err := lifecycleMove(dep, s, pipeline.LifecycleAction{Kind: pipeline.MoveUnready})
 			if err != nil {
@@ -324,21 +319,12 @@ func (d *Dispatcher) unreadyDependents(ctx context.Context, r *Repo, b *beads.Be
 				if err := r.Log.Add(events.Event{Bead: dep.ID, Title: dep.Title, Event: events.BeadUnreadied, Detail: b.ID}); err != nil {
 					d.logf("%s %s: log: %v", r.Name, dep.ID, err)
 				}
-				lines = append(lines, putBack)
+				step = pipeline.DependentUnreadied
 			}
 		}
-		if step == pipeline.DependentLeave {
-			where := strings.TrimSpace(strings.TrimPrefix(dep.Stage(), "stage:") + " " + dep.Status)
-			if dep.Assignee != "" {
-				where += ", held by " + dep.Assignee
-			}
-			lines = append(lines, fmt.Sprintf("Left as it is (%s): %s %q", where, dep.ID, dep.Title))
-		}
+		outcomes = append(outcomes, pipeline.DependentOutcome{Bead: dep, Step: step})
 	}
-	if len(lines) > 0 {
-		lines = append(lines, "Re-plan or drop them.")
-	}
-	return lines, nil
+	return pipeline.DependentNotice(outcomes), nil
 }
 
 // dropFailed logs a drop that failed and tells the lead once per distinct

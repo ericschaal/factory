@@ -1,6 +1,7 @@
 package pipeline
 
 import (
+	"fmt"
 	"slices"
 	"strings"
 
@@ -106,9 +107,8 @@ const (
 	// DependentLeave: claimed, waiting, or past stage:implement; it is left
 	// as it is and named to the lead.
 	DependentLeave
-	// DependentUnreadied: open, unclaimed, with no stage, and an earlier try
-	// of this drop took stage:implement off; nothing to write, but it is
-	// named to the lead as put back.
+	// DependentUnreadied: this drop took stage:implement off on this
+	// attempt or an earlier one.
 	DependentUnreadied
 )
 
@@ -127,6 +127,34 @@ func DropDependent(b *beadtype.Bead, putBack bool) DependentStep {
 		return DependentSkip
 	}
 	return DependentLeave
+}
+
+// DependentOutcome pairs the bead as read with the final step after any guarded write.
+type DependentOutcome struct {
+	Bead *beadtype.Bead
+	Step DependentStep
+}
+
+// DependentNotice returns the dependent lines of a drop notice in input order.
+func DependentNotice(outcomes []DependentOutcome) []string {
+	var lines []string
+	for _, outcome := range outcomes {
+		dep := outcome.Bead
+		switch outcome.Step {
+		case DependentUnreadied:
+			lines = append(lines, fmt.Sprintf("Not ready any more, as it builds on this: %s %q", dep.ID, dep.Title))
+		case DependentLeave:
+			where := strings.TrimSpace(strings.TrimPrefix(dep.Stage(), "stage:") + " " + dep.Status)
+			if dep.Assignee != "" {
+				where += ", held by " + dep.Assignee
+			}
+			lines = append(lines, fmt.Sprintf("Left as it is (%s): %s %q", where, dep.ID, dep.Title))
+		}
+	}
+	if len(lines) > 0 {
+		lines = append(lines, "Re-plan or drop them.")
+	}
+	return lines
 }
 
 // The close reasons the dispatcher writes, and how a closed bead was closed.
