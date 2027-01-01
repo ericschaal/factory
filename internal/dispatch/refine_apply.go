@@ -84,7 +84,11 @@ func (d *Dispatcher) applyRefine(ctx context.Context, r *Repo, clock func() time
 	if skipped > 0 {
 		d.logf("%s: refinement %s skipped %d moves: changed since the brief, or could not be written", r.Name, id, skipped)
 	}
-	return refineMessage(done, ready), rw
+	line, body := pipeline.RefineNotice(done, ready)
+	if line == "" {
+		return nil, rw
+	}
+	return &notify.Notice{Kind: notify.Refined, Line: line, Body: body}, rw
 }
 
 type roundWrites struct {
@@ -190,30 +194,4 @@ func refineUpdate(cur *beads.Bead, w pipeline.RefineWrite) beads.Update {
 func before(b *beads.Bead) string {
 	return fmt.Sprintf("Before: %s, P%d, labels %s\nTitle: %s\nDescription:\n%s\nDesign:\n%s\nCriteria:\n%s",
 		b.Status, b.Priority, strings.Join(b.Labels, " "), b.Title, b.Description, b.Design, b.AcceptanceCriteria)
-}
-
-// refineReady is how many beads made ready the refinement notice names.
-const refineReady = 3
-
-// refineMessage is the lead's notice of a round: a count line, and the beads
-// made ready, since those are what the factory builds next. The rest is in
-// the event log. A round that changed nothing sends nothing.
-func refineMessage(done map[string]int, ready []string) *notify.Notice {
-	var parts []string
-	for _, k := range []struct{ key, word string }{{"ready", "made ready"}, {"update", "updated"}, {"rate", "rated"}, {"plan", "sent to the planner"}, {"defer", "deferred"}, {"close", "closed"}, {"idea", "new ideas"}} {
-		if n := done[k.key]; n > 0 {
-			parts = append(parts, fmt.Sprintf("%d %s", n, k.word))
-		}
-	}
-	if len(parts) == 0 {
-		return nil
-	}
-	if more := len(ready) - refineReady; more > 0 {
-		ready = append(ready[:refineReady], fmt.Sprintf("and %d more", more))
-	}
-	n := &notify.Notice{Kind: notify.Refined, Line: strings.Join(parts, ", ") + "."}
-	for _, l := range ready {
-		n.Body = append(n.Body, "Ready: "+l)
-	}
-	return n
 }
