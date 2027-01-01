@@ -2,6 +2,7 @@ package dispatch
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"path/filepath"
@@ -121,6 +122,25 @@ func (s statusStore) KVGet(_ context.Context, key string) (string, bool, error) 
 func TestStatusNeedsYouFailedReads(t *testing.T) {
 	const active = "open,in_progress,blocked"
 	asks := []beads.Bead{{ID: "t-1", Title: "Asks", Status: beads.StatusBlocked, Labels: []string{beads.NeedsHuman}}}
+	withState := func(raw string, stages ...string) statusStore {
+		b := asks[0]
+		b.Labels = append([]string{beads.NeedsHuman}, stages...)
+		b.Metadata = map[string]json.RawMessage{beads.MetaKey: json.RawMessage(raw)}
+		return statusStore{beads: []beads.Bead{b}}
+	}
+	bad := withState(`{"v":` + strings.Repeat("9", 200) + `}`)
+	_, _, decodeErr := pipeline.LoadState(&bad.beads[0])
+	if decodeErr == nil || len(decodeErr.Error()) <= 160 {
+		t.Fatalf("want a long decode error, got %v", decodeErr)
+	}
+	const unread = "Needs you\n  answer t-1 \"Asks\": could not read the question: "
+	const commands = "bd update t-1 --unset-metadata " + beads.MetaKey +
+		`, then factory answer t-1 "<what to do>", or drop it: factory drop t-1` + "\n"
+	const hint = ". To start it over: " + commands
+	const resetPR = ". If this bead adopted an existing branch, do not reset it. Drop the bead, which leaves the branch and its PR open, " +
+		"then plan a new bead that adopts the branch. Otherwise the factory looks up the PR by branch after a reset. "
+	const resetChanges = "A reset also clears review and CI requests. Say what to change in your answer. "
+	version := unread + fmt.Sprintf("t-1: metadata %s: unreadable state: version -1, this dispatcher reads %d", beads.MetaKey, pipeline.StateVersion)
 	goals := map[string]string{BriefKey: `{"purpose":"p","goals":[{"id":"export","goal":"Export to CSV.","done":"d"}]}`}
 	locked := errors.New("database is locked\n(bd: exit status 1)")
 	long := errors.New("locked " + strings.Repeat("x", 200))
@@ -147,6 +167,27 @@ func TestStatusNeedsYouFailedReads(t *testing.T) {
 		{name: "long cause is cut",
 			demo: statusStore{listErr: map[string]error{active: long}},
 			want: "Needs you\n" + unchecked("beads", pipeline.OneLine(long.Error(), 160)), unavailable: true},
+		{name: "question state does not decode",
+			demo: bad,
+			want: unread + pipeline.OneLine(decodeErr.Error(), 160) + hint},
+		{name: "question state version unsupported",
+			demo: withState(`{"v":-1}`),
+			want: version + hint},
+		{name: "unreadable question at implement",
+			demo: withState(`{"v":-1}`, beads.StageImplement),
+			want: version + hint},
+		{name: "unreadable question at changes",
+			demo: withState(`{"v":-1}`, beads.StageChanges),
+			want: version + resetPR + resetChanges + "To reset: " + commands},
+		{name: "unreadable question at CI",
+			demo: withState(`{"v":-1}`, beads.StageCI),
+			want: version + resetPR + "To reset: " + commands},
+		{name: "unreadable question at review",
+			demo: withState(`{"v":-1}`, beads.StageReview),
+			want: version + resetPR + "To reset: " + commands},
+		{name: "unreadable question at merge",
+			demo: withState(`{"v":-1}`, beads.StageMerge),
+			want: version + resetPR + "To reset: " + commands},
 		{name: "brief unread",
 			demo: statusStore{beads: asks, kvErr: map[string]error{BriefKey: locked}},
 			want: "Needs you\n" + answer + unchecked("goals", "read the product brief: "+oneLine)},
@@ -223,6 +264,33 @@ func TestStatusFailedDependencyCheck(t *testing.T) {
 		row + "  2 more bead(s) waiting for an agent slot\n" + wait
 	if !strings.HasSuffix(st, want) {
 		t.Errorf("status:\n%s\nwant it to end with:\n%s", st, want)
+	}
+}
+
+func TestE2EStatusUnreadableQuestionRecovery(t *testing.T) {
+	h := newHarness(t, 1, true)
+	id := h.bead("Asks", "a.txt", "a\n", beads.NeedsHuman)
+	if err := h.bd.Update(h.ctx, id, "eric", beads.Update{
+		Status: beads.StatusBlocked, State: map[string]int{"v": pipeline.StateVersion + 1},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	st := Status(h.ctx, h.global, h.d.Control, h.d.Repos, h.d.Now())
+	reset := []string{"bd", "update", id, "--unset-metadata", beads.MetaKey}
+	want := strings.Join(reset, " ") + ", then factory answer " + id + ` "<what to do>"`
+	if !strings.Contains(st, want) {
+		t.Fatalf("status lacks %q:\n%s", want, st)
+	}
+
+	run(t, h.repo, reset[0], reset[1:]...)
+	if b := h.show(id); b.Status != beads.StatusBlocked || !b.Has(beads.NeedsHuman) {
+		t.Fatalf("after clearing state, want blocked with needs-human, got %s %v", b.Status, b.Labels)
+	}
+	if _, err := Answer(h.ctx, h.r, id, "Carry on."); err != nil {
+		t.Fatal(err)
+	}
+	if b := h.show(id); b.Status != beads.StatusOpen || b.Has(beads.NeedsHuman) {
+		t.Fatalf("after answering, want open without needs-human, got %s %v", b.Status, b.Labels)
 	}
 }
 
