@@ -22,7 +22,7 @@ import (
 func TestRenderNeedsYou(t *testing.T) {
 	cases := []struct {
 		name  string
-		items []leadItem
+		items []pipeline.LeadItem
 		want  string
 	}{
 		{
@@ -31,7 +31,7 @@ func TestRenderNeedsYou(t *testing.T) {
 		},
 		{
 			name: "answer only",
-			items: []leadItem{
+			items: []pipeline.LeadItem{
 				{Bead: "factory-5f6", Title: "Split it", Action: "answer", Detail: "Should it be split?", Link: "https://github.com/o/r/pull/3"},
 			},
 			want: "Needs you\n" +
@@ -39,7 +39,7 @@ func TestRenderNeedsYou(t *testing.T) {
 		},
 		{
 			name: "answer and merge",
-			items: []leadItem{
+			items: []pipeline.LeadItem{
 				{Bead: "t-1", Title: "Split it", Action: "answer", Detail: "Should it be split?", Link: "https://github.com/o/r/pull/3"},
 				{Bead: "t-2", Title: "Ship it", Action: "merge #4", Link: "https://github.com/o/r/pull/4"},
 			},
@@ -49,7 +49,7 @@ func TestRenderNeedsYou(t *testing.T) {
 		},
 		{
 			name: "long and varied bead ids",
-			items: []leadItem{
+			items: []pipeline.LeadItem{
 				{Bead: "factory-5f6", Title: "Split it", Action: "answer", Detail: "I'll split it.", Link: "https://github.com/o/r/pull/3"},
 				{Bead: "factory-tpu.12", Title: "Ship it", Action: "merge #123", Link: "https://github.com/o/r/pull/123"},
 			},

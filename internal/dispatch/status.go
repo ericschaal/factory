@@ -15,16 +15,8 @@ import (
 	"github.com/ericschaal/factory/internal/pipeline"
 )
 
-// leadItem is one thing that needs the lead, with the one action it needs.
-type leadItem struct {
-	Bead, Title string
-	Action      string // what to do or look at; a goal's Bead is the goal's id, a repo's its name
-	Detail      string
-	Link        string
-}
-
 // renderNeedsYou is the section that opens Status.
-func renderNeedsYou(items []leadItem) string {
+func renderNeedsYou(items []pipeline.LeadItem) string {
 	if len(items) == 0 {
 		return "Nothing needs you\n"
 	}
@@ -48,57 +40,29 @@ func renderNeedsYou(items []leadItem) string {
 	return b.String()
 }
 
-// uncheckedMerge is the item for a bead whose PR may be ready to merge by
-// hand, which err kept status from finding out. pr is its URL, if known.
-func uncheckedMerge(b *beads.Bead, pr string, err error) leadItem {
-	return leadItem{Bead: b.ID, Title: b.Title, Action: "not checked",
-		Detail: "could not check whether it is ready to merge: " + pipeline.OneLine(err.Error(), 160), Link: pr}
-}
-
-// uncheckedRepo is the item for what repo name may have waiting on the lead,
-// its beads or its goals, which err kept status from finding out.
-func uncheckedRepo(name, what string, err error) leadItem {
-	return leadItem{Bead: name, Title: what, Action: "not checked",
-		Detail: "could not check whether any need you: " + pipeline.OneLine(err.Error(), 160)}
-}
-
 // needsYou lists what waits on the lead in one repo: what pipeline.NeedOf
 // says of each bead, with the PRs to merge by hand after the rest.
-func (r *Repo) needsYou(ctx context.Context, all []beads.Bead, autoMerge bool, now time.Time) []leadItem {
-	var items []leadItem
+func (r *Repo) needsYou(ctx context.Context, all []beads.Bead, autoMerge bool, now time.Time) []pipeline.LeadItem {
+	var items []pipeline.LeadItem
 	var merge []pipeline.View
 	var unread []string
 	for i := range all {
 		b := &all[i]
 		dropFailed := b.Has(beads.DropRequested) && r.Log.SeenEvent(b.ID, events.DropFailed)
-		switch pipeline.NeedOf(b, dropFailed, autoMerge) {
-		case pipeline.NeedDropFailed:
-			items = append(items, leadItem{Bead: b.ID, Title: b.Title, Action: "drop failed",
-				Detail: "the factory tries again each tick; look at why (factory logs)"})
-		case pipeline.NeedAnswer:
-			it := leadItem{Bead: b.ID, Title: b.Title, Action: "answer"}
-			if s, _, err := pipeline.LoadState(b); err != nil {
-				it.Detail = "could not read the question: " + pipeline.OneLine(err.Error(), 160) + ". " + pipeline.QuestionRecoveryHint(b)
-			} else {
-				it.Link = s.PR
-				if s.Question != nil {
-					it.Detail = pipeline.OneLine(s.Question.Proposal, 160)
-				}
-			}
+		if it, ok := pipeline.BeadLeadItem(b, dropFailed, autoMerge); ok {
 			items = append(items, it)
-		case pipeline.NeedMergeLook:
-			v, err := r.observe(ctx, b, true)
-			switch {
-			case err != nil:
-				pr := v.State.PR
-				if v.PR != nil {
-					pr = v.PR.URL
-				}
-				unread = append(unread, b.ID)
-				items = append(items, uncheckedMerge(b, pr, err))
-			case v.PR != nil:
-				merge = append(merge, v)
-			}
+			continue
+		}
+		if pipeline.NeedOf(b, dropFailed, autoMerge) != pipeline.NeedMergeLook {
+			continue
+		}
+		v, err := r.observe(ctx, b, true)
+		switch {
+		case err != nil:
+			unread = append(unread, b.ID)
+			items = append(items, pipeline.UncheckedMergeLeadItem(b, v, err))
+		case v.PR != nil:
+			merge = append(merge, v)
 		}
 	}
 	if len(merge) == 0 {
@@ -109,7 +73,7 @@ func (r *Repo) needsYou(ctx context.Context, all []beads.Bead, autoMerge bool, n
 		err = fmt.Errorf("checks on %s: %w", r.Branch(), err)
 		for _, v := range merge {
 			if v.PR.State == github.PROpen {
-				items = append(items, uncheckedMerge(v.Bead, v.PR.URL, err))
+				items = append(items, pipeline.UncheckedMergeLeadItem(v.Bead, v, err))
 			}
 		}
 		return items
@@ -120,8 +84,7 @@ func (r *Repo) needsYou(ctx context.Context, all []beads.Bead, autoMerge bool, n
 	acts := pipeline.MergeLine(merge, unread, r.policy(autoMerge), now)
 	for _, v := range merge {
 		if _, ok := pipeline.Final(acts[v.Bead.ID]).(pipeline.ReadyToMerge); ok {
-			items = append(items, leadItem{Bead: v.Bead.ID, Title: v.Bead.Title,
-				Action: fmt.Sprintf("merge #%d", v.PR.Number), Link: v.PR.URL})
+			items = append(items, pipeline.MergeLeadItem(v.Bead, v.PR))
 		}
 	}
 	return items
@@ -132,14 +95,14 @@ func (r *Repo) needsYou(ctx context.Context, all []beads.Bead, autoMerge bool, n
 // bot share it, each with its clock's now. The caller loads each repo's
 // branch rules first (LoadRules).
 func Status(ctx context.Context, g *config.Global, ctrl config.ControlFile, repos []*Repo, now time.Time) string {
-	var items []leadItem
+	var items []pipeline.LeadItem
 	var rest strings.Builder
 	for _, r := range repos {
 		fmt.Fprintf(&rest, "\n%s\n", r.Name)
 		its, err := r.status(ctx, &rest, g, now)
 		if err != nil {
 			fmt.Fprintf(&rest, "  bd unavailable: %v\n", err)
-			items = append(items, uncheckedRepo(r.Name, "beads", err))
+			items = append(items, pipeline.UncheckedBeadsLeadItem(r.Name, err))
 			continue
 		}
 		items = append(items, its...)
@@ -175,7 +138,7 @@ func statusHeader(g *config.Global, ctrl config.ControlFile, now time.Time) stri
 // status writes the repo's beads in the pipeline to w and returns what
 // needs the lead there. On an error, bd could not list the beads and nothing
 // was written.
-func (r *Repo) status(ctx context.Context, w *strings.Builder, g *config.Global, now time.Time) ([]leadItem, error) {
+func (r *Repo) status(ctx context.Context, w *strings.Builder, g *config.Global, now time.Time) ([]pipeline.LeadItem, error) {
 	all, err := r.BD.List(ctx, "open,in_progress,blocked", "")
 	if err != nil {
 		return nil, err
@@ -191,11 +154,10 @@ func (r *Repo) status(ctx context.Context, w *strings.Builder, g *config.Global,
 	items := r.needsYou(ctx, all, g.AutoMerge, now)
 	idle, err := IdleGoals(ctx, r, now)
 	if err != nil {
-		items = append(items, uncheckedRepo(r.Name, "goals", err))
+		items = append(items, pipeline.UncheckedGoalsLeadItem(r.Name, err))
 	}
 	for _, g := range idle {
-		items = append(items, leadItem{Bead: g.ID, Title: g.Goal, Action: "goal done?",
-			Detail: fmt.Sprintf("its work has all closed, none for a week; factory goal done %s, or factory goal not-yet %s", g.ID, g.ID)})
+		items = append(items, pipeline.IdleGoalLeadItem(g))
 	}
 	prs := make(map[string]string, len(all))
 	for i := range all {
