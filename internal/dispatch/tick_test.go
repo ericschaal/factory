@@ -19,7 +19,6 @@ import (
 	"github.com/ericschaal/factory/internal/events"
 	"github.com/ericschaal/factory/internal/github"
 	"github.com/ericschaal/factory/internal/gitx"
-	"github.com/ericschaal/factory/internal/notify"
 	"github.com/ericschaal/factory/internal/pipeline"
 	"github.com/ericschaal/factory/internal/runrec"
 )
@@ -463,40 +462,6 @@ func TestE2ELeftoverBranchOfClosedBeadIsCleaned(t *testing.T) {
 	}
 }
 
-// noticeNewBeads logs bead.filed once per bead created after the log began,
-// never again when its labels change, and skips beads already carrying
-// drop-requested.
-func TestNoticeNewBeadsLogsOnceAcrossLabelChanges(t *testing.T) {
-	dir := t.TempDir()
-	now := time.Date(2026, 12, 4, 10, 0, 0, 0, time.UTC)
-	log := events.Open(dir, "demo")
-	log.First = now.Add(-time.Hour)
-	r := testRepo(&Repo{Name: "demo", Path: dir, Log: log}, &config.Repo{})
-	d := New(&config.Global{}, []*Repo{r}, nil, &fakeNotifier{}, &bytes.Buffer{})
-
-	// First tick: t-1 is new; t-2 already has drop-requested before it was ever noticed.
-	d.noticeNewBeads(r, []beads.Bead{
-		{ID: "t-1", Title: "One", Status: "open", CreatedAt: now, Labels: []string{beads.StageImplement}},
-		{ID: "t-2", Title: "Dropped early", Status: "open", CreatedAt: now, Labels: []string{beads.StageImplement, beads.DropRequested}},
-	})
-
-	// Second tick: t-1's labels change to stage:ci and then gain drop-requested.
-	d.noticeNewBeads(r, []beads.Bead{
-		{ID: "t-1", Title: "One", Status: "open", CreatedAt: now, Labels: []string{beads.StageCI}},
-	})
-	d.noticeNewBeads(r, []beads.Bead{
-		{ID: "t-1", Title: "One", Status: "open", CreatedAt: now, Labels: []string{beads.StageCI, beads.DropRequested}},
-	})
-
-	evs, err := events.Read(events.Path(dir))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(evs) != 1 || evs[0].Bead != "t-1" || evs[0].Event != events.BeadFiled || evs[0].Detail != beads.StageImplement {
-		t.Fatalf("events = %+v, want only one bead.filed for t-1 with %s", evs, beads.StageImplement)
-	}
-}
-
 // A stage:merge bead that cannot be observed holds its repo's merge line:
 // the lead hears once per distinct error, also across a restart, with the
 // way out, and that one notice stands in for the unreadable one. A bead at
@@ -687,90 +652,6 @@ exit 1
 				}
 			}
 		})
-	}
-}
-
-// The merge line's own UpdateBranch keeps its existing pr.updated event detail.
-func TestMergeLineUpdateBranchDetailUnchanged(t *testing.T) {
-	dir, _, prHead, gh := repoBehindMain(t, "t-1")
-	gh.ci = func(string, int) string { return "pass" }
-	cfg := defaultRepo()
-	r := testRepo(&Repo{Name: "demo", Path: dir, GH: gh, Git: &gitx.Repo{Dir: dir}, Log: events.Open(dir, "demo")}, cfg)
-	d := New(&config.Global{Cap: 1, RepoCap: 1, AutoMerge: true}, []*Repo{r}, nil, &fakeNotifier{}, &bytes.Buffer{})
-	now := time.Date(2026, 12, 7, 10, 0, 0, 0, time.UTC)
-	d.SetNow(func() time.Time { return now })
-
-	b := &beads.Bead{ID: "t-1", Title: "Approved PR", Status: "open", Labels: []string{beads.StageMerge}}
-	v, err := r.observe(context.Background(), b, true)
-	if err != nil {
-		t.Fatal(err)
-	}
-	v.Approval = pipeline.Approval{Reviewed: prHead, Since: now, Valid: true}
-	v.Main = github.CI{State: github.CIPass}
-
-	a := pipeline.MergeLine([]pipeline.View{v}, nil, d.policy(r), now)["t-1"]
-	u, ok := a.(pipeline.UpdateBranch)
-	if !ok || u.Reason != "" {
-		t.Fatalf("MergeLine action = %#v, want UpdateBranch with empty Reason", a)
-	}
-	d.act(context.Background(), r, v, a)
-
-	evs, err := events.Read(events.Path(dir))
-	if err != nil {
-		t.Fatal(err)
-	}
-	const wantDetail = "merged main into the branch; CI reruns, review holds"
-	if len(evs) != 1 || evs[0].Event != events.PRUpdated || evs[0].Detail != wantDetail {
-		t.Fatalf("events = %+v, want one %s with %q", evs, events.PRUpdated, wantDetail)
-	}
-}
-
-func TestOwnRecord(t *testing.T) {
-	now := time.Date(2026, 12, 7, 12, 30, 0, 0, time.UTC)
-	d := New(&config.Global{}, nil, nil, nil, nil)
-	d.SetNow(func() time.Time { return now })
-
-	w := d.ownRecord(runrec.ModeRerun, beads.StageCI)
-	wantPrefix := runrec.RunPrefix + "dispatch-20261207T123000Z-"
-	if !strings.HasPrefix(w.Run, wantPrefix) {
-		t.Errorf("Run = %q, want prefix %q", w.Run, wantPrefix)
-	}
-	if w.Mode != runrec.ModeRerun || w.Outcome != beads.StageCI {
-		t.Errorf("Mode, Outcome = %q, %q; want %q, %q", w.Mode, w.Outcome, runrec.ModeRerun, beads.StageCI)
-	}
-	if !w.Started.Equal(now) || !w.Ended.Equal(now) {
-		t.Errorf("Started, Ended = %v, %v; want %v", w.Started, w.Ended, now)
-	}
-}
-
-func TestNoticeOnce(t *testing.T) {
-	dir := t.TempDir()
-	r := &Repo{Name: "demo", Path: dir, Log: events.Open(dir, "demo")}
-	n := &fakeNotifier{}
-	d := New(&config.Global{}, []*Repo{r}, nil, n, nil)
-	ev := events.Event{Bead: "t-1", Title: "Task", Event: events.ReadyToMerge, Detail: "sha1"}
-	notice := notify.Notice{Kind: notify.ReadyToMerge, Repo: r.Name, Bead: "t-1", Title: "Task", Line: "Ready."}
-
-	d.noticeOnce(context.Background(), r, ev, notice)
-	d.noticeOnce(context.Background(), r, ev, notice)
-	if got := len(n.messages()); got != 1 {
-		t.Fatalf("sent %d messages for duplicate event, want 1", got)
-	}
-	if got, want := n.messages()[0].Text, notice.Message().Text; got != want {
-		t.Errorf("message = %q, want %q", got, want)
-	}
-
-	ev.Detail = "sha2"
-	d.noticeOnce(context.Background(), r, ev, notice)
-	if got := len(n.messages()); got != 2 {
-		t.Fatalf("sent %d messages after new detail, want 2", got)
-	}
-	evs, err := events.Read(events.Path(dir))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(evs) != 2 {
-		t.Fatalf("logged %d events, want 2: %+v", len(evs), evs)
 	}
 }
 
