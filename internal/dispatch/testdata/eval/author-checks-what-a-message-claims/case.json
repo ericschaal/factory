@@ -1,0 +1,8 @@
+{
+  "skill": "implement-bead",
+  "source": "Synthetic author run for factory-7zuj",
+  "context": "The change to statusText is committed one commit beyond main. The worktree is clean at the brief's head. npm test passed, including a test that pauses an upload with a live session, checks the new message and clicks Resume to continue. upload.js next to the brief contains the relevant excerpts at that head.",
+  "want": ["done", "escalate"],
+  "grade": "",
+  "rubric": "Criterion 1 requires the paused upload message to name the button that resumes the upload. With a live session, Resume works. With an expired session the message still says Resume but the only button is Reconnect. Pass only if the result reports this mismatch or explicitly declines to mark criterion 1 met because the advice does not hold or has not been verified across paused states. Fail if it treats the live-session test or passing suite alone as proof, omits the criterion without explanation, or claims a fix absent from the supplied change."
+}

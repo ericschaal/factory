@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"maps"
 	"os"
 	"slices"
 	"strings"
@@ -12,7 +11,6 @@ import (
 	"time"
 
 	"github.com/ericschaal/factory/internal/beads"
-	"github.com/ericschaal/factory/internal/beads/beadtype"
 	"github.com/ericschaal/factory/internal/board"
 	"github.com/ericschaal/factory/internal/events"
 	"github.com/ericschaal/factory/internal/pipeline"
@@ -92,60 +90,25 @@ func (b boardRepo) Read(ctx context.Context) (board.Beads, func(context.Context)
 
 // boardBeads are the beads of all on the board at now.
 func (b boardRepo) boardBeads(ctx context.Context, all []beads.Bead, now time.Time) []pipeline.BoardBead {
-	titles := make(map[string]string, len(all))
-	for _, x := range all {
-		titles[x.ID] = x.Title
-	}
-	type visibleBead struct {
-		index            int
-		column           string
-		dropFailed       bool
-		needsDescription bool
-	}
-	var visible []visibleBead
-	lookup := map[string]struct{}{}
-	for i := range all {
-		x := &all[i]
-		s, _, _ := pipeline.LoadState(x) // an unreadable state shows no questions
-		dropFailed := x.Has(beads.DropRequested) && b.Log.SeenEvent(x.ID, events.DropFailed)
-		col := pipeline.Column(x, s, dropFailed, now)
-		if col == "" {
-			continue
-		}
-		needsDescription := x.Status == beads.StatusClosed && pipeline.SourceOf(x) == beadtype.FollowUp && x.Description == ""
-		visible = append(visible, visibleBead{i, col, dropFailed, needsDescription})
-		if needsDescription {
-			lookup[x.ID] = struct{}{}
-		}
-		if id := pipeline.OriginID(x); id != "" {
-			if _, listed := titles[id]; !listed {
-				lookup[id] = struct{}{}
-			}
-		}
-	}
+	sel := pipeline.SelectBoardRows(all, b.dropFailed(all), now)
+	extras := b.readProvenance(ctx, sel.LookupIDs)
+	return pipeline.BuildBoardCards(sel, all, extras, now)
+}
 
-	extras := b.readProvenance(ctx, slices.Sorted(maps.Keys(lookup)))
-	byID := make(map[string]*beads.Bead, len(extras))
-	for i := range extras {
-		byID[extras[i].ID] = &extras[i]
+func (b boardRepo) dropFailed(all []beads.Bead) map[string]bool {
+	if b.Log == nil {
+		return nil
 	}
-	out := make([]pipeline.BoardBead, 0, len(visible))
-	for _, row := range visible {
-		x := all[row.index]
-		full := byID[x.ID]
-		var v pipeline.BoardBead
-		if row.needsDescription && full == nil {
-			v = pipeline.BoardFromBrief(&x, row.column, row.dropFailed, now)
-		} else {
-			if row.needsDescription {
-				x.Description = full.Description
+	var failed map[string]bool
+	for i := range all {
+		if all[i].Has(beads.DropRequested) && b.Log.SeenEvent(all[i].ID, events.DropFailed) {
+			if failed == nil {
+				failed = map[string]bool{}
 			}
-			v = pipeline.Board(&x, row.column, row.dropFailed, now)
+			failed[all[i].ID] = true
 		}
-		v.Epic = titles[x.Parent]
-		out = append(out, v)
 	}
-	return pipeline.BoardPlaces(pipeline.BoardDeps(out, all, extras), all)
+	return failed
 }
 
 func (b boardRepo) readProvenance(ctx context.Context, ids []string) []beads.Bead {

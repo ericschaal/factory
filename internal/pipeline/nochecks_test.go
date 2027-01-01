@@ -1,6 +1,7 @@
 package pipeline
 
 import (
+	"errors"
 	"strings"
 	"testing"
 	"time"
@@ -158,6 +159,44 @@ func TestAfterRestartFailure(t *testing.T) {
 		if got := AfterRestartFailure(tc.method, true, tc.conflict, tc.noAnswer); got != tc.merge {
 			t.Errorf("merge %s conflict=%v noAnswer=%v: got %v, want %v", tc.method, tc.conflict, tc.noAnswer, got, tc.merge)
 		}
+	}
+}
+
+func TestRestartWording(t *testing.T) {
+	long := errors.New("gh: refused\n\t(HTTP 422) " + strings.Repeat("x", 400))
+	shortened := "gh: refused (HTTP 422) " + strings.Repeat("x", 277) + "…"
+	for _, tc := range []struct {
+		method, detail, handoff, refused, logName string
+	}{
+		{
+			method:  RestartUpdate,
+			detail:  "update at h1",
+			handoff: "no check running at h1; merged trunk into the branch to start CI",
+			refused: "no check running at h1; updating the branch from trunk to start CI failed: ",
+			logName: "update branch",
+		},
+		{
+			method:  RestartEmptyCommit,
+			detail:  "empty commit at h1",
+			handoff: "no check running at h1; added an empty commit to start CI",
+			refused: "no check running at h1; adding an empty commit to start CI failed: ",
+			logName: "empty commit",
+		},
+	} {
+		t.Run(tc.method, func(t *testing.T) {
+			a := RestartChecks{Head: "h1", Method: tc.method}
+			for _, c := range []struct{ name, got, want string }{
+				{"detail", RestartDetail(a), tc.detail},
+				{"handoff", RestartHandoff(a, "trunk"), tc.handoff},
+				{"refused handoff", RestartRefusedHandoff(a, "trunk", errors.New("HTTP 422")), tc.refused + "HTTP 422"},
+				{"refused handoff, long error", RestartRefusedHandoff(a, "trunk", long), tc.refused + shortened},
+				{"log name", RestartLogName(a), tc.logName},
+			} {
+				if c.got != c.want {
+					t.Errorf("%s = %q, want %q", c.name, c.got, c.want)
+				}
+			}
+		})
 	}
 }
 

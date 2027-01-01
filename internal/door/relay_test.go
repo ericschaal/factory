@@ -1,4 +1,4 @@
-package dispatch
+package door
 
 import (
 	"context"
@@ -17,7 +17,6 @@ import (
 
 	"github.com/ericschaal/factory/internal/beads"
 	"github.com/ericschaal/factory/internal/container"
-	"github.com/ericschaal/factory/internal/door"
 )
 
 // testDoorEnv makes the test binary a door on its stdin and stdout, the
@@ -41,6 +40,14 @@ func (hostBacklog) SetBrief(context.Context, []byte) (string, error)       { ret
 // the file, as a door does on a brief GitHub error.
 const testDoorFailEnv = "FACTORY_TEST_DOOR_FAIL_ONCE"
 
+func TestMain(m *testing.M) {
+	if os.Getenv(testDoorEnv) != "" {
+		serveTestDoor()
+		return
+	}
+	m.Run()
+}
+
 func serveTestDoor() {
 	if marker := os.Getenv(testDoorFailEnv); marker != "" {
 		if _, err := os.Stat(marker); err != nil {
@@ -49,7 +56,7 @@ func serveTestDoor() {
 			os.Exit(1)
 		}
 	}
-	s, err := door.Server(hostBacklog{}, nil, PlanSchema, BriefSchema)
+	s, err := Server(hostBacklog{}, nil, testPlanSchema, testBriefSchema)
 	if err == nil {
 		err = s.Run(context.Background(), &mcp.StdioTransport{})
 	}
