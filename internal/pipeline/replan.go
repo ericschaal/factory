@@ -168,6 +168,31 @@ func PlanSend(s State, as []LeadAnswer, note string) (Send, error) {
 	return Send{Answer: text}, nil
 }
 
+// Family is bead b's epic, the other beads in it and b's own children,
+// found among all, as the replan brief lists them.
+func Family(b *beadtype.Bead, all []beadtype.Bead) (epic string, siblings, children []string) {
+	for _, o := range all {
+		switch {
+		case o.ID == b.ID:
+		case b.Parent != "" && o.ID == b.Parent:
+			epic = o.ID + " — " + o.Title
+		case b.Parent != "" && o.Parent == b.Parent:
+			siblings = append(siblings, listed(o))
+		case o.Parent == b.ID:
+			children = append(children, listed(o))
+		}
+	}
+	return epic, siblings, children
+}
+
+// listed is bead o as the replan brief lists it.
+func listed(o beadtype.Bead) string {
+	if o.Status == beadtype.StatusClosed {
+		return o.ID + " — " + o.Title + " (closed)"
+	}
+	return o.ID + " — " + o.Title
+}
+
 // PlannerSince is when the planner started on the lead's latest answers,
 // from a bead's events oldest first; zero when it has not started, or has
 // ended.
