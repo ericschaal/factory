@@ -19,6 +19,27 @@ import (
 	"github.com/ericschaal/factory/internal/pipeline"
 )
 
+func captureStderr(t *testing.T) (read func() string) {
+	t.Helper()
+	file, err := os.Create(filepath.Join(t.TempDir(), "stderr"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	old := os.Stderr
+	os.Stderr = file
+	t.Cleanup(func() {
+		os.Stderr = old
+		file.Close()
+	})
+	return func() string {
+		b, err := os.ReadFile(file.Name())
+		if err != nil {
+			t.Fatal(err)
+		}
+		return string(b)
+	}
+}
+
 // beadWarning is unwritableLog's warning for an event on bead id of r.
 func beadWarning(r *Repo, id string, warning func(string) string, event string) string {
 	return r.Name + " " + id + strings.TrimPrefix(warning(event), r.Name)

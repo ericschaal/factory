@@ -18,6 +18,7 @@ import (
 	"github.com/ericschaal/factory/internal/config"
 	"github.com/ericschaal/factory/internal/container"
 	"github.com/ericschaal/factory/internal/dispatch"
+	"github.com/ericschaal/factory/internal/door"
 	"github.com/ericschaal/factory/internal/events"
 	"github.com/ericschaal/factory/internal/pipeline"
 	"github.com/ericschaal/factory/internal/plugin"
@@ -207,7 +208,7 @@ func dockerFailed(code int) bool { return code >= 125 && code <= 127 }
 const stopDeadline = 30 * time.Second
 
 // runOwner runs the session's docker command, for the container name, with
-// door, its tools' server, on the host (dispatch.ServeDoor), and waits for
+// doorCmd, its tools' server, on the host (door.ServeDoor), and waits for
 // it. On a terminal Ctrl-C is a key the session reads; factory catches the
 // signal too, so one sent to its process group does not end it before it
 // has cleaned up. When stopped ends, a SIGTERM or SIGHUP sent to factory,
@@ -217,7 +218,7 @@ const stopDeadline = 30 * time.Second
 // the door's processes are stopped. A stopped session's container may not
 // exist yet, so it is removed again until the docker CLI ends, which is
 // killed at stopDeadline.
-func runOwner(stopped context.Context, cmd *exec.Cmd, name string, door []string) (terminated bool, err error) {
+func runOwner(stopped context.Context, cmd *exec.Cmd, name string, doorCmd []string) (terminated bool, err error) {
 	sigs := make(chan os.Signal, 1)
 	signal.Notify(sigs, os.Interrupt)
 	defer signal.Stop(sigs)
@@ -229,7 +230,7 @@ func runOwner(stopped context.Context, cmd *exec.Cmd, name string, door []string
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	served := make(chan error, 1)
-	go func() { served <- dispatch.ServeDoor(ctx, name, door) }()
+	go func() { served <- door.ServeDoor(ctx, name, doorCmd) }()
 	done := make(chan error, 1)
 	go func() { done <- cmd.Wait() }()
 	remove := func() {
