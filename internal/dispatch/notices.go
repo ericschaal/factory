@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -43,19 +44,19 @@ func (p *pendingNotices) queuedTimes() []time.Time {
 	return at
 }
 
-// remove takes the messages at the ascending indexes off the queue and
-// returns them; the others keep their order.
+// remove takes the messages at indexes off the queue and returns them; the
+// others keep their order.
 func (p *pendingNotices) remove(indexes []int) []pendingNotice {
 	if len(indexes) == 0 {
 		return nil
 	}
 	var removed, kept []pendingNotice
 	for i, n := range p.queue {
-		if len(removed) < len(indexes) && indexes[len(removed)] == i {
+		if slices.Contains(indexes, i) {
 			removed = append(removed, n)
-			continue
+		} else {
+			kept = append(kept, n)
 		}
-		kept = append(kept, n)
 	}
 	p.queue = kept
 	return removed

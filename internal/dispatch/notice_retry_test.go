@@ -684,3 +684,36 @@ func TestNoticeExpiryBehindUnexpiredHeadAfterClockCorrection(t *testing.T) {
 		})
 	}
 }
+
+func TestPendingNoticesRemove(t *testing.T) {
+	tests := []struct {
+		name          string
+		indexes       []int
+		removed, kept []string
+	}{
+		{"none", nil, nil, []string{"a", "b", "c", "d"}},
+		{"ascending", []int{1, 3}, []string{"b", "d"}, []string{"a", "c"}},
+		{"descending", []int{3, 0}, []string{"a", "d"}, []string{"b", "c"}},
+		{"repeated", []int{2, 2}, []string{"c"}, []string{"a", "b", "d"}},
+		{"outside the queue", []int{7, 1}, []string{"b"}, []string{"a", "c", "d"}},
+		{"all", []int{0, 1, 2, 3}, []string{"a", "b", "c", "d"}, nil},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			p := &pendingNotices{}
+			for _, text := range []string{"a", "b", "c", "d"} {
+				p.queue = append(p.queue, pendingNotice{m: notify.Message{Text: text}})
+			}
+			var removed, kept []string
+			for _, n := range p.remove(tt.indexes) {
+				removed = append(removed, n.m.Text)
+			}
+			for _, n := range p.queue {
+				kept = append(kept, n.m.Text)
+			}
+			if !reflect.DeepEqual(removed, tt.removed) || !reflect.DeepEqual(kept, tt.kept) {
+				t.Errorf("remove(%v) = %q, leaving %q; want %q, leaving %q", tt.indexes, removed, kept, tt.removed, tt.kept)
+			}
+		})
+	}
+}
