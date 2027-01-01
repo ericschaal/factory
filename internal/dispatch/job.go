@@ -162,14 +162,16 @@ func (d *Dispatcher) finishJob(ctx context.Context, lr *liveRun, b *beads.Bead, 
 	}
 	_, readFailed := errors.AsType[reviewTreeErr](err)
 	_, harvestFailed := errors.AsType[harvestErr](err)
-	outcome, prompt := pipeline.AfterJobCheck(pipeline.CheckedJob{
+	checked := pipeline.CheckedJob{
 		Err:        err,
 		ReviewTree: readFailed,
 		Harvest:    harvestFailed,
 		Stopping:   d.stopping,
 		Session:    lr.session,
 		Repairs:    lr.repairs,
-	})
+	}
+	outcome, prompt := pipeline.AfterJobCheck(checked)
+	var startErr error
 	switch outcome {
 	case pipeline.JobRetry:
 		d.retryApply(lr, e, err)
@@ -195,11 +197,12 @@ func (d *Dispatcher) finishJob(ctx context.Context, lr *liveRun, b *beads.Bead, 
 		lr.repairs++
 		d.logf("%s %s: result rejected, repair turn %d: %v", r.Name, lr.bead.ID, lr.repairs, err)
 		lr.done = make(chan agentrun.Result, 1)
-		spec, serr := d.spec(ctx, lr, prompt)
-		if serr == nil {
-			serr = d.startAgent(ctx, lr, spec)
+		var spec agent.Spec
+		spec, startErr = d.spec(ctx, lr, prompt)
+		if startErr == nil {
+			startErr = d.startAgent(ctx, lr, spec)
 		}
-		if serr == nil {
+		if startErr == nil {
 			d.mu.Lock()
 			d.runs[lr.id] = lr
 			d.mu.Unlock()
@@ -208,13 +211,9 @@ func (d *Dispatcher) finishJob(ctx context.Context, lr *liveRun, b *beads.Bead, 
 			d.recordBeadEvent(r, ev)
 			return
 		}
-		err = serr
 	case pipeline.JobFail:
 	}
-	why := pipeline.OneLine(err.Error(), 600)
-	if lr.repairs > 0 {
-		why = fmt.Sprintf("the %s result was rejected after %d repair turns: %s", lr.job.skill(), lr.repairs, why)
-	}
+	why := pipeline.JobFailureReason(lr.job.skill(), checked.Err, startErr, checked.Repairs)
 	d.finishFailed(ctx, lr, s, e, why)
 	d.cleanupRun(lr)
 }

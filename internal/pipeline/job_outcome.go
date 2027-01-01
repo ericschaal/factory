@@ -1,5 +1,7 @@
 package pipeline
 
+import "fmt"
+
 // JobOutcome is what follows checking a build or review result.
 type JobOutcome string
 
@@ -40,4 +42,23 @@ func AfterJobCheck(in CheckedJob) (outcome JobOutcome, prompt string) {
 		return JobRepair, repair.Prompt
 	}
 	return JobFail, ""
+}
+
+// JobFailureReason describes the rejection and any failure to start the next repair.
+func JobFailureReason(skill string, checkErr, startErr error, started int) string {
+	if started == 0 && startErr == nil {
+		return OneLine(checkErr.Error(), 600)
+	}
+	after := ""
+	if started == 1 {
+		after = " after 1 repair turn"
+	} else if started > 1 {
+		after = fmt.Sprintf(" after %d repair turns", started)
+	}
+	reason := fmt.Sprintf("the %s result was rejected%s: ", skill, after)
+	if startErr == nil {
+		return reason + OneLine(checkErr.Error(), 600)
+	}
+	// Leave room for both causes in the escalation question.
+	return reason + OneLine(checkErr.Error(), 100) + ". Could not start repair: " + OneLine(startErr.Error(), 100)
 }
