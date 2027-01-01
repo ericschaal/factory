@@ -93,17 +93,7 @@ func (p ControlFile) lock(ctx context.Context) (unlock func(), err error) {
 	return func() { f.Close() }, nil
 }
 
-// Save writes the control state atomically, under the control lock.
-func (p ControlFile) Save(c *Control) error {
-	unlock, err := p.lock(context.Background())
-	if err != nil {
-		return err
-	}
-	defer unlock()
-	return p.save(c)
-}
-
-// save writes the control state; the caller holds the control lock.
+// save writes the control state atomically; the caller holds the control lock.
 func (p ControlFile) save(c *Control) error {
 	b, err := json.MarshalIndent(c, "", "  ")
 	if err != nil {

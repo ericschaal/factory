@@ -460,6 +460,56 @@ func TestE2EDropFindsMergedStateUnreadable(t *testing.T) {
 	}
 }
 
+// An earlier notice that a bead's state cannot be read does not silence the
+// one that the same state holds its drop after its PR merged. The lead hears
+// that once, across ticks and a restart.
+func TestE2EDropHeldNoticeAfterUnreadableNotice(t *testing.T) {
+	h := newHarness(t, 1, false)
+	h.gh.ci = func(string, int) string { return "pending" }
+	id := h.bead("Unread", "unread.txt", "unread\n")
+	h.until("at ci", 10, func() bool { b := h.show(id); return b.Stage() == beads.StageCI && b.Status == beads.StatusOpen })
+	newer := map[string]int{"v": pipeline.StateVersion + 1}
+	if err := h.bd.Update(h.ctx, id, "eric", beads.Update{State: newer}); err != nil {
+		t.Fatal(err)
+	}
+	h.tick()
+	before := h.n.messages()
+	if n := strings.Count(h.n.texts(), "saved progress cannot be read"); n != 1 {
+		t.Fatalf("%d unreadable notices before the drop, want 1:\n%s", n, h.n.texts())
+	}
+
+	h.gh.mergeByHand(t, 1)
+	h.request(id)
+	assertHeld := func(when string) {
+		t.Helper()
+		if b := h.show(id); b.Status != beads.StatusOpen || !b.Has(beads.DropRequested) {
+			t.Fatalf("%s: bead %s, labels %v; want open with its drop request\n%s", when, b.Status, b.Labels, h.out.String())
+		}
+		added := h.n.messages()[len(before):]
+		if len(added) != 1 {
+			t.Fatalf("%s: %d notices since the drop, want 1: %+v", when, len(added), added)
+		}
+		for _, want := range []string{"its PR merged first", "bd update " + id + " --unset-metadata " + beads.MetaKey} {
+			if !strings.Contains(added[0].Text, want) {
+				t.Errorf("%s: notice lacks %q:\n%s", when, want, added[0].Text)
+			}
+		}
+	}
+	h.tick()
+	assertHeld("first tick")
+	h.tick()
+	assertHeld("second tick")
+
+	h.d.Shutdown()
+	h.r.Log = events.Open(h.repo, h.r.Name)
+	restarted := New(h.global, []*Repo{h.r}, h.d.Backends, h.n, &h.out)
+	restarted.Workspace, restarted.Control = h.d.Workspace, h.d.Control
+	t.Cleanup(restarted.Shutdown)
+	h.d = restarted
+	h.tick()
+	assertHeld("after a restart")
+}
+
 // A drop whose state cannot be read and whose PR is open still drops: the PR
 // is found by its branch.
 func TestE2EDropStateUnreadable(t *testing.T) {
