@@ -773,3 +773,30 @@ func TestRefineMoveState(t *testing.T) {
 		})
 	}
 }
+
+// An idea is filed whole and set aside, with its rating as labels and the
+// priority the rating gives it.
+func TestIdeaSpec(t *testing.T) {
+	goals := Goals{"export", "docs"}
+	for _, c := range []struct {
+		name     string
+		rating   contract.Rating
+		priority int
+		labels   []string
+	}{
+		{"the focus goal", contract.Rating{Urgent: "no", Goal: "export"}, 2, []string{"urgent:no", "goal:export"}},
+		{"another goal", contract.Rating{Urgent: "no", Goal: "docs"}, 3, []string{"urgent:no", "goal:docs"}},
+		{"no goal", contract.Rating{Urgent: "no"}, 4, []string{"urgent:no"}},
+		{"a goal no longer in the brief", contract.Rating{Urgent: "no", Goal: "gone"}, 4, []string{"urgent:no", "goal:gone"}},
+		{"urgent", contract.Rating{Urgent: "yes"}, 1, []string{"urgent:yes"}},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			got := IdeaSpec(contract.Idea{Title: "Drop the dead helper", Type: "chore", Description: "nothing calls it", Rating: c.rating}, goals)
+			want := beadtype.Spec{Source: beadtype.Refine, Title: "Drop the dead helper", Type: "chore", Description: "nothing calls it",
+				Priority: c.priority, Status: beadtype.StatusDeferred, Labels: c.labels}
+			if !reflect.DeepEqual(got, want) {
+				t.Errorf("IdeaSpec = %+v, want %+v", got, want)
+			}
+		})
+	}
+}

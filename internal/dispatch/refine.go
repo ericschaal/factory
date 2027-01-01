@@ -296,20 +296,17 @@ func (d *Dispatcher) refineRound(ctx context.Context, r *Repo, clock func() time
 		notice, w = d.applyRefine(ctx, r, clock, id, in, out, model, session)
 		return true, w.err
 	})
-	switch end {
-	case pipeline.PlanningApplied:
-		return notice, "", res, true, w
-	case pipeline.PlanningApplyErr:
-		return notice, "Backlog refinement could not apply all writes: " + pipeline.OneLine(err.Error(), 400), res, false, w
-	case pipeline.PlanningLimit:
-		return nil, "", res, false, roundWrites{}
-	case pipeline.PlanningStartErr:
-		return nil, "Backlog refinement could not start: " + err.Error(), agentrun.Result{}, false, roundWrites{}
-	case pipeline.PlanningKilled:
-		return nil, "Backlog refinement stopped: it ran past the timeout, or the dispatcher stopped.", res, false, roundWrites{}
-	default:
-		return nil, "Backlog refinement failed: " + pipeline.OneLine(err.Error(), 400) + "\nLog: " + spec.LogPath, res, false, roundWrites{}
+	var message string
+	if failure := pipeline.PlanningFailure(pipeline.RefineRound, end, err); failure != nil {
+		message = failure.Error()
+		if end == pipeline.PlanningRejected {
+			message += "\nLog: " + spec.LogPath
+		}
 	}
+	if end == pipeline.PlanningStartErr {
+		res = agentrun.Result{}
+	}
+	return notice, message, res, end == pipeline.PlanningApplied, w
 }
 
 // RequestRefine asks the dispatcher for a manual refinement round in r,

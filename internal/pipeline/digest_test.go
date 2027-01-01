@@ -538,3 +538,146 @@ func TestBuildSpendStopped(t *testing.T) {
 		t.Errorf("Line = %q, want it to contain %q", got.Line(), want)
 	}
 }
+
+func TestDigestEventDayBoundaries(t *testing.T) {
+	t.Parallel()
+	day := time.Date(2026, 12, 5, 18, 0, 0, 0, time.Local)
+	start := DayStart(day)
+	nextMidnight := start.AddDate(0, 0, 1)
+	plus5 := time.FixedZone("UTC+5", 5*3600)
+	minus5 := time.FixedZone("UTC-5", -5*3600)
+
+	for _, tc := range []struct {
+		name         string
+		at           time.Time
+		wantIncluded bool
+	}{
+		{"just before local day start", start.Add(-time.Nanosecond), false},
+		{"at local day start", start, true},
+		{"just before local day end", nextMidnight.Add(-time.Nanosecond), true},
+		{"at next local midnight", nextMidnight, false},
+		{"just before local day start in offset zone", start.Add(-time.Nanosecond).In(plus5), false},
+		{"at local day start in offset zone", start.In(minus5), true},
+		{"just before local day end in offset zone", nextMidnight.Add(-time.Nanosecond).In(plus5), true},
+		{"at next local midnight in offset zone", nextMidnight.In(minus5), false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			evs := []events.Event{
+				{Time: tc.at, Event: events.BeadClosed, Bead: "b-1", Title: "Bug", Detail: ClosedCannotReproduce},
+				{Time: tc.at, Event: events.RunStarted, Bead: "b-2", Run: "r-1"},
+				{Time: tc.at, Event: events.Escalated, Bead: "b-3"},
+				{Time: tc.at, Event: events.HandedUp, Bead: "b-4"},
+				{Time: tc.at, Event: events.BugEscaped, Bead: "b-5", Title: "Escaped", Link: "pr/5"},
+			}
+			gotPrompt := DigestPromptEvents(evs, day)
+			dg := BuildDigest(nil, evs, day, day)
+
+			wantPrompt, wantCount := 0, 0
+			if tc.wantIncluded {
+				wantPrompt, wantCount = len(evs), 1
+			}
+			if len(gotPrompt) != wantPrompt {
+				t.Errorf("len(DigestPromptEvents) = %d, want %d", len(gotPrompt), wantPrompt)
+			}
+			if dg.Closed != wantCount || len(dg.CannotReproduce) != wantCount ||
+				dg.Runs != wantCount || dg.Escalations != wantCount ||
+				dg.HandUps != wantCount || len(dg.Escapes) != wantCount {
+				t.Errorf("direct counts = closed:%d cannotReproduce:%d runs:%d escalations:%d handUps:%d escapes:%d, want all %d",
+					dg.Closed, len(dg.CannotReproduce), dg.Runs, dg.Escalations, dg.HandUps, len(dg.Escapes), wantCount)
+			}
+		})
+	}
+}
+
+func TestDigestPromptEventsOrderAndTrim(t *testing.T) {
+	t.Parallel()
+	day := time.Date(2026, 12, 5, 18, 0, 0, 0, time.Local)
+	start := DayStart(day)
+	est1 := 1.25
+	est2 := 0.50
+
+	u1 := &agentrun.Usage{Input: 100, Output: 50, CacheRead: 10, CostUSD: 1.25}
+	p1 := &agentrun.Pricing{
+		Revision: "r1",
+		Models:   []agentrun.Charge{{Model: "claude:opus", Usage: *u1, EstimatedUSD: &est1}},
+	}
+	u2 := &agentrun.Usage{Input: 40, Output: 20, CostUSD: 0.50}
+	p2 := &agentrun.Pricing{
+		Revision: "r1",
+		Models:   []agentrun.Charge{{Model: "claude:haiku", Usage: *u2, EstimatedUSD: &est2}},
+	}
+
+	ev1 := events.Event{
+		Time:    start.Add(time.Hour),
+		Repo:    "demo",
+		Bead:    "b-1",
+		Title:   "First bead",
+		Event:   events.RunStarted,
+		Detail:  "implement-bead new",
+		Text:    "full note",
+		Link:    "https://github.com/o/r/pull/1",
+		Run:     "r-1",
+		Mode:    "new",
+		Model:   "claude:opus",
+		Stop:    events.StopInterrupted,
+		Version: "abc1234",
+		Usage:   u1,
+		Pricing: p1,
+	}
+	ev2 := events.Event{
+		Time:    start.Add(2 * time.Hour),
+		Repo:    "demo",
+		Bead:    "b-1",
+		Title:   "First bead",
+		Event:   events.RunEnded,
+		Detail:  "stage:ci after 5m",
+		Run:     "r-1",
+		Model:   "claude:opus",
+		Usage:   u1,
+		Pricing: p1,
+	}
+	ev3 := events.Event{
+		Time:    start.Add(3 * time.Hour),
+		Repo:    "demo",
+		Bead:    "b-2",
+		Title:   "Second bead",
+		Event:   events.BeadClosed,
+		Detail:  "merged",
+		Link:    "https://github.com/o/r/pull/2",
+		Version: "def5678",
+		Usage:   u2,
+		Pricing: p2,
+	}
+	evs := []events.Event{
+		{Time: start.Add(-time.Hour), Repo: "demo", Bead: "b-prev", Event: events.RunEnded, Run: "r-prev", Usage: u2, Pricing: p2},
+		ev1,
+		ev2,
+		{Time: start.AddDate(0, 0, 1), Repo: "demo", Bead: "b-next", Event: events.RunEnded, Run: "r-next", Usage: u2, Pricing: p2},
+		ev3,
+	}
+
+	got := DigestPromptEvents(evs, day)
+
+	want := []events.Event{ev1, ev2, ev3}
+	for i := range want {
+		want[i].Usage, want[i].Pricing = nil, nil
+	}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("DigestPromptEvents =\n%+v\nwant:\n%+v", got, want)
+	}
+	for i, e := range got {
+		if e.Usage != nil || e.Pricing != nil {
+			t.Errorf("got[%d] retained usage=%v pricing=%v, want nil", i, e.Usage, e.Pricing)
+		}
+	}
+
+	// Input events remain intact for digest accounting.
+	if evs[1].Usage != u1 || evs[1].Pricing != p1 || evs[2].Usage != u1 || evs[2].Pricing != p1 || evs[4].Usage != u2 || evs[4].Pricing != p2 {
+		t.Fatalf("input events mutated: %+v", evs)
+	}
+	dg := BuildDigest(nil, evs, day, day)
+	if dg.Spend.USD != 1.25 || dg.Usage.USD != 1.25 || dg.Usage.Input != 100 || dg.Usage.Output != 50 {
+		t.Errorf("BuildDigest accounting after DigestPromptEvents = spend:%+v usage:%+v, want USD=1.25 Input=100 Output=50", dg.Spend, dg.Usage)
+	}
+}

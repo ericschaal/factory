@@ -413,3 +413,13 @@ func respecLabels(cur *beadtype.Bead, rs *contract.Respec) (labels, unrated []st
 	}
 	return append(labels, rs.RiskLabels()...), unrated
 }
+
+// IdeaSpec is what bd files for a refinement idea, rated against the product
+// brief's goals and set aside. Its priority leaves out whether main is red:
+// the next tick relevels the bead.
+func IdeaSpec(idea contract.Idea, goals Goals) beadtype.Spec {
+	labels, _ := RatingLabels(&beadtype.Bead{}, idea.Urgent, idea.Goal)
+	return beadtype.Spec{Source: beadtype.Refine, Title: idea.Title, Type: idea.Type, Description: idea.Description,
+		Priority: Level(idea.Urgent == "yes", idea.Type == "bug", idea.Goal, goals, false), Status: beadtype.StatusDeferred,
+		Labels: labels}
+}

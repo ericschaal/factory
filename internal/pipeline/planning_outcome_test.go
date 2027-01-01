@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"strings"
 	"testing"
 
 	"github.com/ericschaal/factory/internal/agentrun"
@@ -91,6 +92,62 @@ func TestAfterPlanningAccept(t *testing.T) {
 			end, repair := AfterPlanningAccept(tc.in)
 			if end != tc.wantEnd || repair != tc.wantRepair {
 				t.Errorf("got %q, %+v, want %q, %+v", end, repair, tc.wantEnd, tc.wantRepair)
+			}
+		})
+	}
+}
+
+func TestPlanningFailure(t *testing.T) {
+	t.Parallel()
+
+	detail := "a\n  " + strings.Repeat("é", 401)
+	cause := errors.New(detail)
+	refineDetail := "a " + strings.Repeat("é", 398) + "…"
+	replanDetail := "a " + strings.Repeat("é", 298) + "…"
+	for _, tc := range []struct {
+		kind PlanningKind
+		end  PlanningEnd
+		err  error
+		want string
+	}{
+		{RefineRound, PlanningApplied, nil, ""},
+		{RefineRound, PlanningApplyErr, cause, "Backlog refinement could not apply all writes: " + refineDetail},
+		{RefineRound, PlanningLimit, cause, ""},
+		{RefineRound, PlanningStartErr, cause, "Backlog refinement could not start: " + detail},
+		{RefineRound, PlanningKilled, nil, "Backlog refinement stopped: it ran past the timeout, or the dispatcher stopped."},
+		{RefineRound, PlanningRejected, cause, "Backlog refinement failed: " + refineDetail},
+		{ReplanRound, PlanningApplied, nil, ""},
+		{ReplanRound, PlanningApplyErr, cause, detail},
+		{ReplanRound, PlanningLimit, cause, ""},
+		{ReplanRound, PlanningStartErr, cause, "the planner could not start: " + detail},
+		{ReplanRound, PlanningKilled, nil, "the planner ran past the timeout, or the dispatcher stopped"},
+		{ReplanRound, PlanningRejected, cause, "the planner's plan did not hold: " + replanDetail},
+		{AuditRound, PlanningApplied, nil, ""},
+		{AuditRound, PlanningApplyErr, cause, detail},
+		{AuditRound, PlanningLimit, cause, detail},
+		{AuditRound, PlanningStartErr, cause, "could not start: " + detail},
+		{AuditRound, PlanningKilled, nil, "it ran past the timeout, or the dispatcher stopped"},
+		{AuditRound, PlanningRejected, cause, detail},
+	} {
+		t.Run(string(tc.kind)+"/"+string(tc.end), func(t *testing.T) {
+			t.Parallel()
+			got := PlanningFailure(tc.kind, tc.end, tc.err)
+			if tc.want == "" {
+				if got != nil {
+					t.Errorf("got %v, want nil", got)
+				}
+				return
+			}
+			if got == nil || got.Error() != tc.want {
+				t.Fatalf("got %v, want %q", got, tc.want)
+			}
+			if tc.kind == AuditRound && tc.err != nil {
+				if tc.end == PlanningStartErr {
+					got = errors.Unwrap(got)
+				}
+				if got != tc.err { //nolint:errorlint // A further wrapper would break error identity.
+					t.Error("audit lost the original error")
+				}
 			}
 		})
 	}

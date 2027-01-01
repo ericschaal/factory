@@ -211,18 +211,13 @@ func (d *Dispatcher) replanRound(ctx context.Context, r *Repo, run, ws, id, mode
 		}
 		return true, nil
 	})
-	switch end {
-	case pipeline.PlanningApplied, pipeline.PlanningLimit:
-		return "", res
-	case pipeline.PlanningStartErr:
-		return "the planner could not start: " + err.Error(), agentrun.Result{}
-	case pipeline.PlanningApplyErr:
-		return err.Error(), res
-	case pipeline.PlanningKilled:
-		return "the planner ran past the timeout, or the dispatcher stopped", res
-	default:
-		return "the planner's plan did not hold: " + pipeline.OneLine(err.Error(), 300), res
+	if end == pipeline.PlanningStartErr {
+		res = agentrun.Result{}
 	}
+	if failure := pipeline.PlanningFailure(pipeline.ReplanRound, end, err); failure != nil {
+		return failure.Error(), res
+	}
+	return "", res
 }
 
 // replanInput is bead id with the lead's answers, its epic and its
