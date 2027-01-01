@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"context"
 	"errors"
+	"fmt"
 
 	"github.com/ericschaal/factory/internal/agentrun"
 )
@@ -76,4 +77,55 @@ func AfterPlanningAccept(in PlanningAccept) (PlanningEnd, Repair) {
 		return PlanningRejected, Repair{}
 	}
 	return "", repair
+}
+
+type PlanningKind string
+
+const (
+	RefineRound PlanningKind = "refine"
+	ReplanRound PlanningKind = "replan"
+	AuditRound  PlanningKind = "audit"
+)
+
+// PlanningFailure returns the failure to report for a completed round, if any.
+func PlanningFailure(kind PlanningKind, end PlanningEnd, err error) error {
+	switch end {
+	case PlanningApplied:
+		return nil
+	case PlanningLimit:
+		if kind != AuditRound {
+			return nil
+		}
+	case PlanningKilled:
+		stopped := "ran past the timeout, or the dispatcher stopped"
+		switch kind {
+		case RefineRound:
+			return errors.New("Backlog refinement stopped: it " + stopped + ".")
+		case ReplanRound:
+			return errors.New("the planner " + stopped)
+		case AuditRound:
+			return errors.New("it " + stopped)
+		}
+	case PlanningStartErr:
+		switch kind {
+		case RefineRound:
+			return fmt.Errorf("Backlog refinement could not start: %w", err)
+		case ReplanRound:
+			return fmt.Errorf("the planner could not start: %w", err)
+		case AuditRound:
+			return fmt.Errorf("could not start: %w", err)
+		}
+	case PlanningApplyErr:
+		if kind == RefineRound {
+			return errors.New("Backlog refinement could not apply all writes: " + OneLine(err.Error(), 400))
+		}
+	case PlanningRejected:
+		switch kind {
+		case RefineRound:
+			return errors.New("Backlog refinement failed: " + OneLine(err.Error(), 400))
+		case ReplanRound:
+			return errors.New("the planner's plan did not hold: " + OneLine(err.Error(), 300))
+		}
+	}
+	return err
 }
