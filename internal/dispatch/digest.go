@@ -131,13 +131,11 @@ func (d *Dispatcher) writeDigest(ctx context.Context, r *Repo, day time.Time) *p
 		d.logf("%s digest: %v", r.Name, err)
 		beadsErr = err.Error()
 	}
-	var lines []string
-	for _, e := range evs {
-		if e.Time.Local().Format("2006-01-02") == day.Format("2006-01-02") {
-			e.Usage, e.Pricing = nil, nil // numbers are code's: the prose never states them
-			b, _ := json.Marshal(e)
-			lines = append(lines, string(b))
-		}
+	promptEvents := pipeline.DigestPromptEvents(evs, day)
+	lines := make([]string, 0, len(promptEvents))
+	for _, e := range promptEvents {
+		b, _ := json.Marshal(e)
+		lines = append(lines, string(b))
 	}
 	if len(lines) == 0 {
 		lines = append(lines, "(no events today)")

@@ -192,6 +192,28 @@ func DigestStuck(b beadtype.Bead, s State, now time.Time) bool {
 	return activeInQueue(&b) && b.Status == beadtype.StatusOpen && now.Sub(since) > DigestStuckAfter
 }
 
+// sameDigestDay reports whether at falls on day's calendar date in local time.
+func sameDigestDay(at, day time.Time) bool {
+	ay, am, ad := at.Local().Date()
+	dy, dm, dd := day.Date()
+	return ay == dy && am == dm && ad == dd
+}
+
+// DigestPromptEvents returns copies of the events on day's local calendar date
+// for the digest prose prompt, omitting usage and pricing so the helper model
+// never computes or repeats numbers that code owns.
+func DigestPromptEvents(evs []events.Event, day time.Time) []events.Event {
+	var out []events.Event
+	for _, e := range evs {
+		if !sameDigestDay(e.Time, day) {
+			continue
+		}
+		e.Usage, e.Pricing = nil, nil
+		out = append(out, e)
+	}
+	return out
+}
+
 // BuildDigest computes the digest's facts. Waiting and stuck come from the
 // current bead state; the counts come from the events of day (local time).
 func BuildDigest(open []DigestBead, evs []events.Event, day, now time.Time) Digest {
@@ -221,7 +243,6 @@ func BuildDigest(open []DigestBead, evs []events.Event, day, now time.Time) Dige
 	}
 	slices.SortStableFunc(d.Waiting, func(a, b Waiting) int { return a.Since.Compare(b.Since) })
 	slices.SortStableFunc(d.Stuck, func(a, b StuckBead) int { return a.Since.Compare(b.Since) })
-	date := day.Format("2006-01-02")
 	start := DayStart(day)
 	end := start.AddDate(0, 0, 1)
 	runs := UsageWindow(UsageRuns(evs), start, end)
@@ -231,7 +252,7 @@ func BuildDigest(open []DigestBead, evs []events.Event, day, now time.Time) Dige
 	d.Outcomes = DeliveryOutcomes(evs, start, end)
 	d.Checks = ImprovementChecks(evs, start, end)
 	for _, e := range evs {
-		if e.Time.Local().Format("2006-01-02") != date {
+		if !sameDigestDay(e.Time, day) {
 			continue
 		}
 		switch e.Event {
