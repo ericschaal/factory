@@ -43,8 +43,9 @@ func RefineRetry(n int) time.Duration {
 // open bead depends on it or is under it. A bead the planner made ready that
 // refinement has not shaped yet is in; shaped, queued and in-flight work,
 // beads a planning conversation holds until the lead answers, epics and
-// beads waiting on the lead are left out.
+// beads waiting on the lead or an open prerequisite are left out.
 func Backlog(all []beadtype.Bead) []contract.BacklogBead {
+	open := notClosed(all)
 	parents := map[string]bool{}
 	for _, b := range all {
 		if b.Parent != "" {
@@ -53,7 +54,7 @@ func Backlog(all []beadtype.Bead) []contract.BacklogBead {
 	}
 	var out []contract.BacklogBead
 	for _, b := range all {
-		if !touchable(&b) {
+		if !touchable(&b) || waitsOnOpen(&b, open) {
 			continue
 		}
 		own := false
@@ -68,19 +69,39 @@ func Backlog(all []beadtype.Bead) []contract.BacklogBead {
 	return out
 }
 
-// InFlight lists the beads Backlog leaves out because they are queued or in
-// flight: shaped, in a stage, or held by a run.
-// Refinement may touch none of them, but sees them so it can tell a backlog
-// bead that repeats one.
+// InFlight keeps waiting and active beads visible for deduplication and rating.
+// A dependent waiting to start must not look like work already underway.
 func InFlight(all []beadtype.Bead) []contract.InFlightBead {
+	open := notClosed(all)
 	var out []contract.InFlightBead
 	for _, b := range all {
-		if b.Status == beadtype.StatusClosed || b.Type == "epic" || b.Has(PlanEditPending) || (!b.Has(beadtype.Ready) || !b.Has(Refined)) && b.Stage() == "" && b.Assignee == "" {
+		if b.Status == beadtype.StatusClosed || b.Type == "epic" || b.Has(PlanEditPending) {
 			continue
 		}
-		out = append(out, contract.InFlightBead{ID: b.ID, Title: b.Title, Urgent: Urgency(&b), Goal: GoalOf(&b)})
+		stage := b.Stage()
+		var waits []string
+		beforeStart := b.Assignee == "" && b.Status != beadtype.StatusInProgress
+		if beforeStart && (stage == "" || stage == beadtype.StageImplement) {
+			waits = waitingOn(&b, open)
+		}
+		shaped := b.Has(beadtype.Ready) && b.Has(Refined)
+		active := b.Assignee != "" || stage != "" || shaped
+		if !active && (len(waits) == 0 || !touchable(&b)) {
+			continue
+		}
+		out = append(out, contract.InFlightBead{
+			ID: b.ID, Title: b.Title, Urgent: Urgency(&b), Goal: GoalOf(&b), WaitsOn: waits,
+		})
 	}
 	return out
+}
+
+// RefinementBlocked rechecks a move against the current prerequisite beads.
+// As at the start of the round, the drop step owns those being dropped.
+func RefinementBlocked(prerequisites []beadtype.Bead) bool {
+	return slices.ContainsFunc(prerequisites, func(b beadtype.Bead) bool {
+		return b.Status != beadtype.StatusClosed && !b.Has(beadtype.DropRequested)
+	})
 }
 
 // KnownBroken lists the open beads other than self rated urgent, as
@@ -134,6 +155,11 @@ func Fingerprint(all []beadtype.Bead, q QueuePolicy, brief string) string {
 	keys := make([]string, 0, len(backlog)+4)
 	for _, b := range backlog {
 		keys = append(keys, b.ID+"="+b.Hash)
+	}
+	for _, b := range InFlight(all) {
+		if len(b.WaitsOn) != 0 {
+			keys = append(keys, b.ID+" waits on "+strings.Join(b.WaitsOn, ","))
+		}
 	}
 	slices.Sort(keys)
 	keys = append(keys,

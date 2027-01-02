@@ -25,8 +25,7 @@ const MaxIdeas = 2
 type RefineInput struct {
 	Product Brief         `json:"product"` // the repo's product brief: how to rate beads, what ideas may be about
 	Backlog []BacklogBead `json:"backlog"` // the beads this round may touch
-	// InFlight are the beads queued or being built, shown so a backlog bead
-	// repeating one can be closed; no move may name them.
+	// InFlight are the beads refinement may only rate.
 	InFlight []InFlightBead `json:"in_flight"`
 	// Ready and Approval are the separate limits for ready moves, depending
 	// on whether the spec needs the lead to approve a risk.
@@ -63,13 +62,14 @@ type BacklogBead struct {
 	Hash string `json:"-"`
 }
 
-// InFlightBead is a bead by its id, title and rating: queued or being built,
-// as refinement sees it, or owning a known failure, as an implement run does.
+// InFlightBead is a bead shown for context during refinement or to identify
+// a known failure during implementation.
 type InFlightBead struct {
-	ID     string `json:"id"`
-	Title  string `json:"title"`
-	Urgent string `json:"urgent,omitempty"`
-	Goal   string `json:"goal,omitempty"`
+	ID      string   `json:"id"`
+	Title   string   `json:"title"`
+	Urgent  string   `json:"urgent,omitempty"`
+	Goal    string   `json:"goal,omitempty"`
+	WaitsOn []string `json:"waits_on,omitempty"`
 }
 
 // Refine is a refinement round's result.
@@ -342,15 +342,27 @@ func (in RefineInput) Brief() string {
 			}
 		}
 	}
-	if len(in.InFlight) > 0 {
-		fmt.Fprintf(&b, "\n## Queued or being built (%d beads you may only rate)\n\n", len(in.InFlight))
-		for _, x := range in.InFlight {
-			rating := "not rated"
-			if x.Urgent != "" {
-				rating = "urgent " + x.Urgent + ", goal " + cmp.Or(x.Goal, "none")
-			}
-			fmt.Fprintf(&b, "- %s — %s (%s)\n", x.ID, x.Title, rating)
+	var active, waiting strings.Builder
+	activeCount := 0
+	for _, x := range in.InFlight {
+		rating := "not rated"
+		if x.Urgent != "" {
+			rating = "urgent " + x.Urgent + ", goal " + cmp.Or(x.Goal, "none")
 		}
+		if len(x.WaitsOn) > 0 {
+			fmt.Fprintf(&waiting, "- %s — %s waits on %s (%s)\n", x.ID, x.Title, strings.Join(x.WaitsOn, ", "), rating)
+		} else {
+			fmt.Fprintf(&active, "- %s — %s (%s)\n", x.ID, x.Title, rating)
+			activeCount++
+		}
+	}
+	if activeCount > 0 {
+		fmt.Fprintf(&b, "\n## Queued or being built (%d beads you may only rate)\n\n%s", activeCount, active.String())
+	}
+	if waiting.Len() > 0 {
+		b.WriteString("\n## Waiting for prerequisites (you may only rate these beads)\n\n")
+		b.WriteString("Use the order below. When shaping a prerequisite, correct any text that reverses this order.\n\n")
+		b.WriteString(waiting.String())
 	}
 	return b.String()
 }

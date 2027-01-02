@@ -151,6 +151,16 @@ func (d *Dispatcher) move(ctx context.Context, r *Repo, clock func() time.Time, 
 	if pipeline.Hash(cur) != shown.Hash {
 		return nil, beads.Update{}, beads.ErrGuard
 	}
+	// A dependency edit or a reopened prerequisite need not change cur's revision.
+	if ids := pipeline.Prerequisites(cur); len(ids) != 0 {
+		deps, err := r.BD.ListByIDs(ctx, ids...)
+		if err != nil {
+			return nil, beads.Update{}, err
+		}
+		if pipeline.RefinementBlocked(deps) {
+			return nil, beads.Update{}, beads.ErrGuard
+		}
+	}
 	decided, err := pipeline.RefineMove(cur, s, m, shown.Closable)
 	if err != nil {
 		d.logf("%s %s: refinement %s skipped: %v", r.Name, m.ID, m.Action, err)

@@ -98,10 +98,29 @@ func queued(b *beadtype.Bead, open map[string]bool) bool {
 		!b.Has(beadtype.NeedsHuman) && !b.Has(beadtype.DropRequested) && !waitsOnOpen(b, open)
 }
 
-// waitsOnOpen reports whether b waits on a bead in open (a blocks link).
+func isPrerequisite(b *beadtype.Bead, d beadtype.Dep) bool {
+	return d.Type == "blocks" && d.DependsOn != b.Parent && d.DependsOn != b.ID
+}
+
+// Prerequisites returns the ids that must close before b can start.
+func Prerequisites(b *beadtype.Bead) []string {
+	var ids []string
+	for _, d := range b.Dependencies {
+		if isPrerequisite(b, d) {
+			ids = append(ids, d.DependsOn)
+		}
+	}
+	slices.Sort(ids)
+	return slices.Compact(ids)
+}
+
+func waitingOn(b *beadtype.Bead, open map[string]bool) []string {
+	return slices.DeleteFunc(Prerequisites(b), func(id string) bool { return !open[id] })
+}
+
 func waitsOnOpen(b *beadtype.Bead, open map[string]bool) bool {
 	return slices.ContainsFunc(b.Dependencies, func(d beadtype.Dep) bool {
-		return d.Type == "blocks" && d.DependsOn != b.Parent && d.DependsOn != b.ID && open[d.DependsOn]
+		return isPrerequisite(b, d) && open[d.DependsOn]
 	})
 }
 
@@ -152,12 +171,13 @@ func QueueRoom(all []beadtype.Bead, q QueuePolicy) int {
 }
 
 // ApprovalRoom is how many more beads refinement may shape to wait for the
-// lead's approval of their risks.
+// lead's approval of their risks. A blocked bead cannot take the slot its
+// prerequisite needs.
 func ApprovalRoom(all []beadtype.Bead, slots int) int {
-	n := 0
+	open, n := notClosed(all), 0
 	for i := range all {
 		b := &all[i]
-		if Shaped(b) && len(beadtype.Unapproved(b.Labels)) > 0 {
+		if Shaped(b) && len(beadtype.Unapproved(b.Labels)) > 0 && !waitsOnOpen(b, open) {
 			n++
 		}
 	}
