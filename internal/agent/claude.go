@@ -184,7 +184,7 @@ func (c *Claude) Start(ctx context.Context, s Spec) (Run, error) {
 		s.SessionID = NewSessionID()
 	}
 	if in {
-		s.SystemPrompt = strings.TrimSpace(s.SystemPrompt + "\n\n" + ContainerNote)
+		s.SystemPrompt = strings.TrimSpace(s.SystemPrompt + "\n\n" + workspaceNote(s))
 		ctr := *s.Container
 		return startIn(ctx, "claude", s, claudeCmd(s), claudeVars, claudeAuth(&ctr), ctr.checkClaudeAuth, parseLog)
 	}

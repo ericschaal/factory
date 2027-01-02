@@ -68,6 +68,9 @@ func run(ctx context.Context) error {
 	}
 	ws.Logf = func(format string, a ...any) { fmt.Printf("factory: "+format+"\n", a...) }
 	d.Workspace = ws
+	if len(g.Tart.Images) > 0 {
+		d.Tart = dispatch.NewTartWorkspace(g.Tart, ws)
+	}
 	d.SetConfigFile(configPath, configStamp)
 	fmt.Printf("factory: %d repo(s), cap %d, auto-merge %v. Ctrl-C stops new work and releases running beads.\n", len(repos), g.Cap, g.AutoMerge)
 	return d.Run(ctx)

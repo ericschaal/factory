@@ -21,6 +21,15 @@ func isNotFound(err error) bool {
 	return errors.As(err, &he) && he.StatusCode == http.StatusNotFound
 }
 
+// Only GitHub's plan limit means the feature is absent. Other 403s leave the rules unknown.
+func planExcludesRules(err error) bool {
+	he, ok := errors.AsType[*api.HTTPError](err)
+	if !ok || he.StatusCode != http.StatusForbidden {
+		return false
+	}
+	return he.Message == "Upgrade to GitHub Pro or make this repository public to enable this feature."
+}
+
 // Rules is what a branch accepts, read from repo settings, rulesets and
 // classic branch protection together.
 type Rules struct {
@@ -70,7 +79,7 @@ func (c *Client) BranchRules(ctx context.Context, branch string) (*Rules, error)
 	}
 
 	var rules []rulesetRule
-	if err := get("/rules/branches/"+url.PathEscape(branch), &rules); err != nil {
+	if err := get("/rules/branches/"+url.PathEscape(branch), &rules); err != nil && !planExcludesRules(err) {
 		return nil, err
 	}
 	for _, rule := range rules {
@@ -81,8 +90,10 @@ func (c *Client) BranchRules(ctx context.Context, branch string) (*Rules, error)
 
 	// 404 means the branch has no classic protection.
 	var p protection
-	if err := get("/branches/"+url.PathEscape(branch)+"/protection", &p); err != nil && !isNotFound(err) {
-		return nil, err
+	if err := get("/branches/"+url.PathEscape(branch)+"/protection", &p); err != nil {
+		if !isNotFound(err) && !planExcludesRules(err) {
+			return nil, err
+		}
 	}
 	acc.applyProtection(p)
 	return acc.rules(), nil

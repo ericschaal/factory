@@ -91,13 +91,37 @@ func TestBranchRulesWithClassicProtection(t *testing.T) {
 	}
 }
 
-func TestBranchRulesProtectionErrorFails(t *testing.T) {
-	// A 403 is not "no protection": the rules are unknown.
-	gh := fake(t, rulesRoute(func() (int, string) {
-		return 403, `{"message":"Resource not accessible by integration","status":"403"}`
-	}))
-	if _, err := gh.BranchRules(ctx, "main"); err == nil || !strings.Contains(err.Error(), "403") {
-		t.Fatalf("got %v", err)
+func TestBranchRulesForbidden(t *testing.T) {
+	const upgrade = `{"message":"Upgrade to GitHub Pro or make this repository public to enable this feature."}`
+	const denied = `{"message":"Resource not accessible by integration"}`
+	for _, tc := range []struct {
+		name, rules, protection string
+		want                    *Rules
+	}{
+		{"plan excludes both", upgrade, upgrade, &Rules{MergeMethods: []string{"squash", "merge"}}},
+		{"rules inaccessible", denied, upgrade, nil},
+		{"protection inaccessible", "", denied, nil},
+		{"rules still apply", "", upgrade, &Rules{MergeMethods: []string{"squash", "merge"}, RequiredChecks: []string{"go"}}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			route := rulesRoute(func() (int, string) { return 403, tc.protection })
+			gh := fake(t, func(path string) (int, string) {
+				if path == "/repos/o/r/rules/branches/main" && tc.rules != "" {
+					return 403, tc.rules
+				}
+				return route(path)
+			})
+			got, err := gh.BranchRules(ctx, "main")
+			if tc.want == nil {
+				if got != nil || err == nil || !strings.Contains(err.Error(), "403") {
+					t.Fatalf("got %+v, %v, want HTTP 403", got, err)
+				}
+				return
+			}
+			if err != nil || !reflect.DeepEqual(got, tc.want) {
+				t.Fatalf("got %+v, %v, want %+v", got, err, tc.want)
+			}
+		})
 	}
 }
 

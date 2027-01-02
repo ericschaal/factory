@@ -15,8 +15,13 @@ import (
 // Materialize writes the plugin for a repo and returns its directory.
 func Materialize(repoName, repoPath string) (string, error) {
 	dir := filepath.Join(config.Home(), "plugin", repoName)
+	return dir, Write(dir, repoPath)
+}
+
+// Write materializes a private copy for a one-off image build.
+func Write(dir, repoPath string) error {
 	if err := os.RemoveAll(dir); err != nil {
-		return "", err
+		return err
 	}
 	err := fs.WalkDir(factory.Plugin, ".", func(p string, d fs.DirEntry, err error) error {
 		if err != nil {
@@ -33,15 +38,15 @@ func Materialize(repoName, repoPath string) (string, error) {
 		return os.WriteFile(dst, b, 0o644)
 	})
 	if err != nil {
-		return "", err
+		return err
 	}
 	over := filepath.Join(repoPath, ".factory", "skills")
 	entries, err := os.ReadDir(over)
 	if os.IsNotExist(err) {
-		return dir, nil
+		return nil
 	}
 	if err != nil {
-		return "", err
+		return err
 	}
 	for _, e := range entries {
 		if !e.IsDir() {
@@ -50,11 +55,11 @@ func Materialize(repoName, repoPath string) (string, error) {
 		src := filepath.Join(over, e.Name())
 		dst := filepath.Join(dir, "skills", e.Name())
 		if err := os.RemoveAll(dst); err != nil {
-			return "", err
+			return err
 		}
 		if err := os.CopyFS(dst, os.DirFS(src)); err != nil {
-			return "", err
+			return err
 		}
 	}
-	return dir, nil
+	return nil
 }

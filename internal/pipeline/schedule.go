@@ -2,6 +2,7 @@ package pipeline
 
 import (
 	"cmp"
+	"fmt"
 	"maps"
 	"slices"
 	"strings"
@@ -19,8 +20,27 @@ type Candidate struct {
 
 // Slots is how many runs may start now.
 type Slots struct {
-	Global int // free under the global cap
-	Repo   int // free under this repo's cap
+	Global   int // free under the global cap
+	Repo     int // free under this repo's cap
+	TartCap  int // set only when this repo needs a Mac for bead runs
+	TartBusy int
+}
+
+// UsesTart keeps planning and probes on Docker, even for a macOS repo.
+func UsesTart(image, skill string) bool {
+	return image != "" && (skill == runrec.SkillImplement || skill == runrec.SkillReview)
+}
+
+// ResolveTart refuses to turn a project setting into an arbitrary VM clone.
+func ResolveTart(alias string, images map[string]string) (string, error) {
+	if alias == "" {
+		return "", nil
+	}
+	image := images[alias]
+	if image == "" {
+		return "", fmt.Errorf("requested Tart image %q has no approved local template in [tart.images]", alias)
+	}
+	return image, nil
 }
 
 // Schedule picks starts in StartOrder under the caps and work reservations.
@@ -37,6 +57,9 @@ func SchedulePaths(cands []Candidate, busy map[string]string, slots Slots) ([]Ca
 
 func schedule(cands []Candidate, busy map[string]string, slots Slots, paths bool) ([]Candidate, map[string]WorkWait) {
 	free := min(slots.Global, slots.Repo)
+	if slots.TartCap > 0 {
+		free = min(free, slots.TartCap-slots.TartBusy)
+	}
 	if free <= 0 {
 		return nil, nil
 	}

@@ -199,7 +199,7 @@ func (a *Agy) Start(ctx context.Context, s Spec) (Run, error) {
 		s.SessionID = ""
 	}
 	if in {
-		s.SystemPrompt = strings.TrimSpace(s.SystemPrompt + "\n\n" + ContainerNote)
+		s.SystemPrompt = strings.TrimSpace(s.SystemPrompt + "\n\n" + workspaceNote(s))
 	}
 	exited := func(path string, r *agentrun.Result, _ time.Time) { a.exited(path, r, s) }
 	if in {
@@ -310,6 +310,9 @@ func (a *Agy) exited(path string, r *agentrun.Result, s Spec) {
 // usageIn runs agy usage --json in a container of s's run, with agy's home
 // from the run volume: the host has no agy sign-in of its own.
 func usageIn(ctx context.Context, s Spec) ([]byte, error) {
+	if s.Container.VM != nil {
+		return s.Container.VM.Output(ctx, "agy", "usage", "--json")
+	}
 	args, err := dockerArgs(s, container.AgentName(s.Container.RunID), []string{"agy", "usage", "--json"}, agyVars, agyHome(s.Container))
 	if err != nil {
 		return nil, err

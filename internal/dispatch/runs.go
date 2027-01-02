@@ -147,8 +147,11 @@ func (d *Dispatcher) liveIn(r *Repo) []*liveRun {
 func (d *Dispatcher) freeSlots(r *Repo) pipeline.Slots {
 	d.mu.Lock()
 	defer d.mu.Unlock()
-	inRepo := 0
+	inRepo, macs := 0, 0
 	for _, lr := range d.runs {
+		if pipeline.UsesTart(lr.repo.tartImage, lr.start.Skill) {
+			macs++
+		}
 		if lr.repo == r {
 			inRepo++
 		}
@@ -157,10 +160,14 @@ func (d *Dispatcher) freeSlots(r *Repo) pipeline.Slots {
 	if _, ok := d.planning[r.Name]; ok {
 		planInRepo = 1
 	}
-	return pipeline.Slots{
+	slots := pipeline.Slots{
 		Global: d.Global().Cap - len(d.runs) - len(d.planning),
 		Repo:   d.Global().RepoCap - inRepo - planInRepo,
 	}
+	if pipeline.UsesTart(r.tartImage, runrec.SkillImplement) {
+		slots.TartCap, slots.TartBusy = d.Global().Tart.Cap, macs
+	}
+	return slots
 }
 
 // hasFreeSlot reports whether a run slot is free globally and in r.
@@ -221,6 +228,11 @@ func (d *Dispatcher) recover(ctx context.Context, r *Repo, inProgress []beads.Be
 		if j, model, err := loadJob(r, b.Assignee); err != nil {
 			d.logf("%s %s: cannot load saved job for run %s: %v", r.Name, b.ID, b.Assignee, err)
 		} else if j != nil {
+			// A saved result may need its VM before the first fetch of this tick.
+			if err := d.resolveWorkspace(ctx, r); err != nil {
+				d.logf("%s %s: recovery waiting for a workspace: %v", r.Name, b.ID, err)
+				continue
+			}
 			lr.job = j
 			lr.start = pipeline.Start{Skill: j.skill(), Mode: j.mode(), Model: model}
 			provider, _ := agentrun.Split(model)

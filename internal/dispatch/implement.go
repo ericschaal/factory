@@ -75,7 +75,7 @@ func (j *implementJob) state(ctx context.Context, d *Dispatcher, r *Repo) (contr
 	if err != nil {
 		return wt, err
 	}
-	clean, err := d.Workspace.Clean(ctx, r, beadWS(r, j.In.Bead.ID))
+	clean, err := d.jobWorkspace(r).Clean(ctx, r, beadWS(r, j.In.Bead.ID))
 	if err != nil {
 		return wt, err
 	}

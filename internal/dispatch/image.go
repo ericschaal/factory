@@ -54,6 +54,10 @@ func (w *DockerWorkspace) image(ctx context.Context, r *Repo) (string, error) {
 	if err != nil {
 		return "", err
 	}
+	return w.ImageAt(ctx, r, head)
+}
+
+func (w *DockerWorkspace) ImageAt(ctx context.Context, r *Repo, head string) (string, error) {
 	key := imageKey{checkout: r.Git.Dir, head: head}
 	for {
 		w.mu.Lock()
@@ -90,7 +94,7 @@ func (w *DockerWorkspace) image(ctx context.Context, r *Repo) (string, error) {
 func (w *DockerWorkspace) buildImage(ctx context.Context, r *Repo, key imageKey, build *imageBuild) (string, error) {
 	ctx, cancel := context.WithTimeout(ctx, buildDeadline)
 	defer cancel()
-	build.img, build.err = w.build(ctx, r, key.head)
+	build.img, build.err = w.preparedDocker(ctx, r, key.head)
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	defer close(build.done)
@@ -111,18 +115,21 @@ func (w *DockerWorkspace) buildImage(ctx context.Context, r *Repo, key imageKey,
 	return build.img, nil
 }
 
-func (w *DockerWorkspace) build(ctx context.Context, r *Repo, head string) (string, error) {
+func (w *DockerWorkspace) build(ctx context.Context, r *Repo, head, image string) (string, error) {
 	tmp, err := os.MkdirTemp("", "factory-image-")
 	if err != nil {
 		return "", err
 	}
 	defer os.RemoveAll(tmp)
-	recipe := container.Recipe{}
+	recipe := container.Recipe{Image: image}
 	hasRecipe, err := r.Git.PathExists(ctx, head, container.RecipePath)
 	if err != nil {
 		return "", err
 	}
 	if hasRecipe {
+		if image != "" {
+			return "", fmt.Errorf("choose either %s [docker].image or %s", config.WorkspacePath, container.RecipePath)
+		}
 		src := filepath.Join(tmp, "repo")
 		if err := os.Mkdir(src, 0o755); err != nil {
 			return "", err

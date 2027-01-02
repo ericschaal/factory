@@ -2,11 +2,43 @@ package pipeline
 
 import (
 	"fmt"
+	"path"
+	"regexp"
 	"slices"
 	"strings"
 
 	"github.com/ericschaal/factory/internal/beads/beadtype"
 )
+
+// DependencyFile selects cache invalidators across package managers,
+// including nested workspaces. Setup itself can read the entire project.
+func DependencyFile(name string) bool {
+	base := path.Base(name)
+	switch base {
+	case "package.json", "npm-shrinkwrap.json", "Gemfile", "Podfile", "Cargo.toml",
+		"go.mod", "go.sum", "go.work", "go.work.sum", "pyproject.toml", "requirements.txt",
+		"gradle-wrapper.properties", "libs.versions.toml", "build.gradle", "build.gradle.kts",
+		".tool-versions", "mise.toml", ".mise.toml", "Package.resolved":
+		return true
+	}
+	return strings.HasSuffix(base, ".lock") || strings.HasSuffix(base, ".lockb") ||
+		strings.HasSuffix(base, ".lockfile") || strings.HasSuffix(base, "-lock.json") ||
+		strings.HasSuffix(base, "-lock.yaml") || strings.HasPrefix(base, ".") && strings.HasSuffix(base, "-version")
+}
+
+var (
+	templateDigest = regexp.MustCompile(`^[a-f0-9]{64}$`)
+	templateBuild  = regexp.MustCompile(`^build\.[a-f0-9]{64}-[a-f0-9]{64}$`)
+)
+
+// SupersededTemplate only matches stopped copies in this repo's cache.
+func SupersededTemplate(name, prefix, current string, running bool) bool {
+	digest, ok := strings.CutPrefix(name, prefix)
+	return !running && ok && templateDigest.MatchString(digest) && name != current
+}
+
+// TemplateBuild distinguishes an interrupted build from a bead in a repo named build.
+func TemplateBuild(id string) bool { return templateBuild.MatchString(id) }
 
 // LeftoverBranches picks, from the local branch names, the beads whose
 // bead/<id> branch to clean up: a closed bead's branch, left behind when the

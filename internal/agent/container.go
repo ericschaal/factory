@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"slices"
@@ -12,14 +13,13 @@ import (
 
 	"github.com/ericschaal/factory/internal/agentrun"
 	"github.com/ericschaal/factory/internal/container"
+	"github.com/ericschaal/factory/internal/tart"
 )
 
-// Container runs a run's agent in a throwaway Docker container
-// (docs/containers.md) instead of on the host. The container is the
-// boundary, so the agent runs with every permission and no tool lists, and
-// no host path in the Spec reaches it: it works in the clone at
-// container.RepoDir of the run's volume, which Start refuses to run without.
+// Container places an unrestricted agent in Docker or a booted Tart VM.
+// The agent always sees the same paths inside the isolation boundary.
 type Container struct {
+	VM     *tart.Machine
 	Image  string
 	RunID  string // names the run's volume and containers
 	Home   string // the factory home that labels its containers, or ""
@@ -41,21 +41,18 @@ type Container struct {
 	Inputs []string
 }
 
-// ContainerNote is what every run in a container is told about where it
-// runs. It has no credentials, so a push would fail anyway; the note keeps
-// it from trying.
-const ContainerNote = "You run in a throwaway container, in your own clone of the repository at " + container.RepoDir +
-	", with no credentials for git, GitHub or bd. You can't push: the factory pushes your commits, " +
-	"and opens and updates the pull request, from the result you return. Commit your work in the clone."
+const ContainerNote = "You run in a throwaway container" + cloneNote
+
+const cloneNote = ", in your own clone of the repository at " + container.RepoDir +
+	", with no credentials for git, GitHub or bd. Commit your work in the clone. " +
+	"Factory pushes your commits and opens or updates the pull request from the result you return."
 
 // contained reports whether s runs in a container. A confined run stays on
 // the host: its allowed commands read bd and GitHub with the lead's
 // credentials.
 func contained(s Spec) bool { return s.Container != nil && !s.Confined }
 
-// errUncontained refuses a run that is neither confined nor in a container:
-// it may use a shell freely, and only a container holds it.
-var errUncontained = errors.New("a run that is not confined runs only in a container, and this one has none")
+var errUncontained = errors.New("an unrestricted run needs an isolated workspace")
 
 // placed is contained(s), or errUncontained for a run that may run nowhere.
 func placed(s Spec) (bool, error) {
@@ -69,7 +66,7 @@ func placed(s Spec) (bool, error) {
 const stepDeadline = 2 * time.Minute
 
 func (c *Container) step() container.Step {
-	return container.Step{RunID: c.RunID, Home: c.Home, Image: c.Image, Limits: c.Limits, Deadline: stepDeadline}
+	return container.Step{RunID: c.RunID, Home: c.Home, Image: c.Image, Limits: c.Limits, Deadline: stepDeadline, Guest: c.VM != nil}
 }
 
 // check refuses a run whose volume is missing, since mounting it would
@@ -81,6 +78,10 @@ func (c *Container) check(ctx context.Context) error {
 			return fmt.Errorf("inputs %s and %s would both be %s in the run", other, f, filepath.Base(f))
 		}
 		seen[filepath.Base(f)] = f
+	}
+	if c.VM != nil {
+		_, err := c.VM.Output(ctx, "test", "-d", container.RepoDir+"/.git")
+		return err
 	}
 	vol := container.Volume(c.RunID)
 	ok, err := container.Docker{}.VolumeExists(ctx, vol)
@@ -104,7 +105,11 @@ func (c *Container) deliver(ctx context.Context) error {
 		if err != nil {
 			return err
 		}
-		err = container.Docker{}.RunInput(ctx, in, args...)
+		if c.VM != nil {
+			err = c.VM.Exec(ctx, in, io.Discard, container.MaxOutput, args...)
+		} else {
+			err = container.Docker{}.RunInput(ctx, in, args...)
+		}
 		in.Close()
 		if err != nil {
 			return fmt.Errorf("delivering %s to the run: %w", f, err)
@@ -201,6 +206,9 @@ func (c *Container) seedOthers(ctx context.Context, own string) error {
 // s.LogPath as on the host. A Codex sign-in the run refreshed is saved back
 // when it exits, whichever provider it ran on.
 func startIn(ctx context.Context, own string, s Spec, cmd, vars []string, mounts []container.SubpathMount, prepare func(context.Context) error, parse func(string, *agentrun.Result, time.Time)) (*proc, error) {
+	if s.Container.VM != nil {
+		return startVM(ctx, own, s, cmd, vars, parse)
+	}
 	name := container.AgentName(s.Container.RunID)
 	ctr := *s.Container
 	cmd, vars, mounts = ctr.others(own, cmd, vars, mounts)

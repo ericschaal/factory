@@ -7,6 +7,48 @@ import (
 	"testing"
 )
 
+func TestDependencyFile(t *testing.T) {
+	for _, file := range []string{
+		"mise.lock", "Gemfile.lock", "apps/site/package.json", "package-lock.json", "pnpm-lock.yaml",
+		"yarn.lock", "bun.lockb", ".ruby-version", "ios/Podfile.lock", "fastlane/Gemfile",
+		"Cargo.lock", "rust/Cargo.toml", "go.sum", "go.work.sum", "go.mod", "Package.resolved",
+		"android/app/build.gradle.kts", "gradle.lockfile", "android/gradle/wrapper/gradle-wrapper.properties",
+	} {
+		if !DependencyFile(file) {
+			t.Errorf("ignored dependency %q", file)
+		}
+	}
+	for _, file := range []string{"app.ts", "img/icon.png", "clock.yaml", "README.md", "plugins/SceneDelegate.swift"} {
+		if DependencyFile(file) {
+			t.Errorf("unrelated file %q", file)
+		}
+	}
+}
+
+func TestTemplateCleanup(t *testing.T) {
+	first, second := strings.Repeat("a", 64), strings.Repeat("b", 64)
+	prefix := "factory-cache-" + first + "-"
+	current := prefix + second
+	for _, tt := range []struct {
+		name            string
+		running, remove bool
+	}{
+		{prefix + first, false, true},
+		{prefix + first, true, false},
+		{current, false, false},
+		{prefix + strings.Repeat("x", 64), false, false},
+		{"factory-cache-" + second + "-" + first, false, false},
+		{"factory-ios-26", false, false},
+	} {
+		if got := SupersededTemplate(tt.name, prefix, current, tt.running); got != tt.remove {
+			t.Errorf("remove %q (running %v) = %v", tt.name, tt.running, got)
+		}
+	}
+	if !TemplateBuild("build."+first+"-"+second) || TemplateBuild("build.bead.issue") || TemplateBuild("build."+first) {
+		t.Fatal("only temporary image builds may be discarded")
+	}
+}
+
 func TestLeftoverBranches(t *testing.T) {
 	cases := []struct {
 		name, branch string

@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 
 	"github.com/ericschaal/factory/internal/agent"
@@ -18,8 +19,7 @@ import (
 // only the run and the workspace's own steps touch. The dispatcher's git
 // never runs in one. It reads what a run made from a bundle the workspace
 // writes, fetched into the host repo as hostile input, and pushes from there.
-// DockerWorkspace is the real one: a run volume per workspace, each step in a
-// container. Tests use a folder per workspace.
+// DockerWorkspace uses a volume, TartWorkspace a VM disk. Tests use a folder.
 type Workspace interface {
 	// Exists reports whether workspace id exists.
 	Exists(ctx context.Context, id string) (bool, error)
@@ -66,6 +66,26 @@ type Workspace interface {
 	// Sweep removes what this dispatcher's runs left going when it stopped
 	// without cleaning up, and readies what runs share.
 	Sweep(ctx context.Context) error
+}
+
+func (d *Dispatcher) jobWorkspace(r *Repo) Workspace {
+	if r.tartImage != "" {
+		return d.Tart
+	}
+	return d.Workspace
+}
+
+// A change on the default branch must not strand an open bead's earlier work.
+func (d *Dispatcher) previousWorkspace(ctx context.Context, r *Repo, prefix string) (Workspace, []string, error) {
+	if d.Tart == nil {
+		return nil, nil, nil
+	}
+	var other Workspace = d.Tart
+	if r.tartImage != "" {
+		other = d.Workspace
+	}
+	ids, err := other.List(ctx, prefix)
+	return other, ids, err
 }
 
 // Workspace ids: one per bead for implement runs, kept until the bead closes
@@ -118,7 +138,7 @@ func (d *Dispatcher) harvest(ctx context.Context, r *Repo, bead, branch string) 
 	}
 	defer os.RemoveAll(tmp)
 	file := filepath.Join(tmp, "run.bundle")
-	commits, at, err := d.Workspace.Bundle(ctx, r, beadWS(r, bead), branch, base, file)
+	commits, at, err := d.jobWorkspace(r).Bundle(ctx, r, beadWS(r, bead), branch, base, file)
 	if err != nil {
 		return "", fmt.Errorf("bundling %s's work: %w", bead, err)
 	}
@@ -137,7 +157,17 @@ func (d *Dispatcher) harvest(ctx context.Context, r *Repo, bead, branch string) 
 
 // removeBeadWorkspace removes bead's workspace and its host refs.
 func (d *Dispatcher) removeBeadWorkspace(ctx context.Context, r *Repo, bead string) error {
-	if err := d.Workspace.Remove(ctx, beadWS(r, bead)); err != nil {
+	id := beadWS(r, bead)
+	other, ids, err := d.previousWorkspace(ctx, r, id)
+	if err != nil {
+		return err
+	}
+	if slices.Contains(ids, id) {
+		if err := other.Remove(ctx, id); err != nil {
+			return err
+		}
+	}
+	if err := d.jobWorkspace(r).Remove(ctx, id); err != nil {
 		return err
 	}
 	return errors.Join(r.Git.DeleteRef(ctx, headRef(bead)), r.Git.DeleteRef(ctx, baseRef(bead)))
@@ -151,13 +181,13 @@ func (d *Dispatcher) removeBead(ctx context.Context, r *Repo, bead, branch strin
 
 // prepareSpec readies spec to run in workspace ws with the run's input files,
 // named in runDir, on the provider of the run's model.
-func (d *Dispatcher) prepareSpec(ctx context.Context, r *Repo, id, ws, model string, spec *agent.Spec, inputs []string) error {
+func prepareSpec(ctx context.Context, w Workspace, r *Repo, id, ws, model string, spec *agent.Spec, inputs []string) error {
 	provider, _ := agentrun.Split(model)
-	return d.prepareSignedIn(ctx, r, id, ws, []string{provider}, spec, inputs)
+	return prepareSignedIn(ctx, w, r, id, ws, []string{provider}, spec, inputs)
 }
 
 // prepareSignedIn is prepareSpec for a run signed in to providers.
-func (d *Dispatcher) prepareSignedIn(ctx context.Context, r *Repo, id, ws string, providers []string, spec *agent.Spec, inputs []string) error {
+func prepareSignedIn(ctx context.Context, w Workspace, r *Repo, id, ws string, providers []string, spec *agent.Spec, inputs []string) error {
 	var files []string
 	for _, name := range inputs {
 		files = append(files, filepath.Join(runDir(r, id), name))
@@ -165,7 +195,7 @@ func (d *Dispatcher) prepareSignedIn(ctx context.Context, r *Repo, id, ws string
 	name, email := r.Git.Identity(ctx)
 	spec.Env = append(spec.Env, "GIT_AUTHOR_NAME="+name, "GIT_AUTHOR_EMAIL="+email,
 		"GIT_COMMITTER_NAME="+name, "GIT_COMMITTER_EMAIL="+email)
-	return d.Workspace.Prepare(ctx, r, ws, providers, spec, files)
+	return w.Prepare(ctx, r, ws, providers, spec, files)
 }
 
 // probeSpec readies spec to probe the usage limit on scope in a new
@@ -214,14 +244,24 @@ func (d *Dispatcher) probeIn(ctx context.Context, r *Repo, scope, provider strin
 // workspaces, which no run resumes. It logs, and keeps, its workspaces of
 // repos no longer registered (pipeline.UnregisteredWorkspaces).
 func (d *Dispatcher) sweepWorkspaces(ctx context.Context) error {
-	if err := d.Workspace.Sweep(ctx); err != nil {
+	if err := d.sweep(ctx, d.Workspace); err != nil {
 		return err
 	}
-	homes, err := d.Workspace.Homes(ctx)
+	if d.Tart != nil {
+		return d.sweep(ctx, d.Tart)
+	}
+	return nil
+}
+
+func (d *Dispatcher) sweep(ctx context.Context, w Workspace) error {
+	if err := w.Sweep(ctx); err != nil {
+		return err
+	}
+	homes, err := w.Homes(ctx)
 	if err != nil {
 		return err
 	}
-	own, err := d.Workspace.List(ctx, "")
+	own, err := w.List(ctx, "")
 	if err != nil {
 		return err
 	}
@@ -231,10 +271,10 @@ func (d *Dispatcher) sweepWorkspaces(ctx context.Context) error {
 	}
 	var errs []error
 	for _, id := range pipeline.WorkspacesToSweep(own, prefixes) {
-		errs = append(errs, d.Workspace.Remove(ctx, id))
+		errs = append(errs, w.Remove(ctx, id))
 	}
-	if left := pipeline.UnregisteredWorkspaces(homes, d.Workspace.Owner(), prefixes); len(left) > 0 {
-		d.logf("workspaces of repos no longer registered, kept: %s (remove one with docker volume rm run-<id> once its repo is gone for good)", strings.Join(left, ", "))
+	if left := pipeline.UnregisteredWorkspaces(homes, w.Owner(), prefixes); len(left) > 0 {
+		d.logf("workspaces of repos no longer registered, kept: %s", strings.Join(left, ", "))
 	}
 	return errors.Join(errs...)
 }

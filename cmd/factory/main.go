@@ -1,6 +1,7 @@
 // Command factory runs the dispatcher and its controls.
 //
 //	factory init              onboard the current repo
+//	factory prepare [path]    build the checked-out commit's development images
 //	factory run               run the dispatcher in the foreground
 //	factory status            live runs, the merge line, what waits on you
 //	factory log [-f] [--bead id] [--event name] [-n N]
@@ -16,7 +17,7 @@
 //	factory refine [repo]     a backlog refinement round now
 //	factory audit [repo]      a code audit now, without waiting for 50 merges
 //	factory beads apply FILE  file or change the product owner's beads (--schema: the plan's schema)
-//	factory doctor            check that docker keeps agent runs off the host and the LAN, and the sign-ins
+//	factory doctor            check workspace isolation, project images and provider sign-ins
 //	factory login claude|agy|codex  sign a provider's CLI in for agent runs (--status: only check)
 //	factory hook pretool      judge an agent's tool call against its run's policy (agy runs it)
 package main
@@ -35,6 +36,7 @@ import (
 // cli is the command line: one struct per command, each with its own --help.
 type cli struct {
 	Init    initCmd    `cmd:"" help:"Onboard the current repo."`
+	Prepare prepareCmd `cmd:"" help:"Prepare the current commit's tools for Docker and any requested Tart image."`
 	Run     runCmd     `cmd:"" help:"Run the dispatcher in the foreground."`
 	Status  statusCmd  `cmd:"" help:"Live runs, the merge line, what waits on you."`
 	Log     logCmd     `cmd:"" help:"The event log of every registered repo."`
@@ -52,7 +54,7 @@ type cli struct {
 	Refine  refineCmd  `cmd:"" help:"Ask for a backlog refinement round now."`
 	Audit   auditCmd   `cmd:"" help:"Ask for a code audit now, without waiting for 50 merges; it still waits for the last audit's open beads."`
 	Beads   beadsCmd   `cmd:"" help:"The product owner's door to bd."`
-	Doctor  doctorCmd  `cmd:"" help:"Check that docker can run agents safely here, and that the providers you use are signed in."`
+	Doctor  doctorCmd  `cmd:"" help:"Check workspace isolation, project images and provider sign-ins."`
 	Login   loginCmd   `cmd:"" help:"Sign a provider's CLI in for agent runs: claude, agy or codex. Ctrl-C cancels."`
 	Hook    hookCmd    `cmd:"" hidden:"" help:"Hooks the agent CLIs run."`
 	MCP     mcpCmd     `cmd:"" name:"mcp" hidden:"" help:"The planner's door to one repo's beads and GitHub, as an MCP server on stdio."`

@@ -17,6 +17,7 @@ import (
 // recipeRepo is a repo whose default branch head has files, and its head.
 func recipeRepo(t *testing.T, files map[string]string) (*Repo, string) {
 	t.Helper()
+	t.Setenv("FACTORY_HOME", t.TempDir())
 	if _, err := exec.LookPath("git"); err != nil {
 		t.Skip("git not on PATH")
 	}
@@ -103,7 +104,7 @@ func TestBuildRecipe(t *testing.T) {
 			}
 			log := filepath.Join(t.TempDir(), "log")
 			w := &DockerWorkspace{Docker: container.Docker{Bin: bin, Env: []string{"FAKE_LOG=" + log, "FAKE_FAIL=" + c.fail}}}
-			img, err := w.build(context.Background(), r, head)
+			img, err := w.build(context.Background(), r, head, "")
 			if len(c.err) == 0 {
 				if err != nil {
 					t.Fatal(err)

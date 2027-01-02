@@ -31,7 +31,7 @@ type DockerWorkspace struct {
 	// Home is the factory home that labels the volumes and containers this
 	// dispatcher makes: List and Sweep see only those.
 	Home string
-	// Logf logs what Sweep does not fail on; nil logs to stderr.
+	// Logf reports image preparation and cleanup. Nil logs to stderr.
 	Logf func(format string, a ...any)
 
 	mu     sync.Mutex
@@ -223,6 +223,10 @@ func (w *DockerWorkspace) Bundle(ctx context.Context, r *Repo, id, branch, baseC
 	if err := w.Docker.OutputFile(ctx, file, args...); err != nil {
 		return false, "", w.stepInfra(ctx, "bundle step", err)
 	}
+	return readBundle(file)
+}
+
+func readBundle(file string) (bool, string, error) {
 	f, err := os.Open(file)
 	if err != nil {
 		return false, "", err

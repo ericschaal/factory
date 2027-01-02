@@ -3,6 +3,7 @@ package dispatch
 import (
 	"os"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"time"
 
@@ -48,12 +49,17 @@ func (d *Dispatcher) reload() {
 			continue // removed: it keeps its config until the restart
 		}
 		cfgs[i], err = g.Repo(r.Path)
+
 	}
 	if err != nil {
 		d.reloadFailed(err.Error() + "; the config read before stays in force")
 		return
 	}
 	d.configFailed = ""
+	if !reflect.DeepEqual(g.Tart, d.Global().Tart) {
+		d.logf("config: restart the factory to change Tart settings")
+		g.Tart = d.Global().Tart
+	}
 	d.SetGlobal(g)
 	for i, r := range d.Repos {
 		if cfgs[i] == nil {

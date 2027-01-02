@@ -46,6 +46,27 @@ type devcontainer struct {
 	Features map[string]any `json:"features"`
 }
 
+func parseRecipe(b []byte) (devcontainer, error) {
+	var dc devcontainer
+	b, err := hujson.Standardize(b)
+	if err == nil {
+		err = json.Unmarshal(b, &dc)
+	}
+	if err != nil {
+		return dc, fmt.Errorf("%s: %w", RecipePath, err)
+	}
+	return dc, nil
+}
+
+// FullContext reports whether a recipe can read outside .devcontainer.
+func FullContext(body string) (bool, error) {
+	dc, err := parseRecipe([]byte(body))
+	if err != nil || dc.Build == nil {
+		return false, err
+	}
+	return dc.Build.Context != "" && dc.Build.Context != "." || !filepath.IsLocal(dc.Build.Dockerfile), nil
+}
+
 // LoadRecipe reads the recipe of the repo at repoDir. A repo without one gets
 // the default. Paths in it are relative to its folder and must stay inside the
 // repo once symlinks are resolved; build args are taken literally.
@@ -68,13 +89,9 @@ func LoadRecipe(repoDir string) (Recipe, error) {
 	if err != nil {
 		return Recipe{}, err
 	}
-	b, err = hujson.Standardize(b)
+	dc, err := parseRecipe(b)
 	if err != nil {
-		return Recipe{}, fmt.Errorf("%s: %w", RecipePath, err)
-	}
-	var dc devcontainer
-	if err := json.Unmarshal(b, &dc); err != nil {
-		return Recipe{}, fmt.Errorf("%s: %w", RecipePath, err)
+		return Recipe{}, err
 	}
 	if len(dc.Features) > 0 {
 		return Recipe{}, fmt.Errorf("%s: features are not supported: install the tools in the recipe's Dockerfile", RecipePath)

@@ -73,6 +73,9 @@ type Repo struct {
 	// (gitx.Repo.SyncMirror).
 	Mirror string
 
+	// The dispatcher pins this for the lifetime of a repo’s running jobs.
+	tartImage string
+
 	// cfg is the repo's config, swapped when the config file changes.
 	cfg atomic.Pointer[config.Repo]
 	// facts are what GitHub says of the default branch, read at start and

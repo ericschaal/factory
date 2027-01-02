@@ -151,6 +151,7 @@ func (l Limits) args() ([]string, error) {
 // in the run's clone, whose config the agent wrote, so each one is capped
 // and killed at its deadline.
 type Step struct {
+	Guest    bool // run the same validated script in a booted Mac
 	RunID    string
 	Home     string // the factory home that labels its container, or ""
 	Image    string
@@ -171,6 +172,9 @@ type stepOpts struct {
 func (s Step) args(suffix string, o stepOpts, script string, params ...string) ([]string, error) {
 	if err := checkRunID(s.RunID); err != nil {
 		return nil, err
+	}
+	if s.Guest {
+		return append([]string{"sh", "-c", script, "sh"}, params...), nil
 	}
 	if err := checkWord("image", s.Image); err != nil {
 		return nil, err
