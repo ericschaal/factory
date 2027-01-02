@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"reflect"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -91,6 +92,58 @@ func TestBacklog(t *testing.T) {
 	}
 }
 
+func TestRefinePrerequisiteFirst(t *testing.T) {
+	t.Parallel()
+	first := beadtype.Bead{
+		ID: "qr", Status: beadtype.StatusOpen, Labels: []string{beadtype.Ready, "risk:security"},
+		Design: "Prerequisite: settings merged first.",
+	}
+	q := QueuePolicy{Slots: 1}
+	for _, tc := range []struct {
+		name   string
+		labels []string
+	}{
+		{name: "both planned"},
+		{name: "dependent awaiting approval", labels: []string{Refined}},
+		{name: "dependent approved", labels: []string{Refined, "approved:security"}},
+		{name: "dependent queued", labels: []string{Refined, beadtype.StageImplement}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			next := beadtype.Bead{
+				ID: "settings", Title: "API settings", Status: beadtype.StatusOpen,
+				Labels:       slices.Concat(first.Labels, tc.labels),
+				Dependencies: []beadtype.Dep{{Type: "blocks", DependsOn: first.ID}},
+			}
+			all := []beadtype.Bead{next, first}
+			in := contract.RefineInput{
+				Backlog: Backlog(all), InFlight: InFlight(all),
+				Ready: QueueRoom(all, q), Approval: ApprovalRoom(all, q.Slots),
+			}
+			if len(in.Backlog) != 1 || in.Backlog[0].ID != first.ID || in.Approval != 1 || in.Ready != 1 {
+				t.Fatalf("want room for the prerequisite only, got:\n%s", in.Brief())
+			}
+			if brief := in.Brief(); !strings.Contains(brief, "settings — API settings waits on qr") ||
+				strings.Contains(brief, "Queued or being built") {
+				t.Errorf("missing dependency order or misreported active work:\n%s", brief)
+			}
+			move := contract.Move{ID: first.ID, Action: "ready", Spec: &contract.Respec{
+				Title: "QR only", Criteria: []string{"QR works"}, Design: "Out of scope: API settings",
+				Risks: contract.Risks{"security"},
+			}}
+			if err := (contract.Refine{Moves: []contract.Move{move}}).Check(in); err != nil {
+				t.Fatalf("prerequisite refused: %v", err)
+			}
+			move.ID = next.ID
+			if err := (contract.Refine{Moves: []contract.Move{move}}).Check(in); err == nil {
+				t.Error("accepted a ready move on the dependent")
+			}
+			if Fingerprint(all, q, "") == Fingerprint([]beadtype.Bead{first}, q, "") {
+				t.Error("a waiting dependent did not wake refinement")
+			}
+		})
+	}
+}
+
 func TestInFlight(t *testing.T) {
 	cases := []struct {
 		name string
@@ -121,6 +174,29 @@ func TestInFlight(t *testing.T) {
 				t.Error("in flight and in the backlog")
 			}
 		})
+	}
+}
+
+func TestRefineWaitingOn(t *testing.T) {
+	t.Parallel()
+	next := beadtype.Bead{
+		ID: "next", Parent: "epic", Status: beadtype.StatusOpen,
+		Dependencies: []beadtype.Dep{
+			{Type: "blocks", DependsOn: "b"}, {Type: "blocks", DependsOn: "a"}, {Type: "blocks", DependsOn: "a"},
+			{Type: "blocks", DependsOn: "epic"}, {Type: "blocks", DependsOn: "next"}, {Type: "blocks", DependsOn: "done"},
+			{Type: "discovered-from", DependsOn: "source"},
+		},
+	}
+	all := []beadtype.Bead{
+		next, {ID: "a", Status: beadtype.StatusOpen}, {ID: "b", Status: beadtype.StatusDeferred},
+		{ID: "epic", Type: "epic"}, {ID: "done", Status: beadtype.StatusClosed}, {ID: "source", Status: beadtype.StatusOpen},
+	}
+	if got := InFlight(all); len(got) != 1 || !slices.Equal(got[0].WaitsOn, []string{"a", "b"}) {
+		t.Fatalf("want two open prerequisites in stable order, got %+v", got)
+	}
+	all[0].Status, all[0].Assignee = beadtype.StatusInProgress, "run"
+	if got := InFlight(all); len(got) != 1 || len(got[0].WaitsOn) != 0 {
+		t.Fatalf("a running bead must remain active, got %+v", got)
 	}
 }
 

@@ -254,7 +254,7 @@ func Levels(all []beadtype.Bead, goals Goals, mainRed bool) map[string]int {
 		changed = false
 		for _, b := range byID {
 			for _, d := range b.Dependencies {
-				if d.Type != "blocks" || d.DependsOn == b.ID || d.DependsOn == b.Parent {
+				if !isPrerequisite(b, d) {
 					continue
 				}
 				dep, ok := byID[d.DependsOn]

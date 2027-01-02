@@ -27,7 +27,7 @@ func boardLinks(all []beadtype.Bead) (open map[string]beadtype.Bead, waitsOn, un
 		}
 		seen := map[string]bool{}
 		for _, dep := range b.Dependencies {
-			if dep.Type != "blocks" || dep.DependsOn == b.Parent || dep.DependsOn == b.ID || seen[dep.DependsOn] {
+			if !isPrerequisite(&b, dep) || seen[dep.DependsOn] {
 				continue
 			}
 			target, ok := open[dep.DependsOn]

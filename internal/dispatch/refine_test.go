@@ -633,6 +633,53 @@ func TestE2ERefineRetriesABeadChangedMidRound(t *testing.T) {
 	}
 }
 
+func TestE2ERefineRechecksPrerequisites(t *testing.T) {
+	h := newHarness(t, 1, false)
+	first, next := readyBead("a", "QR only"), readyBead("b", "Settings")
+	ids, err := h.apply(contract.Plan{Beads: []contract.PlannedBead{first, next}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	qr, settings := ids[first.Title], ids[next.Title]
+	round := 0
+	h.be.refine = func(_ context.Context, s agent.Spec, _ <-chan struct{}) agentrun.Result {
+		round++
+		switch round {
+		case 1:
+			run(t, h.repo, "bd", "dep", "add", settings, qr)
+		case 3:
+			run(t, h.repo, "bd", "reopen", qr)
+		case 2, 4:
+			brief, err := os.ReadFile(s.Prompt)
+			if err != nil || !strings.Contains(string(brief), settings+" — Settings waits on "+qr) {
+				t.Errorf("missing dependency in brief: %s (%v)", brief, err)
+			}
+			return refineResult(contract.Refine{})
+		}
+		spec := &contract.Respec{
+			Title: next.Title, Description: next.Description, Criteria: next.Criteria, Design: next.Design,
+			Size: next.Size, Rating: contract.Rating{Urgent: "no"}, Risks: contract.Risks{"security"},
+		}
+		move := contract.Move{ID: settings, Action: "ready", Reason: "next", Spec: spec}
+		return refineResult(contract.Refine{Moves: []contract.Move{move}})
+	}
+	for _, want := range []int{2, 4} {
+		for range 2 {
+			h.tick()
+			h.waitRefine()
+		}
+		if round != want || h.show(settings).Has(pipeline.Refined) {
+			t.Fatalf("rounds %d, want %d with the stale move skipped and the new dependency seen", round, want)
+		}
+		run(t, h.repo, "bd", "close", qr)
+	}
+	h.tick()
+	h.waitRefine()
+	if b := h.show(settings); round != 5 || !pipeline.Shaped(b) || pipeline.Queueable(b) {
+		t.Fatalf("rounds %d, labels %v, want the dependent waiting for its own approval", round, b.Labels)
+	}
+}
+
 // A round a usage limit stopped says so on its end event, beside the
 // fingerprint that makes the next round wait as after any round that applied
 // nothing.
