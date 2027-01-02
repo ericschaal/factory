@@ -111,6 +111,9 @@ type capWriter struct {
 	over bool
 }
 
+// Diagnostics drains a long-running helper's stderr even past the memory cap.
+func Diagnostics(w io.Writer) io.Writer { return &capWriter{w: w, left: MaxOutput} }
+
 func (c *capWriter) Write(p []byte) (int, error) {
 	n := len(p)
 	if int64(n) > c.left {
@@ -133,13 +136,19 @@ func (d Docker) run(ctx context.Context, in io.Reader, w io.Writer, limit int64,
 	if err != nil {
 		return err
 	}
-	cmd := sh.Command(ctx, d.bin(), args...)
+	return RunBounded(ctx, env, in, w, limit, d.bin(), args...)
+}
+
+// RunBounded streams a workspace command with the same limits on both
+// runtimes. Neither the size of its bundle nor its diagnostics is trusted.
+func RunBounded(ctx context.Context, env []string, in io.Reader, w io.Writer, limit int64, bin string, args ...string) error {
+	cmd := sh.Command(ctx, bin, args...)
 	cmd.Env, cmd.Stdin = env, in
 	var errb bytes.Buffer
 	out, stderr := &capWriter{w: w, left: limit}, &capWriter{w: &errb, left: MaxOutput}
 	cmd.Stdout, cmd.Stderr = out, stderr
-	err = cmd.Run()
-	name := d.bin() + " " + strings.Join(args, " ")
+	err := cmd.Run()
+	name := bin + " " + strings.Join(args, " ")
 	if err != nil {
 		code := -1
 		if ee, ok := errors.AsType[*exec.ExitError](err); ok {
@@ -178,11 +187,17 @@ func (d Docker) Output(ctx context.Context, args ...string) ([]byte, error) {
 // file, which it creates and which must not exist: a path someone else made
 // could be a link. On failure the file is removed. It is bounded by ctx only.
 func (d Docker) OutputFile(ctx context.Context, file string, args ...string) error {
+	return WriteOutput(file, func(f io.Writer) error {
+		return d.run(ctx, nil, f, MaxFile, args...)
+	})
+}
+
+func WriteOutput(file string, write func(io.Writer) error) error {
 	f, err := os.OpenFile(file, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
 	if err != nil {
 		return err
 	}
-	err = d.run(ctx, nil, f, MaxFile, args...)
+	err = write(f)
 	if cerr := f.Close(); err == nil {
 		err = cerr
 	}

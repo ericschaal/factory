@@ -183,7 +183,7 @@ func codexExec(s Spec) []string {
 // strict result schema goes in before it is delivered to the run, "" when s
 // has no schema.
 func (c *Codex) inContainer(s Spec) (cmd []string, schemaFile string, err error) {
-	s.SystemPrompt = strings.TrimSpace(s.SystemPrompt + "\n\n" + ContainerNote)
+	s.SystemPrompt = strings.TrimSpace(s.SystemPrompt + "\n\n" + workspaceNote(s))
 	prompt, err := agyPromptAt(s, container.PluginDir)
 	if err != nil {
 		return nil, "", err
@@ -278,6 +278,9 @@ func (c *Container) saveCodex() error {
 	defer cancel()
 	if err := c.codexAuth(ctx); err != nil {
 		return err
+	}
+	if c.VM != nil {
+		return c.saveVMAuth(ctx)
 	}
 	args, err := container.CodexSaveArgs(c.step(), c.CodexAuth)
 	if err != nil {
