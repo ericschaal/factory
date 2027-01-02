@@ -21,9 +21,9 @@ the queue and all state.
   data than we have.
 - **Models judge, code enforces:** models make judgement calls; code owns
   the workflow, the states and the rules. That keeps the workflow testable.
-- **Full power, in a container:** implement, review and refinement runs
-  have full permissions inside a container. Agents work without limits, and
-  mistakes stay inside the container.
+- **Full permissions inside an isolated workspace.** A project can give
+  implementers and reviewers a Mac to run the app and check its UI without
+  giving them access to the developer's desktop.
 
 ## Skills
 
@@ -42,8 +42,9 @@ the queue and all state.
   verdict.
 - [shared/team-lead.md](plugin/shared/team-lead.md) says when an agent asks you.
 
-How it fits together: [docs/dispatcher.md](docs/dispatcher.md). Implement,
-review and refinement runs work in containers: [docs/containers.md](docs/containers.md).
+See [the dispatcher](docs/dispatcher.md) and
+[Docker and Tart workspaces](docs/containers.md). For pinned tools and
+project examples, see [`factory prepare --help`](cmd/factory/prepare.go).
 
 ## Install and onboard a repo
 

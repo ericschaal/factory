@@ -142,12 +142,12 @@ func (d *Dispatcher) spec(ctx context.Context, lr *liveRun, repair string) (agen
 		SessionID: lr.session, Resume: lr.session != "", JSONSchema: j.schema(), PluginDir: r.PluginDir, LogPath: logPath(r, lr.id), PIDPath: pidPath(r, lr.id)}
 	if repair == "" {
 		s.Skill = j.skill()
-		s.Prompt = d.Workspace.InputPath(ws, briefPath(r, lr.id))
+		s.Prompt = d.jobWorkspace(r).InputPath(ws, briefPath(r, lr.id))
 	}
 	if rj, ok := j.(interface{ reviewFrom() string }); ok {
 		s.Review = rj.reviewFrom()
 	}
-	err := d.prepareSpec(ctx, r, lr.id, ws, lr.start.Model, &s, j.inputs())
+	err := prepareSpec(ctx, d.jobWorkspace(r), r, lr.id, ws, lr.start.Model, &s, j.inputs())
 	return s, err
 }
 
@@ -256,6 +256,7 @@ func (d *Dispatcher) retryCompletion(lr *liveRun, e pipeline.Exit) {
 
 // cleanupRun removes the job's resources. The runner owns its PID record.
 func (d *Dispatcher) cleanupRun(lr *liveRun) {
+	d.stopVM(lr)
 	if lr.job != nil {
 		lr.job.cleanup(d, lr.repo)
 	}

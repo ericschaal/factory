@@ -278,7 +278,7 @@ func (d *Dispatcher) refineRound(ctx context.Context, r *Repo, clock func() time
 	}
 	spec := agent.Spec{Dir: d.Workspace.RepoDir(ws), Skill: "refine-backlog", Prompt: d.Workspace.InputPath(ws, briefPath(r, id)),
 		JSONSchema: RefineSchema, PluginDir: r.PluginDir, LogPath: logPath(r, id), PIDPath: pidPath(r, id)}
-	if err := d.prepareSpec(ctx, r, id, ws, model, &spec, []string{"brief.md"}); err != nil {
+	if err := prepareSpec(ctx, d.Workspace, r, id, ws, model, &spec, []string{"brief.md"}); err != nil {
 		return nil, "Backlog refinement could not start: " + err.Error(), agentrun.Result{}, false, roundWrites{}
 	}
 	var notice *notify.Notice

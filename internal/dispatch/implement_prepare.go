@@ -72,7 +72,7 @@ func (d *Dispatcher) prepareImplement(ctx context.Context, lr *liveRun, s pipeli
 	in := contract.ImplementInput{
 		Bead:     contract.Bead{ID: b.ID, Title: b.Title, Type: b.Type, Description: b.Description, Design: b.Design},
 		Criteria: contract.ParseCriteria(b.AcceptanceCriteria),
-		Mode:     lr.start.Mode, Branch: branch, Base: base, Worktree: d.Workspace.RepoDir(beadWS(r, b.ID)),
+		Mode:     lr.start.Mode, Branch: branch, Base: base, Worktree: d.jobWorkspace(r).RepoDir(beadWS(r, b.ID)),
 		Answer: s.Answer, Answers: answers, Test: r.Config().Test, Rules: rules,
 		HandUp: pipeline.CanHandUp(b, r.Config().Models, lr.start.Model), HandedUp: s.HandedUp,
 		StoppedModel: pipeline.StoppedModel(isNew, s.Stopped, lr.start.Session),
@@ -131,7 +131,7 @@ func (d *Dispatcher) changesInputs(ctx context.Context, r *Repo, bead string, pr
 // MergeConflicts (left for the run to resolve) or MergeUpToDate.
 func (d *Dispatcher) mergeBase(ctx context.Context, r *Repo, bead, base, baseAt string) (string, error) {
 	name, email := r.Git.Identity(ctx)
-	return d.Workspace.Merge(ctx, r, beadWS(r, bead), base, baseAt, name, email)
+	return d.jobWorkspace(r).Merge(ctx, r, beadWS(r, bead), base, baseAt, name, email)
 }
 
 // readyWorkspace makes sure bead has a workspace with branch checked out,
@@ -141,7 +141,14 @@ func (d *Dispatcher) mergeBase(ctx context.Context, r *Repo, bead, base, baseAt 
 // branch, else at baseAt, the base branch's head, which its baseRef records.
 func (d *Dispatcher) readyWorkspace(ctx context.Context, r *Repo, bead, branch, base, baseAt string) (string, bool, error) {
 	ws := beadWS(r, bead)
-	exists, err := d.Workspace.Exists(ctx, ws)
+	_, previous, err := d.previousWorkspace(ctx, r, ws)
+	if err != nil {
+		return "", false, err
+	}
+	if slices.Contains(previous, ws) {
+		return "", false, fmt.Errorf("%s has a saved workspace on the previous runtime, recover its work before switching", ws)
+	}
+	exists, err := d.jobWorkspace(r).Exists(ctx, ws)
 	if err != nil {
 		return "", false, err
 	}
@@ -152,7 +159,7 @@ func (d *Dispatcher) readyWorkspace(ctx context.Context, r *Repo, bead, branch, 
 	}
 	// A workspace whose clone step stopped halfway has none: the step makes
 	// one then, as for a new workspace.
-	made, err := d.Workspace.Clone(ctx, r, ws, branch, base)
+	made, err := d.jobWorkspace(r).Clone(ctx, r, ws, branch, base)
 	if err != nil {
 		return "", false, err
 	}
@@ -189,7 +196,7 @@ func (d *Dispatcher) reuseWorkspace(ctx context.Context, r *Repo, bead, branch, 
 			return "", err
 		}
 		if !f.RemoteIn && f.HeadIn {
-			if f.Clean, err = d.Workspace.Clean(ctx, r, ws); err != nil {
+			if f.Clean, err = d.jobWorkspace(r).Clean(ctx, r, ws); err != nil {
 				return "", err
 			}
 		}
@@ -199,7 +206,7 @@ func (d *Dispatcher) reuseWorkspace(ctx context.Context, r *Repo, bead, branch, 
 		return "", errors.New(f.Refusal(branch))
 	case pipeline.ReuseForward:
 		name, email := r.Git.Identity(ctx)
-		merged, err := d.Workspace.Merge(ctx, r, ws, branch, remoteHead, name, email)
+		merged, err := d.jobWorkspace(r).Merge(ctx, r, ws, branch, remoteHead, name, email)
 		if err != nil {
 			return "", err
 		}

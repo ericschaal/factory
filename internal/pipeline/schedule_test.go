@@ -14,6 +14,63 @@ import (
 	"github.com/ericschaal/factory/internal/runrec"
 )
 
+func TestResolveTart(t *testing.T) {
+	images := map[string]string{"xcode-26": "factory-ios-26", "xcode-27": "factory-ios-27"}
+	for _, tt := range []struct {
+		alias, local string
+		bad          bool
+	}{
+		{"", "", false}, {"xcode-26", "factory-ios-26", false}, {"xcode-27", "factory-ios-27", false},
+		{"factory-ios-26", "", true}, {"personal-mac", "", true}, {"registry/project:tag", "", true},
+	} {
+		got, err := ResolveTart(tt.alias, images)
+		if got != tt.local || (err != nil) != tt.bad {
+			t.Errorf("alias %q resolved to %q, err=%v", tt.alias, got, err)
+		}
+	}
+}
+
+func TestTartRouting(t *testing.T) {
+	for _, tt := range []struct {
+		image, skill string
+		want         bool
+	}{
+		{"", runrec.SkillImplement, false}, {"", runrec.SkillReview, false},
+		{"factory-ios-27", runrec.SkillImplement, true}, {"factory-ios-27", runrec.SkillReview, true},
+		{"factory-ios-27", runrec.SkillPlan, false}, {"factory-ios-27", "refine-backlog", false},
+		{"factory-ios-27", "audit", false}, {"factory-ios-27", "", false},
+	} {
+		if got := UsesTart(tt.image, tt.skill); got != tt.want {
+			t.Errorf("uses Tart for (%q, %q) = %v", tt.image, tt.skill, got)
+		}
+	}
+}
+
+func TestTartCapacity(t *testing.T) {
+	build := Candidate{Bead: bead("b", beadtype.StageImplement, "area:a"), Start: Start{Mode: contract.ModeNew}}
+	review := Candidate{Bead: bead("r", beadtype.StageReview, "area:b"), Start: Start{Mode: contract.ModeReview}}
+	for _, tt := range []struct {
+		name  string
+		slots Slots
+		want  int
+	}{
+		{"Docker", Slots{Global: 2, Repo: 2}, 2},
+		{"one Mac", Slots{Global: 2, Repo: 2, TartCap: 1}, 1},
+		{"Mac busy elsewhere", Slots{Global: 2, Repo: 2, TartCap: 1, TartBusy: 1}, 0},
+		{"global binds", Slots{Global: 1, Repo: 2, TartCap: 2}, 1},
+		{"repo binds", Slots{Global: 2, Repo: 1, TartCap: 2}, 1},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			for _, paths := range []bool{false, true} {
+				got := PickStarts(Tick{Candidates: []Candidate{build, review}, Ready: map[string]bool{"b": true, "r": true}, Slots: tt.slots, Paths: paths})
+				if len(got.Picks) != tt.want || tt.want > 0 && got.Picks[0].Bead.ID != "r" {
+					t.Errorf("paths=%v, got %v", paths, got.Picks)
+				}
+			}
+		})
+	}
+}
+
 func TestSchedule(t *testing.T) {
 	impl := func(id, area string, prio int) Candidate {
 		b := bead(id, beadtype.StageImplement, "area:"+area)

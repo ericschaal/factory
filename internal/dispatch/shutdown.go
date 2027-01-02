@@ -58,6 +58,9 @@ func (runs helperRuns) wait(ctx context.Context) error {
 // Digest batches and the retro share the shutdown deadline for cleanup.
 func (d *Dispatcher) Shutdown() {
 	d.stopping = true
+	if d.Tart != nil {
+		defer d.Tart.stopAll(d.logf)
+	}
 	defer func() { d.stopping = false }()
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
 	defer cancel()

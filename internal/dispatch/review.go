@@ -41,7 +41,7 @@ func (j *reviewJob) inputs() []string {
 	return []string{"brief.md", "pr.diff"}
 }
 func (j *reviewJob) cleanup(d *Dispatcher, r *Repo) {
-	if err := d.Workspace.Remove(context.Background(), j.workspace(r)); err != nil {
+	if err := d.jobWorkspace(r).Remove(context.Background(), j.workspace(r)); err != nil {
 		d.logf("%s %s: removing the review's workspace: %v", r.Name, j.In.Bead.ID, err)
 	}
 }
@@ -103,7 +103,7 @@ func (d *Dispatcher) prepareReview(ctx context.Context, lr *liveRun, s pipeline.
 		Round:     rh.Round,
 		MaxRounds: rh.MaxRounds,
 		Checks:    pipeline.ReviewCheckNames(pr.Checks, r.RequiredChecks()),
-		Worktree:  d.Workspace.RepoDir(ws),
+		Worktree:  d.jobWorkspace(r).RepoDir(ws),
 		Changed:   changed,
 		Earlier:   rh.Earlier,
 		NextItem:  rh.NextItem,
@@ -172,7 +172,7 @@ func reReviewFrom(ctx context.Context, r *Repo, reviewed, head, base, from strin
 // the base branch, so a PR cannot rewrite its own review's; the brief quotes
 // AGENTS.md from the base too.
 func (d *Dispatcher) cloneReview(ctx context.Context, r *Repo, bead, ws, head string) error {
-	if err := d.Workspace.Remove(ctx, ws); err != nil {
+	if err := d.jobWorkspace(r).Remove(ctx, ws); err != nil {
 		return err
 	}
 	staged := gitx.MirrorReviewRefs + bead
@@ -183,10 +183,10 @@ func (d *Dispatcher) cloneReview(ctx context.Context, r *Repo, bead, ws, head st
 	if err := r.syncMirror(ctx); err != nil {
 		return err
 	}
-	if _, err := d.Workspace.Clone(ctx, r, ws, gitx.ReviewBranch(bead), r.Branch()); err != nil {
+	if _, err := d.jobWorkspace(r).Clone(ctx, r, ws, gitx.ReviewBranch(bead), r.Branch()); err != nil {
 		return err
 	}
-	return d.Workspace.PinRules(ctx, r, ws, r.Branch())
+	return d.jobWorkspace(r).PinRules(ctx, r, ws, r.Branch())
 }
 
 func (j *reviewJob) check(ctx context.Context, _ *Dispatcher, r *Repo, raw []byte) error {

@@ -104,7 +104,11 @@ func (d *Dispatcher) tickRepo(ctx context.Context, r *Repo, ctrl *config.Control
 	var took pipeline.SlotTurn
 	if fetched {
 		d.closeOutWaiting(ctx, r, waiting)
-		took = d.startRuns(ctx, r, ctrl, obs.cands, obs.views, busy, due)
+		if err := d.resolveWorkspace(ctx, r); err != nil {
+			d.logf("%s: new runs waiting for a workspace: %v", r.Name, err)
+		} else {
+			took = d.startRuns(ctx, r, ctrl, obs.cands, obs.views, busy, due)
+		}
 	}
 	d.closeDoneEpics(ctx, r, queued)
 	d.cleanLeftovers(ctx, r, slices.Concat(inProgress, dropping, blocked, open))

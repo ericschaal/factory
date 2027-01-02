@@ -1,23 +1,46 @@
-# Agent containers
+# Agent workspaces
 
-Implement, review and refinement runs work in throwaway Docker containers,
-so an agent may do anything inside one (sudo, ports, temp files, the open
-web) while the host, the local network and the lead's credentials stay out
-of its reach. The factory drives the `docker` CLI only ([internal/container](../internal/container)).
+[Docker](../internal/container) is the default. A native app also needs a
+desktop where an implementer can launch the app, interact with it and inspect
+the result. [Tart](../internal/tart) gives each such job its own Mac. Keeping
+[planning on Docker](../internal/pipeline/schedule.go) leaves scarce Mac
+slots for implementation and review.
+
+## Project tools
+
+Tool versions belong in [mise](https://mise.jdx.dev/dev-tools/mise-lock.html)
+so developers and agents can share a lockfile. Factory-specific choices belong
+in [`.factory/workspace.toml`](../internal/config/workspace.go), independent of
+the editor. See [`factory prepare --help`](../cmd/factory/prepare.go) for examples.
+Existing [devcontainer recipes](../internal/container/recipe.go) remain useful
+for custom Linux packages and Dockerfiles.
+
+We want to share installation costs across beads without sharing work or
+sign-ins. Review a setup change as build code before merging it. The
+[setup script](../container/prepare.sh) needs the project as its build tools
+see it. Using a temporary snapshot and [dependency files](../internal/pipeline/workspace.go)
+for cache invalidation avoids maintaining a second list of assets or rebuilding
+for UI edits. Keep package caches outside that snapshot. Only a
+successful build should displace the last [prepared Mac](../internal/dispatch/tart_image.go).
+
+Treat a Mac template like an immutable OS image. Start with a signed-out
+Apple silicon Xcode guest with the Tart guest agent, an available iPhone and
+the project's simulator runtime. See the [guest setup](../container/tart-setup.sh)
+and optional [Android setup](../container/tart-android.sh). Software emulation
+in a Mac guest can take several minutes to boot. Use a new clone for upgrades
+so [its identity changes](../internal/tart/disk.go). The
+[host's approved names](../config.example.toml) let projects choose a toolchain
+without giving a repository access to arbitrary personal VMs.
 
 ## Decisions
 
-- **No credentials enter a run.** No git credentials, GitHub token or SSH
-  agent: a run clones the host's bare mirror, and the host pushes its
-  result with its own credentials.
-- **The container is the boundary, so the agent has no rules.** Claude
-  Code, agy and Codex run with every permission and no allow or deny lists.
-  The model's sign-in is the one secret that enters, each from a docker
-  volume (Claude's long-lived token mounted read-only, since it never
-  refreshes; agy's and Codex's as a copy), and the agent's
-  session state lives in the run volume so a later run resumes it
-  ([internal/agent/container.go](../internal/agent/container.go)). Confined
-  runs, whose allowed commands use the lead's credentials, stay on the host.
+- **Git credentials stay on the host.** The read-only [mirror](../internal/dispatch/workspace.go)
+  lets a run clone without the user's GitHub token or SSH agent.
+- **The workspace is the boundary.** A model needs its dedicated sign-in
+  inside [Docker](../internal/agent/container.go) or [Tart](../internal/agent/tart.go).
+  Keep provider credentials out of reusable images. A [guest network proxy](../internal/tart/network.go)
+  puts Mac traffic through the same Docker firewall and avoids a direct
+  bridge to the host LAN.
 - **Codex's sign-in comes back out.** Codex rotates the refresh token of a
   ChatGPT sign-in and a superseded copy stops working, so the volume has a
   sign-in of its own, not a copy of the host's, and a run that refreshed it
@@ -52,16 +75,14 @@ of its reach. The factory drives the `docker` CLI only ([internal/container](../
   `.codex/config.toml` configures. The first are turned off as features, the
   clone's by Codex's own allowlist
   ([`Codex.InteractiveArgs`](../internal/agent/codex_session.go)).
-- **A run's result leaves as a stream, never as files.** A container with
-  no network and the run volume read-only prints a git bundle on stdout; the
-  host writes it to a file it made and fetches that as hostile input
+- **A run's result leaves as a stream.** The host writes a git bundle to
+  a file it made and fetches that as hostile input
   ([`gitx.Repo.FetchBundle`](../internal/gitx/bundle.go)). An output folder
   the run could write would let it pose a repository as the bundle and run
   code on the host through its config; a fetch with tags would plant them.
-- **The dispatcher's git never runs where a run wrote.** Git in a run's
-  clone runs in a container step ([`DockerWorkspace`](../internal/dispatch/docker.go));
-  the host reads only the commits it fetched. The mirror is synced from the
-  host repo's own fetch, so it needs no credentials either.
+- **Keep Git in the workspace.** A clone's configuration can run code,
+  so [Docker](../internal/dispatch/docker.go) and [Tart](../internal/dispatch/tart.go)
+  run Git on the agent's side of the boundary.
 - **A bead keeps its workspace until it closes.** Each review and CI round
   then finds its clone set up and its session there, which saves a clone,
   a setup and a cold session per round
@@ -84,22 +105,14 @@ of its reach. The factory drives the `docker` CLI only ([internal/container](../
   repo's secrets, so a run whose commits touch `.github/` hands nothing
   over unless the bead is labelled `allow:github`; otherwise the lead is
   asked ([`pipeline.GuardWorkflows`](../internal/pipeline/workflows.go)).
-- **There is no switch back to the host.** `factory run` refuses to start
-  until `factory doctor` passes, and an unconfined run with no container
-  is refused ([`placed`](../internal/agent/container.go)). Agy signs in
-  only in containers, so the probe of its paused quota between runs runs
-  in a workspace of its own with no clone, removed after it
-  ([`probeSpec`](../internal/dispatch/workspace.go)).
-- **A repo's recipe adds tools, never permissions.** Its
-  `.devcontainer/devcontainer.json` names an image or a Dockerfile; the
-  runtime keys are ignored ([`LoadRecipe`](../internal/container/recipe.go)).
-  Repos without one use the default image ([container/Dockerfile](../container/Dockerfile)).
-  A recipe is a normal Debian or Ubuntu image or Dockerfile, naming nothing
-  of the factory's: the factory adds the agents and their plugin on top
-  ([container/layer.Dockerfile](../container/layer.Dockerfile)), since they
-  need glibc and apt-get. Runs are uid 1000 with `HOME=/home/agent`, so a
-  recipe installs its tools system-wide or as uid 1000. The recipe is read
-  from the base branch, never from a run's branch.
+- **There is no switch back to the host.** Even a
+  [quota probe](../internal/dispatch/workspace.go) needs an isolated workspace
+  to use an agent's sign-in.
+- **A recipe adds tools, never permissions.** The
+  [Docker layer](../container/layer.Dockerfile) needs Debian or Ubuntu for
+  glibc and apt-get. Use a digest to pin an external base. The
+  [default branch](../internal/dispatch/image.go) owns workspace choices
+  so a bead cannot change its own runner.
 - **The firewall lives below docker.** Runs share a bridge network with no
   traffic between containers, and iptables rules on the docker host
   ([container/firewall.sh](../container/firewall.sh)) keep every container,

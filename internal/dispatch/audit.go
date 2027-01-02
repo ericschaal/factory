@@ -114,7 +114,7 @@ func (d *Dispatcher) audit(ctx context.Context, r *Repo, id, model string, last 
 	}
 	spec := agent.Spec{Dir: d.Workspace.RepoDir(ws), Skill: "audit", Prompt: d.Workspace.InputPath(ws, briefPath(r, id)),
 		JSONSchema: pipeline.AuditSchema, PluginDir: r.PluginDir, LogPath: logPath(r, id), PIDPath: pidPath(r, id)}
-	if err := d.prepareSpec(ctx, r, id, ws, model, &spec, []string{"brief.md"}); err != nil {
+	if err := prepareSpec(ctx, d.Workspace, r, id, ws, model, &spec, []string{"brief.md"}); err != nil {
 		return agentrun.Result{}, err
 	}
 	var problem string

@@ -145,6 +145,7 @@ func (d *Dispatcher) launchFailed(ctx context.Context, lr *liveRun, s pipeline.S
 	d.logf("%s %s: could not start: %v", r.Name, lr.bead.ID, err)
 	out := pipeline.LaunchFailure(err, lr.start.Model, s.Stopped)
 	if out.Action == pipeline.LaunchKeepClaim {
+		d.stopVM(lr)
 		return
 	}
 	defer d.cleanupRun(lr)

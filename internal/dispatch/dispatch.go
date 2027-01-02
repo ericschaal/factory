@@ -55,8 +55,9 @@ type Dispatcher struct {
 	configFailed string // the last reload error, logged once
 	Repos        []*Repo
 	Backends     map[string]agent.Backend // by provider, the prefix of a pinned model id
-	// Workspace is where unconfined runs (implement, review, refine) work.
+	// Workspace is the default. Only implementation and review can use Tart.
 	Workspace Workspace
+	Tart      *TartWorkspace
 	Notifier  notify.Notifier
 	pending   pendingNotices
 	Out       io.Writer // human-readable progress; nil discards
