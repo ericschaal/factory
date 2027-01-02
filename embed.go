@@ -46,3 +46,9 @@ var Dockerfile []byte
 //
 //go:embed container/layer.Dockerfile
 var LayerDockerfile []byte
+
+//go:embed container/prepare.sh
+var PrepareScript []byte
+
+//go:embed container/prepare.Dockerfile
+var PrepareDockerfile []byte

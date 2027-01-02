@@ -50,6 +50,7 @@ type Global struct {
 		ChatID int64 `toml:"chat_id"`
 	} `toml:"telegram"`
 	Containers Containers `toml:"containers"`
+	Tart       Tart       `toml:"tart"`
 	// Models run every repo's runs: they follow the lead's subscriptions,
 	// not the repo.
 	Models Models      `toml:"models"`
@@ -129,7 +130,7 @@ func (g *Global) Repo(path string) (*Repo, error) {
 
 const globalTemplate = `# factory settings. The dispatcher reads this file again when it changes:
 # caps, auto_merge, path_scheduling, models and test commands apply at once; repos,
-# containers and telegram at its next start.
+# runtimes, containers and telegram at its next start.
 
 # Concurrent runs over every repo.
 cap = 1
@@ -173,7 +174,7 @@ retro = false
 # retro = "claude:claude-opus-5-5"
 
 [containers]
-# Agent runs run in containers (docs/containers.md). These are the defaults.
+# Docker is the default runtime (docs/containers.md).
 # mirrors = "~/.factory/mirrors"   # absolute path; the only host folder runs see
 # claude_auth_volume = "factory-claude-auth"   # docker volume with Claude's token (factory login claude)
 # agy_auth_volume = "factory-agy-gemini"   # docker volume with a signed-in ~/.gemini
@@ -181,6 +182,17 @@ retro = false
 # cpus = 4
 # memory = "8g"
 # pids = 4096
+
+[tart]
+# cap = 1
+# cpus = 6
+# memory = "16g"
+
+# Map the project's [tart].image name to a local VM shown by tart list.
+# Approve only trusted, signed-out templates (docs/containers.md).
+# [tart.images]
+# "xcode-26.6" = "factory-ios-26.6"
+# "xcode-27.2" = "factory-mobile-27.2"
 
 [telegram]
 # Your own chat id. The bot token lives in the keychain:
@@ -212,7 +224,7 @@ func LoadGlobal() (*Global, error) {
 
 // ReadGlobal reads the config at p over the defaults and checks it.
 func ReadGlobal(p string) (*Global, error) {
-	g := &Global{Cap: 1, RepoCap: 1, DigestAt: "18:00", Models: baseModels()}
+	g := &Global{Cap: 1, RepoCap: 1, DigestAt: "18:00", Models: baseModels(), Tart: defaultTart()}
 	if err := decodeFile(p, g); err != nil {
 		return nil, fmt.Errorf("%s: %w", p, err)
 	}
@@ -230,6 +242,9 @@ func ReadGlobal(p string) (*Global, error) {
 		return nil, fmt.Errorf("%s: %w", p, err)
 	}
 	if err := validateRepoPaths(g.Repos); err != nil {
+		return nil, fmt.Errorf("%s: %w", p, err)
+	}
+	if err := g.Tart.check(); err != nil {
 		return nil, fmt.Errorf("%s: %w", p, err)
 	}
 	g.Containers.defaults()
@@ -271,6 +286,10 @@ func decodeFile(path string, v any) error {
 	if err != nil {
 		return err
 	}
+	return knownKeys(md)
+}
+
+func knownKeys(md toml.MetaData) error {
 	if keys := md.Undecoded(); len(keys) > 0 {
 		names := make([]string, len(keys))
 		for i, k := range keys {

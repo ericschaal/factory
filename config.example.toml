@@ -1,7 +1,7 @@
 # The factory's config, ~/.factory/config.toml ($FACTORY_HOME/config.toml).
 # `factory init` writes it on first use and registers each repo in it. The
 # dispatcher reads it again when it changes: caps, auto_merge, models and test
-# commands apply at once; repos, containers and telegram at its next start.
+# commands apply at once; repos, runtimes, containers and telegram at its next start.
 # What a repo's GitHub settings say (default branch, merge methods, required
 # checks) is read from GitHub, not kept here.
 
@@ -45,7 +45,7 @@ helper = "claude:claude-haiku-5-5"
 # retro = "claude:claude-opus-5-5"
 
 [containers]
-# Agent runs run in containers (docs/containers.md). These are the defaults.
+# Docker is the default runtime (docs/containers.md).
 # mirrors = "~/.factory/mirrors"   # absolute path; the only host folder runs see
 # claude_auth_volume = "factory-claude-auth"   # docker volume with Claude's token (factory login claude)
 # agy_auth_volume = "factory-agy-gemini"   # docker volume with a signed-in ~/.gemini
@@ -53,6 +53,17 @@ helper = "claude:claude-haiku-5-5"
 # cpus = 4
 # memory = "8g"
 # pids = 4096
+
+[tart]
+# cap = 1
+# cpus = 6
+# memory = "16g"
+
+# Map the project's [tart].image name to a local VM shown by tart list.
+# Approve only trusted, signed-out templates (docs/containers.md).
+# [tart.images]
+# "xcode-26.6" = "factory-ios-26.6"
+# "xcode-27.2" = "factory-mobile-27.2"
 
 [telegram]
 # Your own chat id. The bot token lives in the keychain:

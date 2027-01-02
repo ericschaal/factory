@@ -55,10 +55,35 @@ func (r *Repo) Touched(ctx context.Context, from, to string) ([]string, error) {
 	return files, nil
 }
 
+// FileIDs returns the selected tracked paths with their modes and Git object
+// IDs. It doesn't need to read a potentially large checkout or its contents.
+func (r *Repo) FileIDs(ctx context.Context, rev string, include func(string) bool) (map[string]string, error) {
+	raw, err := r.gitRaw(ctx, "ls-tree", "-r", "-z", "--full-tree", "--end-of-options", rev)
+	if err != nil {
+		return nil, err
+	}
+	files := make(map[string]string)
+	for entry := range strings.SplitSeq(raw, "\x00") {
+		id, name, ok := strings.Cut(entry, "\t")
+		if ok && include(name) {
+			files[name] = id
+		}
+	}
+	return files, nil
+}
+
+// ArchiveFile writes the committed snapshot to a tar file. Empty paths
+// select the whole project. Paths are literal, including a leading colon.
+func (r *Repo) ArchiveFile(ctx context.Context, rev, file string, paths ...string) error {
+	args := []string{"--literal-pathspecs", "archive", "--format=tar", "-o", file, rev, "--"}
+	_, err := r.git(ctx, append(args, paths...)...)
+	return err
+}
+
 // Archive writes the tree of rev into dir, which must be empty.
 func (r *Repo) Archive(ctx context.Context, rev, dir string) error {
 	tar := filepath.Join(dir, ".archive.tar")
-	if _, err := r.git(ctx, "archive", "--format=tar", "-o", tar, rev); err != nil {
+	if err := r.ArchiveFile(ctx, rev, tar); err != nil {
 		return err
 	}
 	defer os.Remove(tar)
